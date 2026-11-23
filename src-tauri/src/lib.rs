@@ -4804,6 +4804,8 @@ pub fn run() {
             queries::record_history,
             queries::set_default_query,
             queries::list_all_saved_queries,
+            queries::load_shell_history,
+            queries::record_shell_history,
             workspace::workspace_get,
             workspace::workspace_apply,
             windows::workspace_detach_tab,

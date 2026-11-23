@@ -188,6 +188,8 @@ const LOCAL_COMMANDS: &[&str] = &[
     "record_history",
     "set_default_query",
     "list_all_saved_queries",
+    "load_shell_history",
+    "record_shell_history",
     "workspace_get",
     "workspace_apply",
     "workspace_detach_tab",
