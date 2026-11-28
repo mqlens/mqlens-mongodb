@@ -1790,11 +1790,14 @@ function Workspace() {
         // An aggregation saved with every stage disabled has an empty
         // pipeline. It still runs as an aggregation, so it stays one in the
         // bar: `builderStateFromQueryTab` alone reads "no stages" as a find.
+        // A stored aggregation may lack `pipeline`; it runs as an empty one
+        // (see `loadTabResults`), so it is seeded as one.
+        const pipeline = def.queryType === 'aggregate' ? def.pipeline ?? [] : [];
         const seeded: BuilderState = def.queryType === 'aggregate'
           ? {
-              ...builderStateFromQueryTab(undefined, def.pipeline),
+              ...builderStateFromQueryTab(undefined, pipeline),
               queryMode: 'aggregate',
-              ...(def.pipeline.length === 0 && { stages: [] }),
+              ...(pipeline.length === 0 && { stages: [] }),
             }
           : builderStateFromQueryTab({
               filter: json(def.filter),

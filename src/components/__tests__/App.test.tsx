@@ -1916,6 +1916,40 @@ describe('App Component', () => {
     expect(screen.queryByTestId('pipeline-stage-0')).not.toBeInTheDocument();
   });
 
+  it('opens a pinned aggregation stored without a pipeline as an empty aggregation', async () => {
+    // A stored default can lack `pipeline` (hand-edited or older files). It
+    // runs as an empty aggregation, and the bar must show that instead of
+    // the collection failing to open.
+    const calls: any[] = [];
+    mockInvoke.mockImplementation((cmd: string, args: any) => {
+      calls.push({ cmd, args });
+      if (cmd === 'load_collection_queries') {
+        return Promise.resolve({ saved: [], history: [], default: { queryType: 'aggregate' } });
+      }
+      if (cmd === 'execute_aggregate') {
+        return Promise.resolve([JSON.stringify({ _id: '9', name: 'Agg Ada' })]);
+      }
+      return Promise.resolve([]);
+    });
+
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+
+    await waitFor(() => {
+      const run = calls.find((c) => c.cmd === 'execute_aggregate');
+      expect(run).toBeTruthy();
+      expect(run.args.pipeline).toBe('[]');
+    });
+    expect(await screen.findByText(/"Agg Ada"/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId('query-filter-input')).not.toBeInTheDocument();
+      expect(screen.getByTestId('mode-aggregate-tab')).toHaveClass('border-primary');
+    });
+    expect(screen.queryByTestId('pipeline-stage-0')).not.toBeInTheDocument();
+  });
+
   it('opens the Import tab and starts a background import task', async () => {
     const calls: any[] = [];
     const task = {
