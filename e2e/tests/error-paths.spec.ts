@@ -105,8 +105,11 @@ test.describe('Writes', () => {
     await view(page).getByTestId('bulk-write-menu-btn').click();
     await page.getByTestId('update-many-btn').click();
     const updateEditor = page.getByTestId('update-many-editor');
-    await setEditorText(page, updateEditor, '[]');
+    await setEditorText(page, updateEditor, '1');
     await expect(page.getByTestId('update-many-error')).toContainText('Update must be a JSON object');
+    // An empty array is an empty pipeline.
+    await setEditorText(page, updateEditor, '[]');
+    await expect(page.getByTestId('update-many-error')).toContainText('Update must use operators like $set');
     await setEditorText(page, updateEditor, '{ "tier": "Gold" }');
     await expect(page.getByTestId('update-many-error')).toContainText('Update must use operators like $set');
     await setEditorText(page, updateEditor, '{ "$set": { "tier": "Gold" } }');
