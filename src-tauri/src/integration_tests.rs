@@ -845,6 +845,49 @@ mod integration {
         cleanup(&state, &id, &db).await;
     }
 
+    // A top-level array runs as an aggregation pipeline, so "$a" reads the
+    // document; it is never taken as a replacement.
+    #[tokio::test]
+    async fn it_update_many_pipeline_real() {
+        let Some((state, id, db)) = connect().await else {
+            return;
+        };
+        seed(
+            &state,
+            &id,
+            &db,
+            "sums",
+            vec![
+                doc! { "_id": 1, "a": 1, "b": 2 },
+                doc! { "_id": 2, "a": 3, "b": 4 },
+            ],
+        )
+        .await;
+        let modified = update_many_impl(
+            &state,
+            &id,
+            &db,
+            "sums",
+            "{}",
+            r#"[{"$set":{"total":{"$add":["$a","$b"]}}}]"#,
+            true,
+        )
+        .await
+        .expect("pipeline update_many");
+        assert_eq!(modified, 2);
+        let back = execute_mql_query_impl(
+            &state, &id, &db, "sums", "{}", r#"{"_id":1}"#, "{}", 10, 0,
+        )
+        .await
+        .expect("read back");
+        let back: Vec<serde_json::Value> =
+            back.iter().map(|d| serde_json::from_str(d).unwrap()).collect();
+        assert_eq!(back[0]["a"], 1);
+        assert_eq!(back[0]["total"], 3);
+        assert_eq!(back[1]["total"], 7);
+        cleanup(&state, &id, &db).await;
+    }
+
     #[tokio::test]
     async fn it_import_documents_all_modes_real() {
         let Some((state, id, db)) = connect().await else {

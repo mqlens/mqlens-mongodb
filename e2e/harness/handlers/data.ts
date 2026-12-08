@@ -647,6 +647,10 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
           ? 'A pipeline update needs stages that each use one operator, like [{ "$set": { … } }]'
           : 'Update must use operators like $set (e.g. { "$set": { … } })';
       }
+      // MongoDB takes only these stages in an update pipeline.
+      const updateStages = ['$addFields', '$set', '$project', '$unset', '$replaceRoot', '$replaceWith'];
+      const forbidden = pipeline && stages.map((s) => Object.keys(s)[0]).find((name) => !updateStages.includes(name));
+      if (forbidden) throw `Failed to update documents: ${forbidden} is not allowed to be used within an update`;
       if (isMock(state, id)) return 0;
       const found = collection(id, db, coll);
       const ns = `${String(db)}.${String(coll)}`;

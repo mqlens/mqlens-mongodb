@@ -148,14 +148,21 @@ test.describe('Documents in a collection', () => {
     await setEditorText(page, page.getByTestId('update-many-editor'), '[{ $set: { tier: "$email" }, $unset: "joined" }]');
     await expect(page.getByTestId('update-many-error')).toBeVisible();
     await expect(page.getByTestId('update-many-submit')).toBeDisabled();
+    // A stage MongoDB does not allow in an update fails the way MongoDB fails it.
+    await setEditorText(page, page.getByTestId('update-many-editor'), '[{ $sort: { name: 1 } }]');
+    await page.getByTestId('update-many-submit').click();
+    await expect(page.getByText('$sort is not allowed to be used within an update')).toBeVisible();
+    await expect(view(page).getByText('Alice Smith').first()).toBeVisible();
+    await view(page).getByTestId('bulk-write-menu-btn').click();
+    await page.getByTestId('update-many-btn').click();
     // As a pipeline, "$email" is the document's email, not the literal string.
     await setEditorText(page, page.getByTestId('update-many-editor'), '[\n  { $set: { tier: "$email" } }\n]');
     await page.getByTestId('update-many-submit').click();
 
     await expect(view(page).getByText('Alice Smith')).toHaveCount(0);
     const updates = await app.calls('update_many');
-    expect(updates).toHaveLength(1);
-    expect(JSON.parse((updates[0].args as { update: string }).update)).toEqual([{ $set: { tier: '$email' } }]);
+    expect(updates).toHaveLength(2);
+    expect(JSON.parse((updates[1].args as { update: string }).update)).toEqual([{ $set: { tier: '$email' } }]);
 
     await runFilter(page, '{ tier: "alice@example.com" }');
     await expect(view(page).getByText('Alice Smith').first()).toBeVisible();
