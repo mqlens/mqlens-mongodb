@@ -27,6 +27,8 @@ export interface PromptOptions {
   multiline?: boolean;
   /** Mask the input, for a password. */
   password?: boolean;
+  /** Return the text as typed, spaces at either end included. */
+  keepWhitespace?: boolean;
 }
 
 export interface ChooseOptions {
@@ -52,6 +54,12 @@ export function useDialogs(): DialogApi {
     throw new Error('useDialogs must be used within a <DialogProvider>');
   }
   return ctx;
+}
+
+/** The dialog API, or null outside a <DialogProvider> — for a component that
+ *  is also mounted on its own and offers less there. */
+export function useDialogsOptional(): DialogApi | null {
+  return useContext(DialogContext);
 }
 
 interface ActiveModal {
