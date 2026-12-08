@@ -211,6 +211,62 @@ test.describe('mongosh shell', () => {
     await setEditorText(page, shell(page), '');
     await page.keyboard.press('ArrowUp');
     await expect.poll(editor).toBe('print("four")');
+
+    // Down leaves the cursor at the very end of a multi-line run, CRLF or not.
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowUp');
+    await expect.poll(editor).toBe('use user_analytics');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.type('Z');
+    await expect.poll(editor).toBe('print("two")\nprint("three")Z');
+  });
+
+  // The editor wraps long lines (#615 review).
+  test('Up on a lower row of a wrapped first line moves up a row, not to history', async ({ app, page }) => {
+    await connectStaging(app, page);
+    await openShell(page);
+    await expect(transcript(page)).toContainText('transactions');
+    await run(page, 'print("earlier")');
+    const long = `print("${'x'.repeat(600)}")`;
+    await run(page, long);
+
+    await setEditorText(page, shell(page), `${long}\nprint("end")`);
+    const editor = () => getEditorText(page, shell(page)).then(lf);
+    // From the first row of line 1 to its second: Down stays on line 1.
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.type('Z');
+    await expect.poll(editor).toBe(`Z${long}\nprint("end")`);
+    // On the top row, Up recalls, and a recalled run that wraps leaves the
+    // cursor on its top row, so Up goes on.
+    await page.keyboard.press('ArrowUp');
+    await expect.poll(editor).toBe(long);
+    await page.keyboard.press('ArrowUp');
+    await expect.poll(editor).toBe('print("earlier")');
+  });
+
+  test('Up goes on from the recalled run after another shell records one', async ({ app, page }) => {
+    await connectStaging(app, page);
+    await openShell(page);
+    await expect(transcript(page)).toContainText('transactions');
+    await run(page, 'print("a")');
+    await run(page, 'print("b")');
+    await setEditorText(page, shell(page), '');
+    await page.keyboard.press('ArrowUp');
+    const editor = () => getEditorText(page, view(page).getByTestId('mongo-shell')).then(lf);
+    await expect.poll(editor).toBe('print("b")');
+
+    // The second shell records its opening query in front of print("b").
+    await openShell(page, 'customers');
+    await expect(view(page).getByTestId('mongo-shell')).toContainText('Alice Smith');
+    await page.getByTestId('workspace-tab-strip').getByText('mongosh: sales_db', { exact: true }).click();
+    // Opening the list reads the history again.
+    await view(page).getByTestId('shell-history-toggle').click();
+    await expect(page.getByTestId('shell-history-entry')).toHaveCount(4);
+    await page.keyboard.press('Escape');
+    await view(page).locator('.view-line').first().click();
+    await page.keyboard.press('ArrowUp');
+    await expect.poll(editor).toBe('print("a")');
   });
 
   test('Up in an open suggestion list picks a suggestion, not a history entry', async ({ app, page }) => {

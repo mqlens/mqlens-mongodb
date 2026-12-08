@@ -198,6 +198,14 @@ fn get_shell_history_path(app_handle: &tauri::AppHandle) -> PathBuf {
     get_queries_path(app_handle).with_file_name("shell_history.json")
 }
 
+/// Every shell window records into one file: hold this across each
+/// read-change-write so one window's run never overwrites another's.
+fn shell_store_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let lock = LOCK.get_or_init(|| std::sync::Mutex::new(()));
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn load_shell_store(path: &Path) -> ShellHistoryStore {
     fs::read_to_string(path)
         .ok()
@@ -206,6 +214,7 @@ fn load_shell_store(path: &Path) -> ShellHistoryStore {
 }
 
 pub fn load_shell_history_at(path: &Path, connection_name: &str) -> Vec<ShellHistoryEntry> {
+    let _guard = shell_store_lock();
     load_shell_store(path)
         .remove(connection_name)
         .unwrap_or_default()
@@ -217,6 +226,7 @@ pub fn record_shell_history_at(
     connection_name: &str,
     entry: ShellHistoryEntry,
 ) -> Result<(), String> {
+    let _guard = shell_store_lock();
     let mut store = load_shell_store(path);
     let history = store.entry(connection_name.to_string()).or_default();
     history.retain(|e| e.text != entry.text);
@@ -224,7 +234,8 @@ pub fn record_shell_history_at(
     history.truncate(SHELL_HISTORY_CAP);
     let content = serde_json::to_string(&store)
         .map_err(|e| format!("Failed to serialize shell history: {}", e))?;
-    fs::write(path, content).map_err(|e| format!("Failed to write shell history: {}", e))
+    crate::durable::write_atomic(path, content.as_bytes())
+        .map_err(|e| format!("Failed to write shell history: {}", e))
 }
 
 #[tauri::command]
@@ -378,6 +389,33 @@ mod tests {
             vec![shell("use admin", "t4")]
         );
         assert!(load_shell_history_at(&path, "Nowhere").is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    // Shells in separate windows record at once (#615 review).
+    #[test]
+    fn shell_history_keeps_every_run_recorded_at_once() {
+        let path = std::env::temp_dir().join(format!(
+            "mqlens_shell_history_concurrent_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let threads: Vec<_> = (0..32)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let conn = if i % 2 == 0 { "Local" } else { "Staging" };
+                    record_shell_history_at(&path, conn, shell(&format!("run {i}"), "t")).unwrap();
+                    // A read mid-write must never see a half-written file.
+                    assert!(!load_shell_history_at(&path, conn).is_empty());
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(load_shell_history_at(&path, "Local").len(), 16);
+        assert_eq!(load_shell_history_at(&path, "Staging").len(), 16);
         let _ = std::fs::remove_file(path);
     }
 

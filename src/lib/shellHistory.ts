@@ -12,9 +12,12 @@ export interface ShellHistoryEntry {
 
 // Anything that could carry a password, anywhere in the text: a createUser's
 // pwd can sit lines below the call. mongosh leaves the same commands out of its
-// own history. Over-matching only costs a history entry.
+// own history, and every connect() or Mongo() call, which can take the
+// credentials as separate arguments. A URI with an @ later on its line is
+// skipped whatever its password holds: quotes, slashes or spaces. Over-matching
+// only costs a history entry.
 const SENSITIVE =
-  /\b(auth|createUser|updateUser|changeUserPassword|passwordPrompt|pwd|password)\b|:\/\/[^\s/'"@]*:[^\s/'"@]*@/i;
+  /\b(auth|createUser|updateUser|changeUserPassword|passwordPrompt|pwd|password)\b|\b(connect|Mongo)\s*\(|:\/\/[^\n@]*@/i;
 
 /**
  * Where Up/Down recall stands: `index` into the history (-1 = not recalling),
@@ -36,6 +39,19 @@ export function recallStep(recall: Recall, key: 'up' | 'down', history: string[]
   const index = from.index + (key === 'up' ? 1 : -1);
   if (index < -1 || index >= history.length) return null;
   return { index, shown: index < 0 ? draft : history[index], draft };
+}
+
+const lf = (text: string) => text.replace(/\r\n/g, '\n');
+
+/**
+ * Keep recalling from the same entry when the list is reloaded: another shell
+ * may have recorded a run in front of it. The editor's text can have CRLF line
+ * ends where the stored text has LF.
+ */
+export function remapRecall(recall: Recall, history: string[]): Recall {
+  if (recall.index < 0) return recall;
+  const index = history.findIndex((text) => lf(text) === lf(recall.shown));
+  return index < 0 ? NO_RECALL : { ...recall, index };
 }
 
 export async function loadShellHistory(connectionName: string): Promise<ShellHistoryEntry[]> {

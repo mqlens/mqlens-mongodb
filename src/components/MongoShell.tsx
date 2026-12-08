@@ -15,6 +15,7 @@ import {
   NO_RECALL,
   recallStep,
   recordShellHistory,
+  remapRecall,
   type ShellHistoryEntry,
 } from '../lib/shellHistory';
 import {
@@ -428,16 +429,22 @@ export const MongoShell: React.FC<MongoShellProps> = ({
   historyRef.current = history;
   const recallRef = useRef(NO_RECALL);
   const historyReads = useRef(0);
+  // An unsaved connection can share a saved profile's name: scopeKey tells them apart.
+  const historyKey = scopeKey ?? connectionName;
   const refreshHistory = useCallback(() => {
     // Only the latest read lands: an earlier one can resolve after it.
     const read = ++historyReads.current;
-    loadShellHistory(connectionName).then(
+    loadShellHistory(historyKey).then(
       (entries) => {
-        if (read === historyReads.current) setHistory(entries ?? []);
+        if (read !== historyReads.current) return;
+        const list = entries ?? [];
+        // Another shell may have recorded a run in front of the one recalled.
+        recallRef.current = remapRecall(recallRef.current, list.map((entry) => entry.text));
+        setHistory(list);
       },
       () => undefined,
     );
-  }, [connectionName]);
+  }, [historyKey]);
   useEffect(refreshHistory, [refreshHistory]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyFilter, setHistoryFilter] = useState('');
@@ -1391,7 +1398,7 @@ export const MongoShell: React.FC<MongoShellProps> = ({
     appendEntries([{ kind: 'input', db: currentDb, text: raw }]);
     // Before the first await: the tab can be switched away (and this unmounted) during the run.
     recallRef.current = NO_RECALL;
-    recordShellHistory(connectionName, raw, currentDb).then(refreshHistory, () => undefined);
+    recordShellHistory(historyKey, raw, currentDb).then(refreshHistory, () => undefined);
     const started: ActiveShellCommand = { since: Date.now(), phase: 'mongosh', stopRequested: false };
     setActive(started);
     try {
@@ -1882,7 +1889,13 @@ export const MongoShell: React.FC<MongoShellProps> = ({
                 const position = editor.getPosition();
                 if (!key || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || !model || !position) return;
                 if (!editor.getSelection()?.isEmpty()) return;
-                if (position.lineNumber !== (key === 'up' ? 1 : model.getLineCount())) return;
+                const last = model.getLineCount();
+                if (position.lineNumber !== (key === 'up' ? 1 : last)) return;
+                // Lines wrap: only the edge line's top (or bottom) screen row counts.
+                const rowTop = (at: { lineNumber: number; column: number }) => editor.getScrolledVisiblePosition(at)?.top;
+                const edge = key === 'up' ? { lineNumber: 1, column: 1 } : { lineNumber: last, column: model.getLineMaxColumn(last) };
+                const top = rowTop(position);
+                if (top === undefined || top !== rowTop(edge)) return;
                 // An open suggestion list takes the arrows. Monaco's own arrow
                 // bindings ask `suggestWidgetVisible`, set as the list opens; the
                 // `visible` class only follows 100 ms later.
@@ -1899,9 +1912,12 @@ export const MongoShell: React.FC<MongoShellProps> = ({
                 editor.pushUndoStop();
                 // As the model holds it: its line endings can differ (CRLF on Windows).
                 recallRef.current = { ...next, shown: model.getValue() };
-                // On the edge the same key leaves from, so pressing it again goes on.
+                // On the edge row the same key leaves from, so pressing it again
+                // goes on, even when the line wraps. The model's own end, since
+                // its CRLF makes it longer than the text.
+                const end = model.getLineCount();
                 editor.setPosition(
-                  key === 'up' ? { lineNumber: 1, column: model.getLineMaxColumn(1) } : model.getPositionAt(next.shown.length),
+                  key === 'up' ? { lineNumber: 1, column: 1 } : { lineNumber: end, column: model.getLineMaxColumn(end) },
                 );
               });
               editor.focus();

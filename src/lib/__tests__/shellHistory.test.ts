@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const invokeMock = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a: unknown[]) => invokeMock(...a) }));
 
-import { loadShellHistory, recallStep, recordShellHistory, NO_RECALL } from '../shellHistory';
+import { loadShellHistory, recallStep, recordShellHistory, remapRecall, NO_RECALL } from '../shellHistory';
 
 describe('recallStep', () => {
   const history = ['newest', 'older', 'oldest'];
@@ -46,6 +46,27 @@ describe('recallStep', () => {
   });
 });
 
+// Another shell can record while this one is recalling (#615 review).
+describe('remapRecall', () => {
+  it('follows the shown entry to its place in a refreshed list, keeping the draft', () => {
+    const recall = { index: 0, shown: 'newest', draft: 'my draft' };
+    expect(remapRecall(recall, ['other shell', 'newest', 'older'])).toEqual({ ...recall, index: 1 });
+  });
+
+  it("matches the editor's CRLF text to the stored LF text", () => {
+    const recall = { index: 0, shown: 'a\r\nb', draft: '' };
+    expect(remapRecall(recall, ['x', 'a\nb']).index).toBe(1);
+  });
+
+  it('stops recalling when the shown entry is gone', () => {
+    expect(remapRecall({ index: 0, shown: 'gone', draft: 'd' }, ['x'])).toEqual(NO_RECALL);
+  });
+
+  it('leaves a shell that is not recalling alone', () => {
+    expect(remapRecall(NO_RECALL, ['x'])).toBe(NO_RECALL);
+  });
+});
+
 describe('shellHistory', () => {
   beforeEach(() => {
     invokeMock.mockReset();
@@ -79,13 +100,19 @@ describe('shellHistory', () => {
     ['mixed case', 'DB.CREATEUSER({ user: "a" })'],
     ['a URI with credentials', 'connect("mongodb://admin:s3cret@db.example.com:27017/admin")'],
     ['an SRV URI with credentials', 'new Mongo("mongodb+srv://admin:s3cret@cluster0.example.net")'],
+    // #615 review: quotes inside the password, and credentials as separate arguments.
+    ['a URI password with an apostrophe', `connect("mongodb://admin:pa'ss@localhost:27017/admin")`],
+    ['a URI password with a double quote', "const uri = 'mongodb://admin:pa\"ss@localhost/admin'"],
+    ['a URI password with a space', 'const uri = "mongodb://admin:my pass@localhost/admin"'],
+    ['connect with separate credentials', 'connect("mongodb://host/admin", "admin", "s3cret")'],
+    ['new Mongo, then a login', 'const m = new Mongo("host"); m.getDB("admin")'],
   ])('never records %s', async (_name, text) => {
     await recordShellHistory('Local', `print("before")\n${text}`, 'admin');
     expect(invokeMock).not.toHaveBeenCalled();
   });
 
   it('records a URI that carries no credentials', async () => {
-    await recordShellHistory('Local', 'connect("mongodb://db.example.com:27017/admin")', 'admin');
+    await recordShellHistory('Local', 'const uri = "mongodb://db.example.com:27017/admin"', 'admin');
     expect(invokeMock).toHaveBeenCalledTimes(1);
   });
 
