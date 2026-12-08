@@ -27,6 +27,8 @@ export interface PromptOptions {
   multiline?: boolean;
   /** Mask the input, for a password. */
   password?: boolean;
+  /** Return the text as typed, spaces at either end included. */
+  keepWhitespace?: boolean;
 }
 
 export interface ChooseOptions {

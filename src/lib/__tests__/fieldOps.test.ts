@@ -41,6 +41,8 @@ describe('fieldNameError', () => {
     ['a.b', 'dot'],
     ['$set', 'dollar'],
     ['zip', 'exists'],
+    // Assigning it calls Object.prototype's setter instead of making a field.
+    ['__proto__', 'reserved'],
   ])('refuses %j as %s', (name, error) => {
     expect(fieldNameError(name, siblings)).toBe(error);
   });

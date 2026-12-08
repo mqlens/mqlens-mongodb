@@ -2232,6 +2232,9 @@ export const DataGrid: React.FC<DataGridProps> = ({
         foldId,
         isDocRoot,
         doc: rawDoc,
+        // A sub-document or array that is itself an array element has no name
+        // of its own to rename, add beside or remove.
+        underArray,
       });
 
       const childAncestors = [...ancestors, foldId];
@@ -2486,6 +2489,8 @@ export const DataGrid: React.FC<DataGridProps> = ({
       text = await dialogs!.prompt({
         title: t('dataGrid.fieldOps.valueTitle', { field: name, type: typeLabel }),
         placeholder: FIELD_VALUE_EXAMPLES[type],
+        // A string is stored as typed; spaces at either end can be part of it.
+        keepWhitespace: type === 'string',
         confirmLabel: t('dataGrid.fieldOps.add'),
         validate: (v) => {
           try {

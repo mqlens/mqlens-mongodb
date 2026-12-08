@@ -29,6 +29,9 @@ test.describe('Tree field operations', () => {
     await dialogInput(page).fill(' ');
     await page.getByTestId('dialog-confirm').click();
     await expect(page.getByTestId('dialog-error')).toHaveText('Enter a field name.');
+    await dialogInput(page).fill('__proto__');
+    await page.getByTestId('dialog-confirm').click();
+    await expect(page.getByTestId('dialog-error')).toHaveText('This name cannot be used for a field.');
     await dialogInput(page).fill('email');
     await page.getByTestId('dialog-confirm').click();
     await expect(page.getByTestId('dialog-error')).toHaveText('A field with this name is already here.');
@@ -159,7 +162,7 @@ test.describe('Tree field operations', () => {
   test('writes each type the picker offers, as that type', async ({ app, page }) => {
     await openCustomersTree(app, page);
     const cases: [type: string, value: string | null, stored: string][] = [
-      ['string', 'pro', '"pro"'],
+      ['string', '  pro  ', '"  pro  "'],
       ['long', '9007199254740993', '{"$numberLong":"9007199254740993"}'],
       ['decimal', '19.99', '{"$numberDecimal":"19.99"}'],
       ['boolean', 'TRUE', 'true'],

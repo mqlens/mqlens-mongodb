@@ -152,7 +152,8 @@
         "dollar": "A field name cannot start with $.",
         "dot": "A field name cannot contain a dot.",
         "empty": "Enter a field name.",
-        "exists": "A field with this name is already here."
+        "exists": "A field with this name is already here.",
+        "reserved": "This name cannot be used for a field."
       },
       "next": "Next",
       "remove": "Remove",

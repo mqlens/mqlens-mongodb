@@ -357,7 +357,8 @@
         "dollar": "Ein Feldname darf nicht mit $ beginnen.",
         "dot": "Ein Feldname darf keinen Punkt enthalten.",
         "empty": "Gib einen Feldnamen ein.",
-        "exists": "Ein Feld mit diesem Namen gibt es hier schon."
+        "exists": "Ein Feld mit diesem Namen gibt es hier schon.",
+        "reserved": "Dieser Name kann nicht für ein Feld verwendet werden."
       },
       "next": "Weiter",
       "remove": "Entfernen",

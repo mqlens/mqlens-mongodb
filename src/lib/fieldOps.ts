@@ -29,13 +29,16 @@ export function addField(doc: Doc, parentPath: string[], name: string, value: un
   return out;
 }
 
-export type FieldNameError = 'empty' | 'dot' | 'dollar' | 'exists';
+export type FieldNameError = 'empty' | 'dot' | 'dollar' | 'reserved' | 'exists';
 
 /** Why a field name can't be used next to `siblings`, or null when it can. */
 export function fieldNameError(name: string, siblings: Doc): FieldNameError | null {
   if (!name) return 'empty';
   if (name.includes('.')) return 'dot';
   if (name.startsWith('$')) return 'dollar';
+  // Assigning it calls Object.prototype's setter rather than making a field,
+  // so a rename to it would only delete the old one.
+  if (name === '__proto__') return 'reserved';
   if (Object.prototype.hasOwnProperty.call(siblings, name)) return 'exists';
   return null;
 }

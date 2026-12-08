@@ -3,6 +3,14 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { DialogModal } from '../DialogModal';
 
 describe('DialogModal', () => {
+  it('returns the text as typed, spaces included, when asked to keep whitespace', () => {
+    const onResolve = vi.fn();
+    render(<DialogModal request={{ type: 'prompt', title: 'Value', keepWhitespace: true }} onResolve={onResolve} />);
+    fireEvent.change(screen.getByTestId('dialog-input'), { target: { value: '  pro  ' } });
+    fireEvent.click(screen.getByTestId('dialog-confirm'));
+    expect(onResolve).toHaveBeenCalledWith('  pro  ');
+  });
+
   // The provider keeps one modal mounted when a dialog opens in the same render
   // that closes the one before it, as a browser click does: Add field's name
   // prompt, then its type, then its value. The value prompt opened holding the

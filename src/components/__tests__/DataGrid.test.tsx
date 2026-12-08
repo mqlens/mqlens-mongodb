@@ -3108,6 +3108,29 @@ describe('DataGrid — tree field rename, add and remove', () => {
     expect(item(/remove field/i)).toBeDisabled();
   });
 
+  it('offers nothing on a sub-document inside an array (#598 review)', () => {
+    // Renaming items[0] would delete the element: an array has no named fields.
+    renderTree({ documents: [{ items: [{ v: 42 }], _id: 3 }] });
+    menuFor('0');
+    expect(item(/(rename|add|remove) field/i)).toBeNull();
+  });
+
+  it('keeps the spaces of an added string value (#598 review)', async () => {
+    const { onEditField } = renderTree();
+    menuFor('city');
+    fireEvent.click(item(/add field/i)!);
+    type('note');
+    confirm();
+    fireEvent.click(await screen.findByTestId('dialog-choice-string'));
+    await vi.waitFor(() => expect(screen.queryByTestId('dialog-choice-string')).toBeNull());
+    await screen.findByTestId('dialog-input');
+    type('  pro  ');
+    confirm();
+
+    await vi.waitFor(() => expect(onEditField).toHaveBeenCalledTimes(1));
+    expect(onEditField.mock.calls[0][1].address.note).toBe('  pro  ');
+  });
+
   it('offers no field operations without a field writer', () => {
     renderTree({ onEditField: undefined });
     menuFor('city');
