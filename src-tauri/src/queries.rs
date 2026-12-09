@@ -177,6 +177,91 @@ pub async fn set_default_query(
     save_store_to_file(&path, &store)
 }
 
+/// One run in a mongosh shell tab. The frontend leaves out anything that could
+/// carry a password before it gets here, and supplies `ran_at`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ShellHistoryEntry {
+    pub text: String,
+    pub db: String,
+    #[serde(rename = "ranAt", default)]
+    pub ran_at: String,
+}
+
+/// Max shell history entries kept per connection.
+pub const SHELL_HISTORY_CAP: usize = 500;
+
+/// shell_history.json: a connection NAME to its runs, newest first. Its own
+/// file, so 500 scripts don't ride along on every queries.json write.
+type ShellHistoryStore = HashMap<String, Vec<ShellHistoryEntry>>;
+
+fn get_shell_history_path(app_handle: &tauri::AppHandle) -> PathBuf {
+    get_queries_path(app_handle).with_file_name("shell_history.json")
+}
+
+/// Every shell window records into one file: hold this across each
+/// read-change-write so one window's run never overwrites another's.
+fn shell_store_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let lock = LOCK.get_or_init(|| std::sync::Mutex::new(()));
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn load_shell_store(path: &Path) -> ShellHistoryStore {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|content| serde_json::from_str(&content).ok())
+        .unwrap_or_default()
+}
+
+pub fn load_shell_history_at(path: &Path, connection_name: &str) -> Vec<ShellHistoryEntry> {
+    let _guard = shell_store_lock();
+    load_shell_store(path)
+        .remove(connection_name)
+        .unwrap_or_default()
+}
+
+/// Prepend `entry`, drop an earlier run of the same text, and cap the list.
+pub fn record_shell_history_at(
+    path: &Path,
+    connection_name: &str,
+    entry: ShellHistoryEntry,
+) -> Result<(), String> {
+    let _guard = shell_store_lock();
+    let mut store = load_shell_store(path);
+    let history = store.entry(connection_name.to_string()).or_default();
+    history.retain(|e| e.text != entry.text);
+    history.insert(0, entry);
+    history.truncate(SHELL_HISTORY_CAP);
+    let content = serde_json::to_string(&store)
+        .map_err(|e| format!("Failed to serialize shell history: {}", e))?;
+    crate::durable::write_atomic(path, content.as_bytes())
+        .map_err(|e| format!("Failed to write shell history: {}", e))
+}
+
+#[tauri::command]
+pub async fn load_shell_history(
+    app_handle: tauri::AppHandle,
+    connection_name: String,
+) -> Result<Vec<ShellHistoryEntry>, String> {
+    Ok(load_shell_history_at(
+        &get_shell_history_path(&app_handle),
+        &connection_name,
+    ))
+}
+
+#[tauri::command]
+pub async fn record_shell_history(
+    app_handle: tauri::AppHandle,
+    connection_name: String,
+    entry: ShellHistoryEntry,
+) -> Result<(), String> {
+    record_shell_history_at(
+        &get_shell_history_path(&app_handle),
+        &connection_name,
+        entry,
+    )
+}
+
 /// Flat list of every saved query across all collections (for sidebar favorites).
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -253,6 +338,85 @@ mod tests {
         assert_eq!(h.len(), 2, "identical query collapses to one entry");
         assert_eq!(h[0].ran_at, "t3", "re-running moves it to the front");
         assert_eq!(h[1].ran_at, "t2");
+    }
+
+    fn shell(text: &str, at: &str) -> ShellHistoryEntry {
+        ShellHistoryEntry {
+            text: text.into(),
+            db: "test".into(),
+            ran_at: at.into(),
+        }
+    }
+
+    #[test]
+    fn shell_history_keeps_the_newest_first_up_to_its_cap() {
+        let path = std::env::temp_dir().join(format!(
+            "mqlens_shell_history_cap_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        for i in 0..(SHELL_HISTORY_CAP + 3) {
+            record_shell_history_at(
+                &path,
+                "Local",
+                shell(&format!("db.c.find({{n: {i}}})"), &format!("t{i}")),
+            )
+            .unwrap();
+        }
+        let history = load_shell_history_at(&path, "Local");
+        assert_eq!(history.len(), SHELL_HISTORY_CAP);
+        assert_eq!(SHELL_HISTORY_CAP, 500);
+        assert_eq!(history[0].ran_at, format!("t{}", SHELL_HISTORY_CAP + 2));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn shell_history_moves_a_rerun_to_the_front_and_keeps_connections_apart() {
+        let path = std::env::temp_dir().join(format!(
+            "mqlens_shell_history_rerun_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        record_shell_history_at(&path, "Local", shell("db", "t1")).unwrap();
+        record_shell_history_at(&path, "Local", shell("show dbs", "t2")).unwrap();
+        record_shell_history_at(&path, "Local", shell("db", "t3")).unwrap();
+        record_shell_history_at(&path, "Staging", shell("use admin", "t4")).unwrap();
+
+        let local = load_shell_history_at(&path, "Local");
+        assert_eq!(local, vec![shell("db", "t3"), shell("show dbs", "t2")]);
+        assert_eq!(
+            load_shell_history_at(&path, "Staging"),
+            vec![shell("use admin", "t4")]
+        );
+        assert!(load_shell_history_at(&path, "Nowhere").is_empty());
+        let _ = std::fs::remove_file(path);
+    }
+
+    // Shells in separate windows record at once (#615 review).
+    #[test]
+    fn shell_history_keeps_every_run_recorded_at_once() {
+        let path = std::env::temp_dir().join(format!(
+            "mqlens_shell_history_concurrent_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let threads: Vec<_> = (0..32)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let conn = if i % 2 == 0 { "Local" } else { "Staging" };
+                    record_shell_history_at(&path, conn, shell(&format!("run {i}"), "t")).unwrap();
+                    // A read mid-write must never see a half-written file.
+                    assert!(!load_shell_history_at(&path, conn).is_empty());
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(load_shell_history_at(&path, "Local").len(), 16);
+        assert_eq!(load_shell_history_at(&path, "Staging").len(), 16);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
