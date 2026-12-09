@@ -35,6 +35,19 @@ async function changeBehind(page: Page, id: string, field: string, value: unknow
   );
 }
 
+/** A stored document as `read_document` returns it. */
+async function storedJson(page: Page, id: string): Promise<string> {
+  return page.evaluate(
+    ([uri, oid]) =>
+      JSON.stringify(
+        (window.__MQLENS_E2E__!.state.servers[uri as string].databases.sales_db.customers.docs as Array<Record<string, any>>).find(
+          (d) => d._id.$oid === oid
+        )
+      ),
+    [STAGING_URI, id] as const
+  );
+}
+
 test.describe('Collection History', () => {
   test('lists edits, undos and deletes, and restores an edited version and a deleted document', async ({ app, page }) => {
     await openCustomers(app, page);
@@ -70,7 +83,11 @@ test.describe('Collection History', () => {
     await expect(history(page).getByTestId('diff-right')).toContainText('robert@example.com');
     await history(page).getByTestId('history-restore').click();
     await expect(page.getByTestId('dialog-title')).toHaveText('Restore document');
+    const current = await storedJson(page, '603d779f4f102e3a105c3121');
     const restored = await callFrom(app, 'update_document', () => page.getByTestId('dialog-confirm').click());
+    // Both versions go as read. Converted, an unchanged 2.0 would reach the
+    // backend as 2 on one side only and be written without a guard (#618 review).
+    expect(restored.original).toBe(current);
     expect(JSON.parse(String(restored.edited)).email).toBe('robert@example.com');
     // Only while the document still holds what the diff showed.
     expect(JSON.parse(String(restored.filter)).email).toEqual({ $eq: 'bob@example.com', $not: { $type: 'array' } });

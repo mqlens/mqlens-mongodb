@@ -4774,7 +4774,7 @@ function Workspace() {
         // A re-insert has no document from before it.
         await recordWriteHistory(ns.connectionName, ns.db, ns.collection, { op: 'restore', id: entry.id, doc: null });
       } else {
-        modified = await writeDocumentUpdate(ns, JSON.parse(plan.original), plan.edited, plan.condition, 'restore')
+        modified = await writeDocumentUpdate(ns, JSON.parse(plan.original), plan.edited, plan.condition, 'restore', plan.original)
           .finally(() => writeLanded(written));
       }
       for (const tab of collectionTabsMatching(tabsRef.current, ns)) await refreshTabResults(tab);
@@ -5163,7 +5163,11 @@ function Workspace() {
     target: Record<string, any> | null | undefined,
     json: string,
     condition: Record<string, unknown> = {},
-    op: WriteOp = 'edit'
+    op: WriteOp = 'edit',
+    // Restore's: the current document exactly as `read_document` returned it,
+    // the same form as `json`. Converting it would turn an unchanged 2.0 into
+    // 2 on this side only, and the backend would write that field unguarded.
+    originalJson?: string
   ): Promise<number> => {
     if (!target || target._id === undefined) {
       // A row shown without its `_id` would update by an empty filter. The
@@ -5189,7 +5193,7 @@ function Workspace() {
       // same docToShell → shellToEjson pipeline also makes an unedited save
       // produce byte-identical sides, so the diff cannot report a change that came
       // from serialization rather than from the user.
-      original: shellToEjson(docToShell(target)),
+      original: originalJson ?? shellToEjson(docToShell(target)),
       edited: json,
       // The projection the row came back under, so the backend knows which parts
       // of `original` are complete: `{"address": 1}` includes the whole
