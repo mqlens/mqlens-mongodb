@@ -37,7 +37,7 @@ export const CollectionHistoryDialog: React.FC<Props> = ({ target, onClose, onRe
   const [entries, setEntries] = useState<WriteHistoryEntry[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   // The document as it is now, read when an entry is picked and after each restore.
-  const [current, setCurrent] = useState<{ key: string; doc: string | null } | null>(null);
+  const [current, setCurrent] = useState<{ key: string; doc: string | null; error?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -51,6 +51,16 @@ export const CollectionHistoryDialog: React.FC<Props> = ({ target, onClose, onRe
     deleteMany: t('history.ops.deleteMany'),
   };
 
+  // Not read is not missing: a failed read must not offer to insert the document again.
+  const readCurrent = useCallback(
+    (e: WriteHistoryEntry) =>
+      readDocument(target, JSON.parse(e.id)).then(
+        (doc) => ({ key: keyOf(e), doc }),
+        (err) => ({ key: keyOf(e), doc: null, error: String(err) })
+      ),
+    [target]
+  );
+
   const reload = useCallback(
     async (pick: WriteHistoryEntry | null) => {
       try {
@@ -59,9 +69,9 @@ export const CollectionHistoryDialog: React.FC<Props> = ({ target, onClose, onRe
       } catch (err) {
         setLoadError(String(err));
       }
-      if (pick?.doc) setCurrent({ key: keyOf(pick), doc: await readDocument(target, JSON.parse(pick.id)) });
+      if (pick?.doc) setCurrent(await readCurrent(pick));
     },
-    [target]
+    [target, readCurrent]
   );
 
   useEffect(() => {
@@ -71,11 +81,14 @@ export const CollectionHistoryDialog: React.FC<Props> = ({ target, onClose, onRe
   const pick = (e: WriteHistoryEntry) => {
     setSelected(keyOf(e));
     setCurrent(null);
-    if (e.doc) void readDocument(target, JSON.parse(e.id)).then((doc) => setCurrent({ key: keyOf(e), doc }));
+    if (e.doc) void readCurrent(e).then(setCurrent);
   };
 
   const shown = entry && current?.key === keyOf(entry) ? current : null;
-  const plan = useMemo(() => (entry?.doc && shown ? planRestore(entry.doc, shown.doc) : null), [entry, shown]);
+  const plan = useMemo(
+    () => (entry?.doc && shown && shown.error === undefined ? planRestore(entry.doc, shown.doc) : null),
+    [entry, shown]
+  );
 
   const note = !entry
     ? null
@@ -83,7 +96,9 @@ export const CollectionHistoryDialog: React.FC<Props> = ({ target, onClose, onRe
       ? entry.op === 'restore'
         ? t('history.notes.wasMissing')
         : t('history.notes.notRecorded')
-      : plan?.kind === 'same'
+      : shown?.error !== undefined
+        ? t('history.notes.readFailed', { detail: shown.error })
+        : plan?.kind === 'same'
         ? t('history.notes.same')
         : plan?.kind === 'unguarded'
           ? t('history.notes.unguarded')
@@ -152,7 +167,7 @@ export const CollectionHistoryDialog: React.FC<Props> = ({ target, onClose, onRe
           </div>
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {entry?.doc && shown && (
+            {entry?.doc && shown && shown.error === undefined && (
               <DocumentDiffView
                 left={parse(shown.doc)}
                 right={parse(entry.doc)}

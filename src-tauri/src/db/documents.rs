@@ -2443,3 +2443,49 @@ mod csv_import_tests {
         assert_eq!(update, doc_of(r#"{"$set":{"address":{"city":"Berlin"}}}"#));
     }
 }
+
+// History re-inserts a deleted document from `read_document`'s string, which
+// is `ui_string` output, through the parser `insert_document` uses. Every
+// type comes back as stored but one: `ui_json` writes an Int64 as a bare
+// number, so one that fits in 32 bits comes back an Int32, as it does from
+// Duplicate. A larger one stays an Int64.
+#[cfg(test)]
+mod history_reinsert_tests {
+    use super::json_to_bson_document;
+    use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson, DateTime, Decimal128, oid::ObjectId};
+
+    #[test]
+    fn a_document_read_for_history_inserts_again_with_its_types_but_a_small_long() {
+        let stored = doc! {
+            "_id": ObjectId::parse_str("603d779f4f102e3a105c3120").unwrap(),
+            "int32": 7_i32,
+            "small_long": 7_i64,
+            "long": 5_000_000_000_i64,
+            "whole_double": 2.0_f64,
+            "double": 2.5_f64,
+            "date": DateTime::from_millis(1_700_000_000_000),
+            "decimal": "1.10".parse::<Decimal128>().unwrap(),
+            "bytes": Binary { subtype: BinarySubtype::Generic, bytes: vec![1, 2, 3] },
+            "uuid": Binary { subtype: BinarySubtype::Uuid, bytes: vec![0; 16] },
+            "nested": { "long": 7_i64, "list": [1_i32, 2.0_f64] },
+        };
+        let read = crate::db::ui_string(&stored).unwrap();
+        let inserted = json_to_bson_document(&read).unwrap();
+        let changed: Vec<String> = stored
+            .iter()
+            .filter(|(key, value)| inserted.get(*key) != Some(*value))
+            .map(|(key, value)| format!("{key}: {value:?} -> {:?}", inserted.get(key)))
+            .collect();
+        assert_eq!(
+            changed,
+            vec![
+                "small_long: Int64(7) -> Some(Int32(7))".to_string(),
+                format!(
+                    "nested: {:?} -> {:?}",
+                    stored.get("nested").unwrap(),
+                    Some(Bson::Document(doc! { "long": 7_i32, "list": [1_i32, 2.0_f64] }))
+                ),
+            ],
+        );
+    }
+}

@@ -483,6 +483,7 @@
     "loadFailed": "Could not load the history: {{detail}}",
     "notes": {
       "notRecorded": "The documents of this write were not recorded.",
+      "readFailed": "Could not read the current document: {{detail}}",
       "same": "This version matches the current document.",
       "unguarded": "This version cannot be restored safely: a field name holds a dot or starts with $.",
       "wasMissing": "The document did not exist before this write."

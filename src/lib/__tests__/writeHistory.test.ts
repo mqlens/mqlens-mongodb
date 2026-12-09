@@ -65,10 +65,10 @@ describe('readDocument', () => {
     expect(await readDocument({ connectionId: 'c1', db: 'shop', collection: 'orders' }, 1)).toBeNull();
   });
 
-  // Best effort: a failed read loses a history entry, never the write.
-  it('is null when the read fails', async () => {
+  // A failed read is not a missing document: History must not offer to insert it.
+  it('rejects when the read fails', async () => {
     invokeMock.mockImplementation(() => Promise.reject(new Error('timeout')));
-    expect(await readDocument({ connectionId: 'c1', db: 'shop', collection: 'orders' }, 1)).toBeNull();
+    await expect(readDocument({ connectionId: 'c1', db: 'shop', collection: 'orders' }, 1)).rejects.toThrow('timeout');
   });
 });
 
@@ -92,6 +92,12 @@ describe('planRestore', () => {
 
   it('has nothing to do when the document already matches', () => {
     expect(planRestore('{"_id":1,"a":1}', '{"_id":1,"a":1}')).toEqual({ kind: 'same' });
+  });
+
+  // A field put back by an earlier restore comes last: the same fields in
+  // another order are still the same document, with nothing to write.
+  it('has nothing to do when the document holds the same fields in another order', () => {
+    expect(planRestore('{"_id":1,"a":1,"b":2}', '{"_id":1,"b":2,"a":1}')).toEqual({ kind: 'same' });
   });
 
   // As with Undo: a change a filter cannot guard is not written.

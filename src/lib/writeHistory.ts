@@ -51,18 +51,14 @@ export async function recordWriteHistory(
   }
 }
 
-/** The whole document with this `_id`, whatever projection a tab shows; null when it is not there or cannot be read. */
+/** The whole document with this `_id`, whatever projection a tab shows; null when it is not there. */
 export async function readDocument(ns: Namespace, id: unknown): Promise<string | null> {
-  try {
-    return await invoke<string | null>('read_document', {
-      id: ns.connectionId,
-      database: ns.db,
-      collection: ns.collection,
-      filter: JSON.stringify({ _id: id }),
-    });
-  } catch {
-    return null;
-  }
+  return invoke<string | null>('read_document', {
+    id: ns.connectionId,
+    database: ns.db,
+    collection: ns.collection,
+    filter: JSON.stringify({ _id: id }),
+  });
 }
 
 export type RestorePlan =
@@ -84,7 +80,8 @@ export function planRestore(stored: string, current: string | null): RestorePlan
   if (current === null) return { kind: 'insert', document: stored };
   const original = ejson(current);
   const edited = ejson(stored);
-  if (original === edited) return { kind: 'same' };
   const condition = undoCondition(JSON.parse(original), JSON.parse(edited));
-  return condition === null ? { kind: 'unguarded' } : { kind: 'update', original, edited, condition };
+  if (condition === null) return { kind: 'unguarded' };
+  // Nothing to guard is nothing that differs, whatever order the fields are in.
+  return Object.keys(condition).length === 0 ? { kind: 'same' } : { kind: 'update', original, edited, condition };
 }

@@ -505,7 +505,8 @@
       "notRecorded": "此次写入的文档未被记录。",
       "wasMissing": "此次写入之前该文档不存在。",
       "same": "此版本与当前文档相同。",
-      "unguarded": "无法安全恢复此版本：字段名包含点或以 $ 开头。"
+      "unguarded": "无法安全恢复此版本：字段名包含点或以 $ 开头。",
+      "readFailed": "无法读取当前文档：{{detail}}"
     },
     "confirm": {
       "title": "恢复文档",

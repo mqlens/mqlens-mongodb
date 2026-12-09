@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
-import { callFrom, connectStaging, openCollection, setEditorText, STAGING_URI, view } from '../helpers';
+import { callFrom, connectStaging, loadSample, openCollection, setEditorText, STAGING_URI, view } from '../helpers';
 
 // A collection's History: every document write MQLens makes keeps the whole
 // document as it was just before, and Restore puts an earlier version back,
@@ -87,6 +87,10 @@ test.describe('Collection History', () => {
     expect(JSON.parse(String(inserted.document))).toMatchObject({ name: 'Alice Smith', address: { city: 'New York' } });
     await expect(toast(page, 'Restored a document in customers').last()).toBeVisible();
     await expect(entries(page)).toHaveCount(5);
+    // A re-insert had nothing before it to put back.
+    await entries(page).nth(0).click();
+    await expect(history(page).getByTestId('history-restore-note')).toContainText('did not exist before this write');
+    await expect(history(page).getByTestId('history-restore')).toHaveCount(0);
 
     await page.keyboard.press('Escape');
     await expect(history(page)).toHaveCount(0);
@@ -177,6 +181,56 @@ test.describe('Collection History', () => {
     await entries(page).nth(1).click();
     await expect(history(page).getByTestId('history-restore-note')).toContainText('not recorded');
     await expect(history(page).getByTestId('history-restore')).toHaveCount(0);
+  });
+
+  test('will not restore a version a filter cannot guard, as Undo will not', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await view(page).getByRole('button', { name: 'Table', exact: true }).click();
+    await view(page).getByText('alice@example.com', { exact: true }).dblclick();
+    await editor(page).fill('"ada@example.com"');
+    await editor(page).press('Enter');
+    await expect(toast(page, 'Saved')).toBeVisible();
+    // Another client adds a field whose name a filter would read as a path.
+    await changeBehind(page, '603d779f4f102e3a105c3120', 'a.b', 1);
+
+    await openHistory(page);
+    await entries(page).first().click();
+    await expect(history(page).getByTestId('history-restore-note')).toContainText('cannot be restored safely');
+    await expect(history(page).getByTestId('history-restore')).toBeDisabled();
+  });
+
+  test('says why the history or the current document could not be read', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await view(page).getByTestId('delete-doc-btn').first().click();
+    await page.getByTestId('dialog-confirm').click();
+    await expect(view(page).getByText('Alice Smith')).toHaveCount(0);
+
+    await app.failNext('load_write_history', 'history file is locked');
+    await openHistory(page);
+    await expect(history(page)).toContainText('Could not load the history: history file is locked');
+    await page.keyboard.press('Escape');
+
+    await openHistory(page);
+    // Not read is not missing: no Restore that would insert it again.
+    await app.failNext('read_document', 'connection reset');
+    await entries(page).first().click();
+    await expect(history(page).getByTestId('history-restore-note')).toContainText('Could not read the current document: connection reset');
+    await expect(history(page).getByTestId('history-restore')).toBeDisabled();
+    await expect(history(page).getByTestId('diff-right')).toHaveCount(0);
+  });
+
+  // The sample connection drops every write, so there is nothing to list.
+  test('keeps no history of writes to the sample connection', async ({ app, page }) => {
+    await app.open();
+    await loadSample(page);
+    await openCollection(page, 'sales_db', 'customers');
+    await expect(view(page).getByText('Alice Smith').first()).toBeVisible();
+    await callFrom(app, 'delete_document', async () => {
+      await view(page).getByTestId('delete-doc-btn').first().click();
+      await page.getByTestId('dialog-confirm').click();
+    });
+    await expect(toast(page, 'Document deleted')).toBeVisible();
+    expect(await app.calls('record_write_history')).toHaveLength(0);
   });
 
   test('says when a collection has no history yet', async ({ app, page }) => {

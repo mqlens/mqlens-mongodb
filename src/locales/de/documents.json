@@ -525,7 +525,8 @@
       "notRecorded": "Die Dokumente dieses Schreibvorgangs wurden nicht gespeichert.",
       "wasMissing": "Vor diesem Schreibvorgang gab es das Dokument nicht.",
       "same": "Diese Version entspricht dem aktuellen Dokument.",
-      "unguarded": "Diese Version kann nicht sicher wiederhergestellt werden: Ein Feldname enthält einen Punkt oder beginnt mit $."
+      "unguarded": "Diese Version kann nicht sicher wiederhergestellt werden: Ein Feldname enthält einen Punkt oder beginnt mit $.",
+      "readFailed": "Das aktuelle Dokument konnte nicht gelesen werden: {{detail}}"
     },
     "confirm": {
       "title": "Dokument wiederherstellen",

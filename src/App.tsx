@@ -4710,7 +4710,7 @@ function Workspace() {
     )
       return;
     try {
-      const before = await readDocument(tab, doc._id);
+      const before = await readDocument(tab, doc._id).catch(() => null); // as in writeDocumentUpdate
       const deleted = await invoke<number>('delete_document', {
         id: tab.connectionId,
         database: tab.db,
@@ -4718,7 +4718,7 @@ function Workspace() {
         filter: JSON.stringify({ _id: doc._id }),
       });
       if (deleted > 0 && before !== null) {
-        await recordWriteHistory(connectionQueryKeyFor(tab.connectionId), tab.db, tab.collection, {
+        await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
           op: 'delete',
           id: JSON.stringify(doc._id),
           doc: before,
@@ -4734,10 +4734,17 @@ function Workspace() {
     }
   };
 
+  /** The key a collection's History is kept under: none for the sample
+   *  connection, which drops every write while reporting some done. */
+  const historyKeyFor = (connectionId: string): string => {
+    const uri = activeConnections.find((c) => c.id === connectionId)?.uri ?? '';
+    return connectionId.startsWith('mock') || uri.startsWith('mongodb://mock') ? '' : connectionQueryKeyFor(connectionId);
+  };
+
   // A collection's History, opened from its sidebar menu.
   const [historyTarget, setHistoryTarget] = useState<HistoryTarget | null>(null);
   const handleOpenHistory = (connectionId: string, db: string, collection: string) =>
-    setHistoryTarget({ connectionId, db, collection, connectionName: connectionQueryKeyFor(connectionId) });
+    setHistoryTarget({ connectionId, db, collection, connectionName: historyKeyFor(connectionId) });
 
   /** History's Restore: confirmed, then written as an Undo is (see
    *  undoEditAction), guarded by `plan` against the document the diff showed. */
@@ -4852,7 +4859,7 @@ function Workspace() {
         confirmed,
       });
       // Listed without its documents: there could be any number of them.
-      await recordWriteHistory(connectionQueryKeyFor(tab.connectionId), tab.db, tab.collection, {
+      await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
         op: 'deleteMany',
         id: '',
         doc: null,
@@ -4928,7 +4935,7 @@ function Workspace() {
           confirmed,
         }).finally(() => writeLanded(written));
         // As Delete Many is.
-        await recordWriteHistory(connectionQueryKeyFor(tab.connectionId), tab.db, tab.collection, {
+        await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
           op: 'updateMany',
           id: '',
           doc: null,
@@ -5168,7 +5175,8 @@ function Workspace() {
     // the fields that changed. The grid may be showing a projection, and saving
     // that partial view as a replacement deleted everything else (#275).
     // `docToShell` on both sides means they go through the identical parse path.
-    const before = await readDocument(tab, target._id);
+    // Best effort: a failed read loses the History entry, never the write.
+    const before = await readDocument(tab, target._id).catch(() => null);
     const modified = await invoke<number>('update_document', {
       id: tab.connectionId,
       database: tab.db,
@@ -5197,7 +5205,7 @@ function Workspace() {
         : (tab.lastQuery?.projection ?? '{}'),
     });
     if (modified > 0 && before !== null) {
-      await recordWriteHistory(connectionQueryKeyFor(tab.connectionId), tab.db, tab.collection, {
+      await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
         op,
         id: JSON.stringify(target._id),
         doc: before,
