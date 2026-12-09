@@ -1247,6 +1247,22 @@ pub(crate) fn has_type_wrapper_key(doc: &Document) -> bool {
         .any(|(k, v)| TYPE_WRAPPER_KEYS.contains(&k.as_str()) || value(v))
 }
 
+/// Refused when History reads a document it could not insert back as it is.
+const WRAPPER_SHAPED_HISTORY: &str = "This document has a sub-document whose field names look like an Extended JSON type ($numberLong, $date, $oid and the like). It would be put back as that type, so History does not keep it. Use the shell to change it.";
+
+/// A document as History keeps it: JSON that inserts back as it is stored.
+/// An Int64 past 2^53 goes as `$numberLong`, which JavaScript cannot round,
+/// and a wrapper-shaped sub-document, which would insert as the type its keys
+/// imitate, is refused.
+pub(crate) fn history_json(doc: &Document) -> Result<String, String> {
+    if has_type_wrapper_key(doc) {
+        return Err(WRAPPER_SHAPED_HISTORY.to_string());
+    }
+    let mut json = crate::db::ui_json(doc)?;
+    crate::db::metadata::keep_large_integers(&mut json);
+    serde_json::to_string(&json).map_err(|e| format!("BSON to JSON error: {}", e))
+}
+
 /// Which Mongo write to issue for an edited document.
 enum WritePlan {
     Update(Document),
@@ -2487,5 +2503,22 @@ mod history_reinsert_tests {
                 ),
             ],
         );
+    }
+
+    // JavaScript rounds a bare number past 2^53, so History gets it as
+    // $numberLong, and the document inserts back with every digit (#618 review).
+    #[test]
+    fn history_keeps_every_digit_of_a_large_long() {
+        let stored = doc! { "_id": 1_i32, "n": 9_007_199_254_740_993_i64, "in": { "n": -9_007_199_254_740_993_i64 } };
+        let json = super::history_json(&stored).unwrap();
+        assert!(json.contains(r#"{"$numberLong":"9007199254740993"}"#), "{json}");
+        assert_eq!(json_to_bson_document(&json).unwrap(), stored);
+    }
+
+    // A sub-document shaped like a type wrapper would insert back as that type.
+    #[test]
+    fn history_refuses_a_document_with_a_wrapper_shaped_sub_document() {
+        let stored = doc! { "_id": 1_i32, "meta": { "$numberLong": "7" } };
+        assert!(super::history_json(&stored).is_err());
     }
 }

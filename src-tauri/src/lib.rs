@@ -2888,10 +2888,7 @@ async fn read_document(
     collection: String,
     filter: String,
 ) -> Result<Option<String>, String> {
-    let found =
-        execute_mql_query_impl(&state, &id, &database, &collection, &filter, "{}", "{}", 1, 0)
-            .await?;
-    Ok(found.into_iter().next())
+    crate::db::query::read_document_impl(&state, &id, &database, &collection, &filter).await
 }
 
 #[tauri::command]

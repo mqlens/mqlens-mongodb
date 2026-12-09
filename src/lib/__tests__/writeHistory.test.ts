@@ -104,4 +104,32 @@ describe('planRestore', () => {
   it('refuses a change it cannot guard', () => {
     expect(planRestore('{"_id":1,"a":1}', '{"_id":1,"a.b":2}')).toEqual({ kind: 'unguarded' });
   });
+  // The update writes a sub-document the current one lacks whole, so a field
+  // another client put under it since the diff was shown would be lost: the
+  // write applies only while the sub-document is still missing (#618 review).
+  it('writes a sub-document back only while it is still missing', () => {
+    const plan = planRestore('{"_id":1,"profile":{"name":"Ada"}}', '{"_id":1}');
+    expect(plan.kind).toBe('update');
+    if (plan.kind !== 'update') return;
+    expect(plan.condition).toEqual({ profile: { $exists: false } });
+  });
+
+  it('writes a nested sub-document back only while it is still missing', () => {
+    const plan = planRestore('{"_id":1,"a":{"x":1,"p":{"n":1}}}', '{"_id":1,"a":{"x":1}}');
+    expect(plan.kind).toBe('update');
+    if (plan.kind !== 'update') return;
+    expect(plan.condition).toEqual({ a: { $type: 'object', $not: { $type: 'array' } }, 'a.p': { $exists: false } });
+  });
+
+  // The backend sends an Int64 past 2^53 as $numberLong, so no digit is lost
+  // on its way to the write.
+  it('keeps every digit of a large Int64', () => {
+    const plan = planRestore(
+      '{"_id":1,"n":{"$numberLong":"9007199254740993"}}',
+      '{"_id":1,"n":{"$numberLong":"9007199254740995"}}'
+    );
+    expect(plan.kind).toBe('update');
+    if (plan.kind !== 'update') return;
+    expect(plan.edited).toContain('9007199254740993');
+  });
 });

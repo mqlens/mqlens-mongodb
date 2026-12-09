@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { History, RotateCcw, X } from 'lucide-react';
 import { Dialog, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -36,6 +36,9 @@ export const CollectionHistoryDialog: React.FC<Props> = ({ target, onClose, onRe
   const { t } = useTranslation('documents');
   const [entries, setEntries] = useState<WriteHistoryEntry[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  // Which entry a read that lands now is for: one for an entry no longer
+  // selected is dropped, so it cannot replace the selected entry's.
+  const selectedRef = useRef<string | null>(null);
   // The document as it is now, read when an entry is picked and after each restore.
   const [current, setCurrent] = useState<{ key: string; doc: string | null; error?: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -54,10 +57,14 @@ export const CollectionHistoryDialog: React.FC<Props> = ({ target, onClose, onRe
   // Not read is not missing: a failed read must not offer to insert the document again.
   const readCurrent = useCallback(
     (e: WriteHistoryEntry) =>
-      readDocument(target, JSON.parse(e.id)).then(
-        (doc) => ({ key: keyOf(e), doc }),
-        (err) => ({ key: keyOf(e), doc: null, error: String(err) })
-      ),
+      readDocument(target, JSON.parse(e.id))
+        .then(
+          (doc) => ({ key: keyOf(e), doc }),
+          (err) => ({ key: keyOf(e), doc: null, error: String(err) })
+        )
+        .then((read) => {
+          if (read.key === selectedRef.current) setCurrent(read);
+        }),
     [target]
   );
 
@@ -69,7 +76,7 @@ export const CollectionHistoryDialog: React.FC<Props> = ({ target, onClose, onRe
       } catch (err) {
         setLoadError(String(err));
       }
-      if (pick?.doc) setCurrent(await readCurrent(pick));
+      if (pick?.doc) await readCurrent(pick);
     },
     [target, readCurrent]
   );
@@ -80,8 +87,9 @@ export const CollectionHistoryDialog: React.FC<Props> = ({ target, onClose, onRe
 
   const pick = (e: WriteHistoryEntry) => {
     setSelected(keyOf(e));
+    selectedRef.current = keyOf(e);
     setCurrent(null);
-    if (e.doc) void readCurrent(e).then(setCurrent);
+    if (e.doc) void readCurrent(e);
   };
 
   const shown = entry && current?.key === keyOf(entry) ? current : null;

@@ -233,6 +233,30 @@ test.describe('Collection History', () => {
     expect(await app.calls('record_write_history')).toHaveLength(0);
   });
 
+  // A read for an entry no longer selected must not replace the selected
+  // entry's, or its diff disappears (#618 review).
+  test("keeps the selected entry's diff when an earlier read lands late", async ({ app, page }) => {
+    await openCustomers(app, page);
+    await view(page).getByRole('button', { name: 'Table', exact: true }).click();
+    for (const [from, to] of [['alice', 'ada'], ['bob', 'robert']]) {
+      await view(page).getByText(`${from}@example.com`, { exact: true }).dblclick();
+      await editor(page).fill(`"${to}@example.com"`);
+      await editor(page).press('Enter');
+      await expect(view(page).getByText(`${to}@example.com`, { exact: true })).toBeVisible();
+    }
+
+    await openHistory(page);
+    await expect(entries(page)).toHaveCount(2);
+    const release = await app.hold('read_document');
+    await entries(page).nth(1).click();
+    await entries(page).nth(0).click();
+    await expect(history(page).getByTestId('diff-right')).toContainText('bob@example.com');
+    await release();
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 100)));
+    await expect(history(page).getByTestId('diff-right')).toContainText('bob@example.com');
+    await expect(history(page).getByTestId('history-restore')).toBeEnabled();
+  });
+
   test('says when a collection has no history yet', async ({ app, page }) => {
     await openCustomers(app, page);
     await openHistory(page);

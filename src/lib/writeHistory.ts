@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { docToShell, shellToEjson } from './shellDoc';
+import { isEjsonWrapper } from './bsonDisplay';
 import { undoCondition } from './undoEdit';
 
 /**
@@ -70,6 +71,27 @@ export type RestorePlan =
 // Both sides through the same conversion, so unchanged values read the same.
 const ejson = (doc: string) => shellToEjson(docToShell(JSON.parse(doc)));
 
+type Doc = Record<string, unknown>;
+const isDocument = (v: unknown): v is Doc =>
+  v !== null && typeof v === 'object' && !Array.isArray(v) && !isEjsonWrapper(v as Doc);
+
+/**
+ * The sub-documents `stored` has that `current` lacks, by path. The update
+ * writes each whole, so each must still be missing: Undo's guard checks such
+ * a parent field by field (a projection may have hidden the rest), which would
+ * let a field put under it since be overwritten. `current` is the whole
+ * document, so here the parent itself is checked.
+ */
+function missingParents(current: Doc, stored: Doc, prefix = ''): string[] {
+  return Object.keys(stored).flatMap((key) =>
+    !Object.hasOwn(current, key)
+      ? isDocument(stored[key]) ? [prefix + key] : []
+      : isDocument(current[key]) && isDocument(stored[key])
+        ? missingParents(current[key] as Doc, stored[key] as Doc, `${prefix}${key}.`)
+        : []
+  );
+}
+
 /**
  * How to put `stored` back, given the document as it is now. The write is the
  * field-level update an edit makes, guarded as Undo's is: it applies only while
@@ -82,6 +104,10 @@ export function planRestore(stored: string, current: string | null): RestorePlan
   const edited = ejson(stored);
   const condition = undoCondition(JSON.parse(original), JSON.parse(edited));
   if (condition === null) return { kind: 'unguarded' };
+  for (const path of missingParents(JSON.parse(original), JSON.parse(edited))) {
+    for (const key of Object.keys(condition)) if (key.startsWith(`${path}.`)) delete condition[key];
+    condition[path] = { $exists: false };
+  }
   // Nothing to guard is nothing that differs, whatever order the fields are in.
   return Object.keys(condition).length === 0 ? { kind: 'same' } : { kind: 'update', original, edited, condition };
 }

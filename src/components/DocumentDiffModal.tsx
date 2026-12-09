@@ -7,7 +7,7 @@ import { DraggableDialogContent } from '@/components/ui/draggable-dialog-content
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
-import { diffDocuments, type DiffLine, type DiffStatus } from '../lib/docDiff';
+import { diffDocuments, type DiffLine, type DiffStatus, type DocDiff } from '../lib/docDiff';
 import { useEscapeClose } from '../lib/useEscapeClose';
 
 interface DocumentDiffModalProps {
@@ -127,15 +127,19 @@ const DiffColumn: React.FC<{ lines: DiffLine[]; testid: string }> = ({ lines, te
 // guard instead of a laggy/broken column.
 const MAX_DIFF_LINES = 4000;
 
-/** Two documents side by side, as BSON, with what differs tinted. */
+/**
+ * Two documents side by side, as BSON, with what differs tinted. A caller that
+ * has already compared them passes `diff`, so the work is not done twice.
+ */
 export const DocumentDiffView: React.FC<{
   left: Record<string, unknown>;
   right: Record<string, unknown>;
+  diff?: DocDiff;
   leftLabel: string;
   rightLabel: string;
-}> = ({ left, right, leftLabel, rightLabel }) => {
+}> = ({ left, right, diff: given, leftLabel, rightLabel }) => {
   const { t } = useTranslation('documents');
-  const diff = useMemo(() => diffDocuments(toBson(left), toBson(right)), [left, right]);
+  const diff = useMemo(() => given ?? diffDocuments(toBson(left), toBson(right)), [given, left, right]);
   if (diff.left.length > MAX_DIFF_LINES) {
     return (
       <div className="flex flex-1 items-center justify-center p-4 text-sm text-muted-foreground" data-testid="diff-too-large">
@@ -206,6 +210,7 @@ export const DocumentDiffModal: React.FC<DocumentDiffModalProps> = ({ isOpen, le
           <DocumentDiffView
             left={left}
             right={right}
+            diff={diff}
             leftLabel={t('diffModal.labels.documentA')}
             rightLabel={t('diffModal.labels.documentB')}
           />

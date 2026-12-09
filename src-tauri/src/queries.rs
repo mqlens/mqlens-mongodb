@@ -319,14 +319,18 @@ fn write_history_lock() -> std::sync::MutexGuard<'static, ()> {
     lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn read_write_history(path: &Path) -> Vec<WriteHistoryEntry> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|content| serde_json::from_str(&content).ok())
-        .unwrap_or_default()
+/// Only a missing file is an empty history: one that cannot be read or parsed
+/// is an error, so nothing is written over it.
+fn read_write_history(path: &Path) -> Result<Vec<WriteHistoryEntry>, String> {
+    match fs::read_to_string(path) {
+        Ok(content) => serde_json::from_str(&content)
+            .map_err(|e| format!("Failed to parse write history: {}", e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("Failed to read write history: {}", e)),
+    }
 }
 
-pub fn load_write_history_at(path: &Path) -> Vec<WriteHistoryEntry> {
+pub fn load_write_history_at(path: &Path) -> Result<Vec<WriteHistoryEntry>, String> {
     let _guard = write_history_lock();
     read_write_history(path)
 }
@@ -334,7 +338,7 @@ pub fn load_write_history_at(path: &Path) -> Vec<WriteHistoryEntry> {
 /// Prepend `entry` and cap the list.
 pub fn record_write_history_at(path: &Path, entry: WriteHistoryEntry) -> Result<(), String> {
     let _guard = write_history_lock();
-    let mut history = read_write_history(path);
+    let mut history = read_write_history(path)?;
     history.insert(0, entry);
     history.truncate(WRITE_HISTORY_CAP);
     if let Some(dir) = path.parent() {
@@ -354,12 +358,12 @@ pub async fn load_write_history(
     db: String,
     collection: String,
 ) -> Result<Vec<WriteHistoryEntry>, String> {
-    Ok(load_write_history_at(&app_write_history_path(
+    load_write_history_at(&app_write_history_path(
         &app_handle,
         &connection_name,
         &db,
         &collection,
-    )))
+    ))
 }
 
 #[tauri::command]
@@ -552,7 +556,7 @@ mod tests {
         for i in 0..(WRITE_HISTORY_CAP + 3) {
             record_write_history_at(&path, write("edit", "1", &format!("t{i}"))).unwrap();
         }
-        let history = load_write_history_at(&path);
+        let history = load_write_history_at(&path).unwrap();
         assert_eq!(WRITE_HISTORY_CAP, 500);
         assert_eq!(history.len(), WRITE_HISTORY_CAP);
         assert_eq!(history[0].at, format!("t{}", WRITE_HISTORY_CAP + 2));
@@ -573,13 +577,32 @@ mod tests {
         record_write_history_at(&orders, write("delete", "1", "t1")).unwrap();
         record_write_history_at(&odd, write("edit", "2", "t2")).unwrap();
         assert_eq!(
-            load_write_history_at(&orders),
+            load_write_history_at(&orders).unwrap(),
             vec![write("delete", "1", "t1")]
         );
-        assert_eq!(load_write_history_at(&odd), vec![write("edit", "2", "t2")]);
+        assert_eq!(load_write_history_at(&odd).unwrap(), vec![write("edit", "2", "t2")]);
         assert!(
-            load_write_history_at(&write_history_path(&dir, "Local", "shop", "none")).is_empty()
+            load_write_history_at(&write_history_path(&dir, "Local", "shop", "none"))
+                .unwrap()
+                .is_empty()
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Only a missing file is an empty history. One that cannot be read is an
+    // error the dialog shows, and recording over it would replace every entry
+    // with one, so it is left as it is (#618 review).
+    #[test]
+    fn write_history_that_cannot_be_read_is_an_error_and_is_kept() {
+        let dir =
+            std::env::temp_dir().join(format!("mqlens_write_history_bad_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = write_history_path(&dir, "Local", "shop", "orders");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "not json").unwrap();
+        assert!(load_write_history_at(&path).is_err());
+        assert!(record_write_history_at(&path, write("edit", "1", "t1")).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
         let _ = std::fs::remove_dir_all(dir);
     }
 
