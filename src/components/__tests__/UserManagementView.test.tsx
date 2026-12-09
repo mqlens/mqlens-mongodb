@@ -374,6 +374,16 @@ describe('UserManagementView: roles of a user', () => {
     expect(await within(dialog).findByText(/Could not find role/)).toBeInTheDocument();
   });
 
+  it('closes the grant dialog on Escape without granting', async () => {
+    renderWithProviders(<UserManagementView connectionId="c1" />);
+    fireEvent.click(await screen.findByTestId('user-row-sales_db.app_user'));
+    fireEvent.click(screen.getByTestId('grant-role-sales_db.app_user'));
+    await screen.findByTestId('grant-role-dialog');
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('grant-role-dialog')).not.toBeInTheDocument());
+    expect(mockInvoke).not.toHaveBeenCalledWith('grant_roles', expect.anything());
+  });
+
   it('revokes one role only after the user confirms', async () => {
     renderWithProviders(<UserManagementView connectionId='c1' />);
     fireEvent.click(await screen.findByTestId('user-row-sales_db.app_user'));

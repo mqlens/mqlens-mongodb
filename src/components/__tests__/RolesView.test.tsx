@@ -145,6 +145,15 @@ describe('RolesView (custom roles of a database)', () => {
     expect(screen.queryByTestId('role-editor-modal')).not.toBeInTheDocument();
   });
 
+  it('closes the editor on Escape without saving', async () => {
+    renderView();
+    fireEvent.click(await screen.findByTestId('edit-role-auditor'));
+    await screen.findByTestId('role-editor-modal');
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('role-editor-modal')).not.toBeInTheDocument());
+    expect(mockInvoke).not.toHaveBeenCalledWith('update_role', expect.anything());
+  });
+
   it('drops a role only after the user confirms', async () => {
     renderView();
     await screen.findByTestId('custom-role-auditor');
