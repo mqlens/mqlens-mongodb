@@ -1250,17 +1250,18 @@ pub(crate) fn has_type_wrapper_key(doc: &Document) -> bool {
 /// Refused when History reads a document it could not insert back as it is.
 const WRAPPER_SHAPED_HISTORY: &str = "This document has a sub-document whose field names look like an Extended JSON type ($numberLong, $date, $oid and the like). It would be put back as that type, so History does not keep it. Use the shell to change it.";
 
-/// A document as History keeps it: JSON that inserts back as it is stored.
-/// An Int64 past 2^53 goes as `$numberLong`, which JavaScript cannot round,
-/// and a wrapper-shaped sub-document, which would insert as the type its keys
-/// imitate, is refused.
+/// A document as History keeps it: canonical Extended JSON, which inserts back
+/// as it is stored. Every number carries its type (`{"$numberDouble": "2.0"}`,
+/// `{"$numberInt": "2"}`), so JavaScript can neither round a large Int64 nor
+/// read a whole Double and an integer as one value, and Restore's guard sees
+/// every field the backend's diff will write. A wrapper-shaped sub-document,
+/// which would insert as the type its keys imitate, is refused.
 pub(crate) fn history_json(doc: &Document) -> Result<String, String> {
     if has_type_wrapper_key(doc) {
         return Err(WRAPPER_SHAPED_HISTORY.to_string());
     }
-    let mut json = crate::db::ui_json(doc)?;
-    crate::db::metadata::keep_large_integers(&mut json);
-    serde_json::to_string(&json).map_err(|e| format!("BSON to JSON error: {}", e))
+    serde_json::to_string(&mongodb::bson::Bson::Document(doc.clone()).into_canonical_extjson())
+        .map_err(|e| format!("BSON to JSON error: {}", e))
 }
 
 /// Which Mongo write to issue for an edited document.
@@ -2461,17 +2462,15 @@ mod csv_import_tests {
 }
 
 // History re-inserts a deleted document from `read_document`'s string, which
-// is `ui_string` output, through the parser `insert_document` uses. Every
-// type comes back as stored but one: `ui_json` writes an Int64 as a bare
-// number, so one that fits in 32 bits comes back an Int32, as it does from
-// Duplicate. A larger one stays an Int64.
+// is `history_json` output, through the parser `insert_document` uses. Every
+// type comes back as stored.
 #[cfg(test)]
 mod history_reinsert_tests {
     use super::json_to_bson_document;
-    use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson, DateTime, Decimal128, oid::ObjectId};
+    use mongodb::bson::{doc, spec::BinarySubtype, Binary, DateTime, Decimal128, oid::ObjectId};
 
     #[test]
-    fn a_document_read_for_history_inserts_again_with_its_types_but_a_small_long() {
+    fn a_document_read_for_history_inserts_again_with_every_type() {
         let stored = doc! {
             "_id": ObjectId::parse_str("603d779f4f102e3a105c3120").unwrap(),
             "int32": 7_i32,
@@ -2485,23 +2484,25 @@ mod history_reinsert_tests {
             "uuid": Binary { subtype: BinarySubtype::Uuid, bytes: vec![0; 16] },
             "nested": { "long": 7_i64, "list": [1_i32, 2.0_f64] },
         };
-        let read = crate::db::ui_string(&stored).unwrap();
+        let read = super::history_json(&stored).unwrap();
         let inserted = json_to_bson_document(&read).unwrap();
         let changed: Vec<String> = stored
             .iter()
             .filter(|(key, value)| inserted.get(*key) != Some(*value))
             .map(|(key, value)| format!("{key}: {value:?} -> {:?}", inserted.get(key)))
             .collect();
+        assert_eq!(changed, Vec::<String>::new());
+    }
+
+    // JavaScript reads 2.0 and 2 as the same number, so Restore's guard would
+    // not see a field whose type differs, while the backend's diff writes it
+    // (#618 review). Each number keeps its type in the JSON itself.
+    #[test]
+    fn history_tells_a_whole_double_from_an_integer() {
+        let json = super::history_json(&doc! { "d": 2.0_f64, "i": 2_i32, "l": 2_i64 }).unwrap();
         assert_eq!(
-            changed,
-            vec![
-                "small_long: Int64(7) -> Some(Int32(7))".to_string(),
-                format!(
-                    "nested: {:?} -> {:?}",
-                    stored.get("nested").unwrap(),
-                    Some(Bson::Document(doc! { "long": 7_i32, "list": [1_i32, 2.0_f64] }))
-                ),
-            ],
+            json,
+            r#"{"d":{"$numberDouble":"2.0"},"i":{"$numberInt":"2"},"l":{"$numberLong":"2"}}"#
         );
     }
 

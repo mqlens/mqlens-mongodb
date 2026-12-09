@@ -271,7 +271,7 @@ pub(crate) fn with_simple_collation(specs: &mut [Document]) {
 
 /// Relaxed Extended JSON writes an Int64 as a bare number, which JavaScript
 /// rounds past 2^53. A rebuild would write the rounded value back.
-pub(crate) fn keep_large_integers(value: &mut serde_json::Value) {
+fn keep_large_integers(value: &mut serde_json::Value) {
     use serde_json::Value;
     const SAFE: u64 = (1 << 53) - 1;
     match value {

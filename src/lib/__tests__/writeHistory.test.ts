@@ -133,6 +133,26 @@ describe('planRestore', () => {
     expect(plan.edited).toContain('[1.0]');
   });
 
+  // read_document writes canonical Extended JSON, so a whole Double and an
+  // integer stay apart: the backend writes that field, and the guard checks
+  // it (#618 review).
+  it('guards a field whose only difference is its numeric type', () => {
+    const plan = planRestore(
+      '{"_id":1,"n":{"$numberDouble":"2.0"},"a":{"$numberInt":"1"}}',
+      '{"_id":1,"n":{"$numberInt":"2"},"a":{"$numberInt":"2"}}'
+    );
+    expect(plan.kind).toBe('update');
+    if (plan.kind !== 'update') return;
+    expect(plan.condition).toEqual({
+      n: { $eq: { $numberInt: '2' }, $not: { $type: 'array' } },
+      a: { $eq: { $numberInt: '2' }, $not: { $type: 'array' } },
+    });
+  });
+
+  it('is not the same when only a numeric type differs', () => {
+    expect(planRestore('{"_id":1,"n":{"$numberDouble":"2.0"}}', '{"_id":1,"n":{"$numberInt":"2"}}').kind).toBe('update');
+  });
+
   it('keeps every digit of a large Int64', () => {
     const plan = planRestore(
       '{"_id":1,"n":{"$numberLong":"9007199254740993"}}',
