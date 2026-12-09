@@ -411,7 +411,7 @@
       "actions": "Actions, comma-separated (find, insert)",
       "addInheritedRole": "Inherit Role",
       "addPrivilege": "Add Privilege",
-      "anyCollection": "Collection (empty: all)",
+      "anyCollection": "All collections",
       "close": "Close",
       "database": "Database",
       "inheritedRoles": "Inherited Roles",

@@ -575,7 +575,7 @@
       "actions": "Aktionen, durch Komma getrennt (find, insert)",
       "addInheritedRole": "Rolle erben",
       "addPrivilege": "Recht hinzufügen",
-      "anyCollection": "Collection (leer: alle)",
+      "anyCollection": "Alle Collections",
       "close": "Schließen",
       "database": "Datenbank",
       "inheritedRoles": "Geerbte Rollen",

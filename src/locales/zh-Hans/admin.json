@@ -570,7 +570,7 @@
       "actions": "操作，用逗号分隔（find, insert）",
       "addInheritedRole": "继承角色",
       "addPrivilege": "添加权限",
-      "anyCollection": "集合（留空表示全部）",
+      "anyCollection": "全部集合",
       "close": "关闭",
       "database": "数据库",
       "inheritedRoles": "继承的角色",
