@@ -938,9 +938,11 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
   // dragged stage to that position.
   const [dragStageIndex, setDragStageIndex] = useState<number | null>(null);
 
-  // Picking a stage operator hands focus to that stage's editor: the stage
-  // whose id matches gets a new token, and its editor focuses on the change.
-  const [stageEditorFocus, setStageEditorFocus] = useState({ id: '', n: 0 });
+  // Picking a stage operator hands focus to that stage's editor: the editor at
+  // that position gets a new token, and focuses on the change. Keyed by
+  // position like the stage cards, so a reorder or delete changes no editor's
+  // token; keyed by stage id, a moved stage's editor would take focus again.
+  const [stageEditorFocus, setStageEditorFocus] = useState({ index: -1, n: 0 });
   const stageOperatorOptions = STAGE_OPERATORS.flatMap(({ labelKey, stages: groupStages }) =>
     groupStages.map(op => ({
       value: op,
@@ -2216,7 +2218,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
                             emptyMessage={td('documentViewer.pipeline.noStageMatches')}
                             aria-label={td('documentViewer.pipeline.stageOperator', { n: index + 1 })}
                             // A collapsed stage has no editor to take focus; the trigger keeps it.
-                            focusAfterChoose={stage.collapsed ? undefined : () => setStageEditorFocus(f => ({ id: stage.id, n: f.n + 1 }))}
+                            focusAfterChoose={stage.collapsed ? undefined : () => setStageEditorFocus(f => ({ index, n: f.n + 1 }))}
                             className="w-[340px]"
                             triggerClassName="h-auto border-0 bg-transparent px-1 py-0.5 font-mono text-xs font-semibold text-chart-4 shadow-none hover:bg-accent"
                           />
@@ -2275,7 +2277,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
                             surface="aggStage"
                             shellSyntax
                             stageOperator={stage.operator}
-                            focusToken={stageEditorFocus.id === stage.id ? stageEditorFocus.n : 0}
+                            focusToken={stageEditorFocus.index === index ? stageEditorFocus.n : 0}
                             onRun={handleRun}
                             value={stage.content}
                             onChange={(v) => updateStageContent(stage.id, v)}

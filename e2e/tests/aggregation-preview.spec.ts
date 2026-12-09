@@ -66,6 +66,26 @@ test.describe('Aggregation stage operator picker', () => {
       .poll(async () => (await app.calls('plugin:opener|open_url')).map((call) => (call.args as { url: string }).url))
       .toContain('https://www.mongodb.com/docs/manual/reference/operator/aggregation/bucketAuto/');
   });
+
+  test('a stage that moves after a pick does not take focus again', async ({ app, page }) => {
+    await openPipeline(app, page);
+    const first = await getEditorText(page, stage(page, 0));
+    // Pick on stage 2; its editor takes focus.
+    await stage(page, 1).getByRole('combobox', { name: 'Stage 2 operator' }).click();
+    await page.keyboard.type('$sort');
+    await page.keyboard.press('Enter');
+    await expect(stage(page, 1).getByRole('combobox', { name: 'Stage 2 operator' })).toHaveText('$sort');
+
+    // Move it up from the keyboard: focus stays on the button, so typing
+    // reaches neither stage's body.
+    const moveUp = view(page).getByRole('button', { name: 'Move stage 2 up' });
+    await moveUp.focus();
+    await page.keyboard.press('Enter');
+    await expect(stage(page, 0).getByRole('combobox', { name: 'Stage 1 operator' })).toHaveText('$sort');
+    await page.keyboard.type('x');
+    expect(await getEditorText(page, stage(page, 0))).not.toContain('x');
+    expect(await getEditorText(page, stage(page, 1))).toBe(first);
+  });
 });
 
 test.describe('Aggregation stage preview', () => {
