@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { KeyRound, Plus, Pencil, Trash2, RefreshCw, Loader2, AlertCircle, X, ScrollText } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -38,6 +38,8 @@ interface PrivilegeDraft {
   resource: Record<string, unknown>;
 }
 
+const withRole = (names: string[], role: string) => (role && !names.includes(role) ? [role, ...names] : names);
+
 const toDraft = (p: Privilege): PrivilegeDraft => ({
   kind: isCollectionResource(p.resource) ? 'collection' : isClusterResource(p.resource) ? 'cluster' : 'other',
   db: typeof p.resource.db === 'string' ? p.resource.db : '',
@@ -48,7 +50,8 @@ const toDraft = (p: Privilege): PrivilegeDraft => ({
 
 const fromDraft = (d: PrivilegeDraft): Privilege => ({
   resource:
-    d.kind === 'collection' ? { db: d.db.trim(), collection: d.collection.trim() } : d.kind === 'cluster' ? { cluster: true } : d.resource,
+    // Names as typed: whitespace is part of a collection name, and '' means every collection.
+    d.kind === 'collection' ? { db: d.db, collection: d.collection } : d.kind === 'cluster' ? { cluster: true } : d.resource,
   actions: d.actions.split(',').map((a) => a.trim()).filter(Boolean),
 });
 
@@ -67,16 +70,22 @@ const RoleEditorModal: React.FC<RoleEditorProps> = ({ connectionId, database, da
   const [name, setName] = useState(role?.role ?? '');
   const [privileges, setPrivileges] = useState<PrivilegeDraft[]>(role?.privileges.map(toDraft) ?? []);
   const [inherited, setInherited] = useState<RoleSpec[]>(role?.roles.map((r) => ({ ...r })) ?? []);
-  const [roleNames, setRoleNames] = useState<string[]>([]);
+  /** The role names of each database an inherited row points at. */
+  const [roleNamesByDb, setRoleNamesByDb] = useState<Record<string, string[]>>({});
+  const requested = useRef(new Set<string>());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEscapeClose(true, onClose);
 
   useEffect(() => {
-    listRoles(connectionId, database)
-      .then((rs) => setRoleNames([...new Set(rs.map((r) => r.role))]))
-      .catch(() => undefined);
-  }, [connectionId, database]);
+    for (const db of new Set(inherited.map((r) => r.db))) {
+      if (requested.current.has(db)) continue;
+      requested.current.add(db);
+      listRoles(connectionId, db)
+        .then((rs) => setRoleNamesByDb((prev) => ({ ...prev, [db]: [...new Set(rs.map((r) => r.role))] })))
+        .catch(() => undefined);
+    }
+  }, [connectionId, inherited]);
 
   const setPrivilege = (i: number, change: Partial<PrivilegeDraft>) =>
     setPrivileges((prev) => prev.map((p, j) => (j === i ? { ...p, ...change } : p)));
@@ -183,7 +192,7 @@ const RoleEditorModal: React.FC<RoleEditorProps> = ({ connectionId, database, da
                       <SelectItem value="__none__" disabled>
                         {t('userManagementView.editor.placeholders.selectRole')}
                       </SelectItem>
-                      {(r.role && !roleNames.includes(r.role) ? [r.role, ...roleNames] : roleNames).map((n) => (
+                      {withRole(roleNamesByDb[r.db] ?? [], r.role).map((n) => (
                         <SelectItem key={n} value={n}>
                           {n}
                         </SelectItem>
@@ -253,16 +262,22 @@ export const RolesView: React.FC<RolesViewProps> = ({ connectionId, databases, d
   const [error, setError] = useState<string | null>(null);
   const [editor, setEditor] = useState<{ role?: CustomRole } | null>(null);
 
+  // Only the latest request may update the list: a slow reply for a database
+  // no longer selected is dropped.
+  const latest = useRef(0);
   const refresh = useCallback(async () => {
     if (unavailable) return;
+    const request = ++latest.current;
+    const current = () => request === latest.current;
     setLoading(true);
     setError(null);
     try {
-      setRoles(await listCustomRoles(connectionId, db));
+      const listed = await listCustomRoles(connectionId, db);
+      if (current()) setRoles(listed);
     } catch (err: any) {
-      setError(String(err?.message || err));
+      if (current()) setError(String(err?.message || err));
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   }, [connectionId, db, unavailable]);
 

@@ -154,6 +154,69 @@ describe('RolesView (custom roles of a database)', () => {
     expect(mockInvoke).not.toHaveBeenCalledWith('update_role', expect.anything());
   });
 
+  // A role can inherit a custom role of another database: the picker lists
+  // the roles of the database chosen on that row.
+  it('offers the roles of the database chosen for an inherited role', async () => {
+    mockInvoke.mockImplementation((cmd: string, args: any) =>
+      cmd === 'list_roles' && args.database === 'admin'
+        ? Promise.resolve([{ role: 'opsAuditor', db: 'admin', isBuiltin: false }])
+        : defaultInvoke(cmd, args)
+    );
+    renderView();
+    await screen.findByTestId('custom-role-auditor');
+    fireEvent.click(screen.getByTestId('create-role-btn'));
+    const editor = await screen.findByTestId('role-editor-modal');
+    fireEvent.change(within(editor).getByTestId('role-name-input'), { target: { value: 'r' } });
+    fireEvent.click(within(editor).getByTestId('add-inherited-role-btn'));
+    fireEvent.click(within(editor).getByTestId('inherited-role-db-0'));
+    fireEvent.click(await screen.findByRole('option', { name: 'admin' }));
+    fireEvent.click(within(editor).getByTestId('inherited-role-select-0'));
+    fireEvent.click(await screen.findByRole('option', { name: 'opsAuditor' }));
+    fireEvent.click(within(editor).getByTestId('save-role-btn'));
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith('create_role', expect.objectContaining({
+        roles: [{ role: 'opsAuditor', db: 'admin' }],
+      }))
+    );
+  });
+
+  // Whitespace in a collection name is part of the name: saving must not move
+  // the privilege to another collection, or to all of them.
+  it('saves collection names exactly as they are', async () => {
+    const spaced = { ...auditor, privileges: [{ resource: { db: 'sales_db', collection: ' orders ' }, actions: ['find'] }] };
+    mockInvoke.mockImplementation((cmd: string, args: any) =>
+      cmd === 'list_custom_roles' ? Promise.resolve([spaced]) : defaultInvoke(cmd, args)
+    );
+    renderView();
+    fireEvent.click(await screen.findByTestId('edit-role-auditor'));
+    const editor = await screen.findByTestId('role-editor-modal');
+    fireEvent.click(within(editor).getByTestId('save-role-btn'));
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith('update_role', expect.objectContaining({
+        privileges: [{ resource: { db: 'sales_db', collection: ' orders ' }, actions: ['find'] }],
+      }))
+    );
+  });
+
+  it('ignores the reply for a database no longer selected', async () => {
+    let releaseSales: (roles: unknown) => void = () => {};
+    mockInvoke.mockImplementation((cmd: string, args: any) => {
+      if (cmd === 'list_custom_roles' && args.database === 'sales_db') {
+        return new Promise((resolve) => { releaseSales = resolve; });
+      }
+      return defaultInvoke(cmd, args);
+    });
+    renderView();
+    fireEvent.click(screen.getByTestId('roles-db-select'));
+    fireEvent.click(await screen.findByRole('option', { name: 'admin' }));
+    expect(await screen.findByText('No custom roles in admin.')).toBeInTheDocument();
+
+    releaseSales([auditor]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId('custom-role-auditor')).not.toBeInTheDocument();
+    expect(screen.getByText('No custom roles in admin.')).toBeInTheDocument();
+  });
+
   it('drops a role only after the user confirms', async () => {
     renderView();
     await screen.findByTestId('custom-role-auditor');

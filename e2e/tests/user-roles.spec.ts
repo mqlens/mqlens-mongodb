@@ -46,6 +46,11 @@ test.describe('Roles of a user', () => {
     // Nothing is sent until a role is chosen; another database lists its own roles.
     await grant.getByTestId('grant-role-confirm').click();
     await expect(grant).toContainText('Choose a role to grant');
+    // Roles that could not be read are said so, and none can be picked.
+    await app.failNext('list_roles', 'not authorized on user_analytics to execute command { rolesInfo: 1 }');
+    await choose(page, grant.getByTestId('grant-role-db-select'), 'user_analytics');
+    await expect(grant).toContainText('not authorized on user_analytics');
+    await expect(grant.getByTestId('grant-role-select')).toBeDisabled();
     await choose(page, grant.getByTestId('grant-role-db-select'), 'admin');
     await choose(page, grant.getByTestId('grant-role-select'), 'readAnyDatabase');
     await choose(page, grant.getByTestId('grant-role-db-select'), 'sales_db');

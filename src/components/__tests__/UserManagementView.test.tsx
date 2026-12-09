@@ -374,6 +374,27 @@ describe('UserManagementView: roles of a user', () => {
     expect(await within(dialog).findByText(/Could not find role/)).toBeInTheDocument();
   });
 
+  // Choices of the previous database must not be offered for the new one.
+  it('grant offers only the roles of the current database, and says when they could not be read', async () => {
+    mockInvoke.mockImplementation((cmd: string, args: any) => {
+      if (cmd === 'list_roles' && args.database === 'admin') return Promise.reject('not authorized on admin');
+      if (cmd === 'list_roles') return Promise.resolve([{ role: 'reportReader', db: args.database, isBuiltin: false }]);
+      return defaultInvoke(cmd);
+    });
+    renderWithProviders(<UserManagementView connectionId="c1" />);
+    fireEvent.click(await screen.findByTestId('user-row-sales_db.app_user'));
+    fireEvent.click(screen.getByTestId('grant-role-sales_db.app_user'));
+    const dialog = await screen.findByTestId('grant-role-dialog');
+    await waitFor(() => expect(within(dialog).getByTestId('grant-role-select')).not.toBeDisabled());
+
+    fireEvent.click(within(dialog).getByTestId('grant-role-db-select'));
+    fireEvent.click(await screen.findByRole('option', { name: 'admin' }));
+    expect(await within(dialog).findByText(/not authorized on admin/)).toBeInTheDocument();
+    expect(within(dialog).getByTestId('grant-role-select')).toBeDisabled();
+    fireEvent.click(within(dialog).getByTestId('grant-role-confirm'));
+    expect(mockInvoke).not.toHaveBeenCalledWith('grant_roles', expect.anything());
+  });
+
   it('closes the grant dialog on Escape without granting', async () => {
     renderWithProviders(<UserManagementView connectionId="c1" />);
     fireEvent.click(await screen.findByTestId('user-row-sales_db.app_user'));

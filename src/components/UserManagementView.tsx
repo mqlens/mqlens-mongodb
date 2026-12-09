@@ -333,18 +333,24 @@ const GrantRoleDialog: React.FC<GrantRoleDialogProps> = ({ connectionId, user, d
   const { t } = useTranslation('admin');
   const [roleDb, setRoleDb] = useState(user.db);
   const [role, setRole] = useState('');
-  const [options, setOptions] = useState<RoleInfo[]>([]);
+  /** The roles of `roleDb`; null while they load or when they could not be read. */
+  const [options, setOptions] = useState<RoleInfo[] | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   useEscapeClose(true, onClose);
 
   useEffect(() => {
     let cancelled = false;
+    setOptions(null);
+    setLookupError(null);
     listRoles(connectionId, roleDb)
       .then((rs) => {
         if (!cancelled) setOptions(rs);
       })
-      .catch(() => undefined);
+      .catch((err: any) => {
+        if (!cancelled) setLookupError(String(err?.message || err));
+      });
     return () => {
       cancelled = true;
     };
@@ -396,6 +402,7 @@ const GrantRoleDialog: React.FC<GrantRoleDialogProps> = ({ connectionId, user, d
               onValueChange={(db) => {
                 setRoleDb(db);
                 setRole('');
+                setError(null);
               }}
             >
               <SelectTrigger data-testid="grant-role-db-select">
@@ -412,7 +419,7 @@ const GrantRoleDialog: React.FC<GrantRoleDialogProps> = ({ connectionId, user, d
           </div>
           <div className="flex flex-col gap-1.5">
             <Label>{t('userManagementView.grant.role')}</Label>
-            <Select value={role || '__none__'} onValueChange={setRole}>
+            <Select value={role || '__none__'} onValueChange={setRole} disabled={!options}>
               <SelectTrigger data-testid="grant-role-select">
                 <SelectValue />
               </SelectTrigger>
@@ -420,7 +427,7 @@ const GrantRoleDialog: React.FC<GrantRoleDialogProps> = ({ connectionId, user, d
                 <SelectItem value="__none__" disabled>
                   {t('userManagementView.editor.placeholders.selectRole')}
                 </SelectItem>
-                {options.map((r) => (
+                {(options ?? []).map((r) => (
                   <SelectItem key={r.role} value={r.role}>
                     {r.isBuiltin ? r.role : t('userManagementView.grant.custom', { role: r.role })}
                   </SelectItem>
@@ -430,7 +437,7 @@ const GrantRoleDialog: React.FC<GrantRoleDialogProps> = ({ connectionId, user, d
           </div>
         </div>
         <DialogFooter className="border-t border-border px-4 py-3 sm:justify-between">
-          <span className="min-w-0 text-[11px] text-destructive">{error}</span>
+          <span className="min-w-0 text-[11px] text-destructive">{error ?? lookupError}</span>
           <div className="flex gap-2">
             <Button type="button" variant="outline" onClick={onClose} data-testid="grant-role-cancel">
               {t('userManagementView.editor.actions.cancel')}
