@@ -65,7 +65,8 @@
     "validationRules": "Validierungsregeln",
     "watchCollection": "Änderungen beobachten…",
     "watchDatabase": "Datenbankänderungen beobachten…",
-    "watchDeployment": "Deployment-Änderungen beobachten…"
+    "watchDeployment": "Deployment-Änderungen beobachten…",
+    "history": "Verlauf"
   },
   "dialogs": {
     "bulkDrop": {

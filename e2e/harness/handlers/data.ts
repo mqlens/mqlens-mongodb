@@ -310,6 +310,7 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
     }
   };
 
+  const writeHistories = new Map<string, Doc[]>();
   const handlers: Record<string, Handler> = {
     // Profiles and connections
     load_connection_profiles: () => structuredClone(state.profiles),
@@ -525,6 +526,22 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
       // The sample server checks the projection but doesn't apply it. Both cap the page the same way.
       const rows = isMock(state, id) ? mockFind(docs, options) : find(docs, { ...options, limit: normalizeQueryLimit(options.limit) });
       return rows.map((doc) => JSON.stringify(doc));
+    },
+    // One whole document by its filter (an `_id`), whatever a tab's projection:
+    // the before-image a collection's History keeps of a write.
+    read_document: ({ id, database: db, collection: coll, filter }) => {
+      const where = parseJson<Doc>(filter, {}, 'filter');
+      const match = isMock(state, id) ? mockMatches : matches;
+      const doc = collection(id, db, coll).docs.find((d) => match(d, where));
+      return doc ? JSON.stringify(doc) : null;
+    },
+    // write_history/: per connection name and namespace, newest first, at most 500.
+    load_write_history: ({ connectionName, db, collection: coll }) =>
+      structuredClone(writeHistories.get(`${String(connectionName)}\u0000${String(db)}\u0000${String(coll)}`) ?? []),
+    record_write_history: ({ connectionName, db, collection: coll, entry }) => {
+      const key = `${String(connectionName)}\u0000${String(db)}\u0000${String(coll)}`;
+      writeHistories.set(key, [structuredClone(entry as Doc), ...(writeHistories.get(key) ?? [])].slice(0, 500));
+      return null;
     },
     count_documents: ({ id, database: db, collection: coll, filter }) => {
       const where = parseJson<Doc>(filter, {}, 'filter');

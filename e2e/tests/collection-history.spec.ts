@@ -1,0 +1,189 @@
+import type { Page } from '@playwright/test';
+import { test, expect, type App } from '../fixtures';
+import { callFrom, connectStaging, openCollection, setEditorText, STAGING_URI, view } from '../helpers';
+
+// A collection's History: every document write MQLens makes keeps the whole
+// document as it was just before, and Restore puts an earlier version back,
+// guarded as the toast's Undo is.
+
+const sidebar = (page: Page) => page.getByRole('complementary');
+const toast = (page: Page, text: string | RegExp) => page.getByTestId('dialog-toast').filter({ hasText: text });
+const editor = (page: Page) => view(page).getByTestId('cell-editor');
+const history = (page: Page) => page.getByTestId('collection-history');
+const entries = (page: Page) => history(page).getByTestId('history-entry');
+
+async function openCustomers(app: App, page: Page): Promise<void> {
+  await connectStaging(app, page);
+  await openCollection(page, 'sales_db', 'customers');
+  await expect(view(page).getByText('Alice Smith').first()).toBeVisible();
+}
+
+async function openHistory(page: Page): Promise<void> {
+  await sidebar(page).getByText('customers', { exact: true }).first().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'History' }).click();
+  await expect(history(page)).toBeVisible();
+}
+
+/** Changes a stored document behind the app's back, as another client would. */
+async function changeBehind(page: Page, id: string, field: string, value: unknown): Promise<void> {
+  await page.evaluate(
+    ([uri, oid, name, next]) => {
+      const docs = window.__MQLENS_E2E__!.state.servers[uri as string].databases.sales_db.customers.docs as Array<Record<string, any>>;
+      docs.find((d) => d._id.$oid === oid)![name as string] = next;
+    },
+    [STAGING_URI, id, field, value] as const
+  );
+}
+
+test.describe('Collection History', () => {
+  test('lists edits, undos and deletes, and restores an edited version and a deleted document', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await view(page).getByRole('button', { name: 'Table', exact: true }).click();
+
+    // An edit in place, its Undo, and a delete.
+    await view(page).getByText('bob@example.com', { exact: true }).dblclick();
+    await editor(page).fill('"robert@example.com"');
+    await editor(page).press('Enter');
+    await expect(view(page).getByText('robert@example.com', { exact: true })).toBeVisible();
+    await toast(page, 'Saved').getByRole('button', { name: 'Undo' }).click();
+    await expect(view(page).getByText('bob@example.com', { exact: true })).toBeVisible();
+    await view(page).getByTestId('delete-doc-btn').first().click();
+    await page.getByTestId('dialog-confirm').click();
+    await expect(view(page).getByText('Alice Smith')).toHaveCount(0);
+
+    await openHistory(page);
+    await expect(entries(page)).toHaveCount(3);
+    await expect(entries(page).nth(0)).toContainText('Delete');
+    await expect(entries(page).nth(0)).toContainText('603d779f4f102e3a105c3120');
+    await expect(entries(page).nth(1)).toContainText('Undo');
+    await expect(entries(page).nth(2)).toContainText('Edit');
+    await expect(entries(page).nth(2)).toContainText('603d779f4f102e3a105c3121');
+
+    // The edit kept Bob as he was, which is how he is again: nothing to restore.
+    await entries(page).nth(2).click();
+    await expect(history(page).getByTestId('history-restore-note')).toContainText('matches the current document');
+    await expect(history(page).getByTestId('history-restore')).toBeDisabled();
+
+    // The undo kept robert@: the diff shows it against the current bob@.
+    await entries(page).nth(1).click();
+    await expect(history(page).getByTestId('diff-left')).toContainText('bob@example.com');
+    await expect(history(page).getByTestId('diff-right')).toContainText('robert@example.com');
+    await history(page).getByTestId('history-restore').click();
+    await expect(page.getByTestId('dialog-title')).toHaveText('Restore document');
+    const restored = await callFrom(app, 'update_document', () => page.getByTestId('dialog-confirm').click());
+    expect(JSON.parse(String(restored.edited)).email).toBe('robert@example.com');
+    // Only while the document still holds what the diff showed.
+    expect(JSON.parse(String(restored.filter)).email).toEqual({ $eq: 'bob@example.com', $not: { $type: 'array' } });
+    await expect(toast(page, 'Restored a document in customers')).toBeVisible();
+    // The restore is a write too, and is listed first.
+    await expect(entries(page)).toHaveCount(4);
+    await expect(entries(page).nth(0)).toContainText('Restore');
+
+    // The deleted document is inserted again, whole.
+    await entries(page).nth(1).click();
+    await expect(history(page).getByTestId('diff-right')).toContainText('Alice Smith');
+    await history(page).getByTestId('history-restore').click();
+    const inserted = await callFrom(app, 'insert_document', () => page.getByTestId('dialog-confirm').click());
+    expect(JSON.parse(String(inserted.document))).toMatchObject({ name: 'Alice Smith', address: { city: 'New York' } });
+    await expect(toast(page, 'Restored a document in customers').last()).toBeVisible();
+    await expect(entries(page)).toHaveCount(5);
+
+    await page.keyboard.press('Escape');
+    await expect(history(page)).toHaveCount(0);
+    await expect(view(page).getByText('Alice Smith').first()).toBeVisible();
+    await expect(view(page).getByText('robert@example.com', { exact: true })).toBeVisible();
+  });
+
+  test('keeps the whole document even when the tab shows only part of it', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await view(page).getByTestId('query-options-toggle').click();
+    await setEditorText(page, view(page).getByTestId('projection-query-input'), '{ email: 1 }');
+    await view(page).getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(view(page).getByText('Alice Smith')).toHaveCount(0);
+    await view(page).getByRole('button', { name: 'Table', exact: true }).click();
+    await view(page).getByText('alice@example.com', { exact: true }).dblclick();
+    await editor(page).fill('"ada@example.com"');
+    await editor(page).press('Enter');
+    await expect(toast(page, 'Saved')).toBeVisible();
+
+    const recorded = (await app.calls('record_write_history')).map((c) => c.args as { entry: { op: string; doc: string } });
+    expect(recorded).toHaveLength(1);
+    expect(JSON.parse(recorded[0].entry.doc)).toMatchObject({ name: 'Alice Smith', email: 'alice@example.com', tier: 'Premium' });
+  });
+
+  test('will not restore over a document changed since its diff was shown', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await view(page).getByRole('button', { name: 'Table', exact: true }).click();
+    await view(page).getByText('alice@example.com', { exact: true }).dblclick();
+    await editor(page).fill('"ada@example.com"');
+    await editor(page).press('Enter');
+    await expect(view(page).getByText('ada@example.com', { exact: true })).toBeVisible();
+
+    await openHistory(page);
+    await entries(page).first().click();
+    await expect(history(page).getByTestId('diff-left')).toContainText('ada@example.com');
+    await changeBehind(page, '603d779f4f102e3a105c3120', 'email', 'eve@example.com');
+
+    await history(page).getByTestId('history-restore').click();
+    await callFrom(app, 'update_document', () => page.getByTestId('dialog-confirm').click());
+    await expect(toast(page, 'changed since')).toBeVisible();
+    // Shown as it is now, so the next Restore is made from what is there.
+    await expect(history(page).getByTestId('diff-left')).toContainText('eve@example.com');
+
+    // Cancelling the confirmation writes nothing.
+    const writes = (await app.calls('update_document')).length;
+    await history(page).getByTestId('history-restore').click();
+    await page.getByTestId('dialog-cancel').click();
+    expect(await app.calls('update_document')).toHaveLength(writes);
+  });
+
+  test('says why a deleted document could not be inserted again', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await view(page).getByTestId('delete-doc-btn').first().click();
+    await page.getByTestId('dialog-confirm').click();
+    await expect(view(page).getByText('Alice Smith')).toHaveCount(0);
+
+    await openHistory(page);
+    await entries(page).first().click();
+    await history(page).getByTestId('history-restore').click();
+    await app.failNext('insert_document', 'E11000 duplicate key error');
+    await page.getByTestId('dialog-confirm').click();
+    await expect(toast(page, /Could not restore the document: .*E11000/)).toBeVisible();
+    await expect(entries(page)).toHaveCount(1);
+  });
+
+  test('lists Update Many and Delete Many without their documents', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await setEditorText(page, view(page).getByTestId('query-filter-input'), '{ tier: "Standard" }');
+    await view(page).getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(view(page).getByText('Alice Smith')).toHaveCount(0);
+
+    await view(page).getByTestId('bulk-write-menu-btn').click();
+    await page.getByTestId('update-many-btn').click();
+    await setEditorText(page, page.getByTestId('update-many-editor'), '{ $set: { tier: "Gold" } }');
+    await page.getByTestId('update-many-submit').click();
+    await expect(toast(page, 'Modified')).toBeVisible();
+    await view(page).getByTestId('bulk-write-menu-btn').click();
+    await page.getByTestId('delete-many-btn').click();
+    await page.getByTestId('dialog-confirm').click();
+    await expect(toast(page, 'Deleted')).toBeVisible();
+
+    await openHistory(page);
+    await expect(history(page)).toContainText('Update Many and Delete Many are listed, but their documents are not recorded');
+    await expect(entries(page)).toHaveCount(2);
+    await expect(entries(page).nth(0)).toContainText('Delete Many');
+    await expect(entries(page).nth(1)).toContainText('Update Many');
+    await expect(entries(page).nth(1)).toContainText('Standard');
+    await entries(page).nth(1).click();
+    await expect(history(page).getByTestId('history-restore-note')).toContainText('not recorded');
+    await expect(history(page).getByTestId('history-restore')).toHaveCount(0);
+  });
+
+  test('says when a collection has no history yet', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await openHistory(page);
+    await expect(history(page)).toContainText('No writes from MQLens yet');
+    await history(page).getByRole('button', { name: 'Close' }).click();
+    await expect(history(page)).toHaveCount(0);
+  });
+});

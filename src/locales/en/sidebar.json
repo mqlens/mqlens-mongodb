@@ -35,6 +35,7 @@
     "dropView": "Drop View",
     "dump": "Dump (mongodump)…",
     "generateData": "Generate Data…",
+    "history": "History",
     "indexes": "Indexes",
     "manageConnections": "Manage Connections",
     "manageUsersConnection": "Manage users",
