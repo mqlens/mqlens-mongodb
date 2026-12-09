@@ -104,6 +104,12 @@ export const Combobox: React.FC<ComboboxProps> = ({
   // never reorders the groups themselves, so a weak match in an earlier group
   // would stay on top, and Enter would pick it.
   const [search, setSearch] = React.useState('');
+  // cmdk keeps the list's scroll offset while it re-sorts on each keystroke,
+  // which can leave the best match, now on top, scrolled just out of view.
+  const list = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [search]);
   const groups = [{ heading: search ? undefined : options[0]?.group, items: [] as ComboboxOption[] }];
   for (const option of options) {
     if (!search && option.group !== groups[groups.length - 1].heading) groups.push({ heading: option.group, items: [] });
@@ -142,7 +148,7 @@ export const Combobox: React.FC<ComboboxProps> = ({
       >
         <Command filter={exactLabelFirst}>
           <CommandInput value={search} onValueChange={setSearch} placeholder={searchPlaceholder} className="h-8 text-xs" />
-          <CommandList>
+          <CommandList ref={list}>
             <CommandEmpty className="py-4 text-center text-[11px] text-muted-foreground">
               {emptyMessage}
             </CommandEmpty>

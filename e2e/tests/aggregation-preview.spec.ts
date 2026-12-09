@@ -40,6 +40,14 @@ test.describe('Aggregation stage operator picker', () => {
     await expect(picker).toBeFocused();
     await expect(picker).toHaveText('$match');
 
+    // The best match is on top, highlighted and scrolled into view.
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('$sort');
+    const best = page.getByRole('option', { name: /^\$sort\s/ });
+    await expect(best).toHaveAttribute('aria-selected', 'true');
+    await expect(best).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+
     // Arrow keys and Enter pick; the operator's template goes into the stage.
     await page.keyboard.press('Enter');
     await page.keyboard.type('$bucket');
