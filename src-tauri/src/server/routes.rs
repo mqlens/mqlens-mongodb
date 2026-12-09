@@ -50,6 +50,9 @@ const TASKS: &str = "Long-running tasks are not available on MQLens Server conne
 const INDEX_OPTIONS: &str =
     "Hiding an index and making it unique in place are not available on MQLens Server connections yet";
 
+pub(crate) const USER_ROLES: &str =
+    "Granting and revoking roles, and custom roles, are not available on MQLens Server connections yet";
+
 pub(crate) const ROUTES: &[CommandRoute] = &[
     // Metadata
     CommandRoute {
@@ -505,6 +508,30 @@ pub(crate) const ROUTES: &[CommandRoute] = &[
             since: 1,
             adapter: true,
         },
+    },
+    CommandRoute {
+        command: "grant_roles",
+        serve: Serve::Deferred { reason: USER_ROLES },
+    },
+    CommandRoute {
+        command: "revoke_roles",
+        serve: Serve::Deferred { reason: USER_ROLES },
+    },
+    CommandRoute {
+        command: "list_custom_roles",
+        serve: Serve::Deferred { reason: USER_ROLES },
+    },
+    CommandRoute {
+        command: "create_role",
+        serve: Serve::Deferred { reason: USER_ROLES },
+    },
+    CommandRoute {
+        command: "update_role",
+        serve: Serve::Deferred { reason: USER_ROLES },
+    },
+    CommandRoute {
+        command: "drop_role",
+        serve: Serve::Deferred { reason: USER_ROLES },
     },
     // The MongoDB shell
     CommandRoute {

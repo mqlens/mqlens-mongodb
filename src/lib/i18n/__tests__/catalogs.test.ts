@@ -187,6 +187,7 @@ const ALLOWED_IDENTICAL_VALUES = new Set([
   'admin:monitoringView.labels.opid', // opid — literal MongoDB currentOp field name, never translated
   'admin:monitoringView.labels.ns', // ns — literal MongoDB currentOp field name, never translated
   'admin:monitoringView.tabs.cluster', // Cluster — explicitly a kept loanword per the terminology brief
+  'admin:rolesView.editor.kindCluster', // Cluster — the MongoDB cluster resource, same loanword as monitoringView.tabs.cluster
   'admin:monitoringView.status.hostVersion', // "{{host}} · MongoDB {{version}}" — product name + interpolation only
   'admin:monitoringView.status.replSetClause', // " · {{replSet}}" — pure interpolation, matches sidebar:tree.offlineSuffix pattern
   'admin:monitoringView.refreshOptions.5s', // time-unit abbreviation, identical in German

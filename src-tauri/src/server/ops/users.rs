@@ -408,4 +408,28 @@ mod tests {
         assert!(drop_user_impl(&state, &id, "orders", "app").await.is_err());
         assert!(calls(&env).is_empty());
     }
+
+    // The server has no RPC for granting or revoking a role, or for custom
+    // roles, so a server connection refuses them, says why, and sends nothing,
+    // even for an admin.
+    #[tokio::test]
+    async fn role_grants_and_custom_roles_are_refused_on_a_server_connection() {
+        use crate::db::users::{
+            create_role_impl, drop_role_impl, grant_roles_impl, list_custom_roles_impl,
+            revoke_roles_impl, update_role_impl,
+        };
+        let env = Env::new().await;
+        with_admin(&env);
+        let (state, id) = connected(&env).await;
+        let rw = [role("readWrite", "orders")];
+        let reason = crate::server::routes::USER_ROLES;
+
+        assert_eq!(grant_roles_impl(&state, &id, "orders", "app", &rw).await.unwrap_err(), reason);
+        assert_eq!(revoke_roles_impl(&state, &id, "orders", "app", &rw).await.unwrap_err(), reason);
+        assert_eq!(list_custom_roles_impl(&state, &id, "orders").await.unwrap_err(), reason);
+        assert_eq!(create_role_impl(&state, &id, "orders", "r", &[], &rw).await.unwrap_err(), reason);
+        assert_eq!(update_role_impl(&state, &id, "orders", "r", &[], &rw).await.unwrap_err(), reason);
+        assert_eq!(drop_role_impl(&state, &id, "orders", "r").await.unwrap_err(), reason);
+        assert!(calls(&env).is_empty());
+    }
 }

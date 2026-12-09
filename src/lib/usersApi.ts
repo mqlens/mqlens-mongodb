@@ -39,3 +39,38 @@ export const dropUser = (id: string, database: string, username: string) =>
 
 export const listRoles = (id: string, database: string) =>
   invoke<RoleInfo[]>('list_roles', { id, database });
+
+/** Add roles to a user, keeping the ones it has. */
+export const grantRoles = (id: string, database: string, username: string, roles: RoleSpec[]) =>
+  invoke<void>('grant_roles', { id, database, username, roles });
+
+/** Take roles from a user, leaving the rest. */
+export const revokeRoles = (id: string, database: string, username: string, roles: RoleSpec[]) =>
+  invoke<void>('revoke_roles', { id, database, username, roles });
+
+/** A privilege's resource is kept as MongoDB sent it: `{db, collection}`, `{cluster: true}`, or another kind. */
+export interface Privilege {
+  resource: Record<string, unknown>;
+  actions: string[];
+}
+
+export interface CustomRole {
+  role: string;
+  db: string;
+  privileges: Privilege[];
+  /** The roles it inherits from. */
+  roles: RoleSpec[];
+}
+
+export const listCustomRoles = (id: string, database: string) =>
+  invoke<CustomRole[]>('list_custom_roles', { id, database });
+
+export const createRole = (id: string, database: string, role: string, privileges: Privilege[], roles: RoleSpec[]) =>
+  invoke<void>('create_role', { id, database, role, privileges, roles });
+
+/** Replaces the role's privileges and inherited roles with the ones given. */
+export const updateRole = (id: string, database: string, role: string, privileges: Privilege[], roles: RoleSpec[]) =>
+  invoke<void>('update_role', { id, database, role, privileges, roles });
+
+export const dropRole = (id: string, database: string, role: string) =>
+  invoke<void>('drop_role', { id, database, role });

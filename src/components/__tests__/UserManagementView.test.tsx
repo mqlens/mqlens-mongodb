@@ -307,3 +307,115 @@ describe('UserManagementView: user changes a server connection cannot make', () 
     expect(mockInvoke).not.toHaveBeenCalledWith('drop_user', expect.anything());
   });
 });
+
+describe('UserManagementView: roles of a user', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockInvoke.mockImplementation((cmd: string, args: any) =>
+      cmd === 'list_roles'
+        ? Promise.resolve([
+            { role: 'read', db: args.database, isBuiltin: true },
+            { role: 'reportReader', db: args.database, isBuiltin: false },
+          ])
+        : defaultInvoke(cmd)
+    );
+  });
+
+  it('filters users by a role they hold', async () => {
+    renderWithProviders(<UserManagementView connectionId='c1' />);
+    await screen.findByTestId('user-row-admin.admin');
+
+    fireEvent.click(screen.getByTestId('user-role-filter'));
+    fireEvent.click(await screen.findByRole('option', { name: 'readWrite@sales_db' }));
+
+    expect(screen.getByTestId('user-row-sales_db.app_user')).toBeInTheDocument();
+    expect(screen.queryByTestId('user-row-admin.admin')).not.toBeInTheDocument();
+  });
+
+  it('grants a built-in or custom role of the chosen database, keeping the others', async () => {
+    renderWithProviders(<UserManagementView connectionId='c1' />);
+    fireEvent.click(await screen.findByTestId('user-row-sales_db.app_user'));
+    fireEvent.click(screen.getByTestId('grant-role-sales_db.app_user'));
+
+    const dialog = await screen.findByTestId('grant-role-dialog');
+    fireEvent.click(within(dialog).getByTestId('grant-role-select'));
+    // The custom role is offered alongside the built-in ones, and marked.
+    expect(await screen.findByRole('option', { name: 'read' })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('option', { name: 'reportReader (custom)' }));
+    fireEvent.click(within(dialog).getByTestId('grant-role-confirm'));
+
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith('grant_roles', {
+        id: 'c1',
+        database: 'sales_db',
+        username: 'app_user',
+        roles: [{ role: 'reportReader', db: 'sales_db' }],
+      })
+    );
+    expect(mockInvoke).not.toHaveBeenCalledWith('update_user', expect.anything());
+    await waitFor(() => expect(screen.queryByTestId('grant-role-dialog')).not.toBeInTheDocument());
+  });
+
+  it('shows why a grant failed and keeps the dialog open', async () => {
+    mockInvoke.mockImplementation((cmd: string) =>
+      cmd === 'grant_roles' ? Promise.reject('Could not find role: nope@sales_db') : defaultInvoke(cmd)
+    );
+    renderWithProviders(<UserManagementView connectionId='c1' />);
+    fireEvent.click(await screen.findByTestId('user-row-sales_db.app_user'));
+    fireEvent.click(screen.getByTestId('grant-role-sales_db.app_user'));
+    const dialog = await screen.findByTestId('grant-role-dialog');
+    fireEvent.click(within(dialog).getByTestId('grant-role-confirm'));
+    expect(await within(dialog).findByText(/Choose a role/)).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith('grant_roles', expect.anything());
+
+    fireEvent.click(within(dialog).getByTestId('grant-role-select'));
+    fireEvent.click(await screen.findByRole('option', { name: 'readWrite' }));
+    fireEvent.click(within(dialog).getByTestId('grant-role-confirm'));
+    expect(await within(dialog).findByText(/Could not find role/)).toBeInTheDocument();
+  });
+
+  it('revokes one role only after the user confirms', async () => {
+    renderWithProviders(<UserManagementView connectionId='c1' />);
+    fireEvent.click(await screen.findByTestId('user-row-sales_db.app_user'));
+
+    mockConfirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByTestId('revoke-role-sales_db.app_user-0'));
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1));
+    expect(mockInvoke).not.toHaveBeenCalledWith('revoke_roles', expect.anything());
+
+    mockConfirm.mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByTestId('revoke-role-sales_db.app_user-0'));
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith('revoke_roles', {
+        id: 'c1',
+        database: 'sales_db',
+        username: 'app_user',
+        roles: [{ role: 'readWrite', db: 'sales_db' }],
+      })
+    );
+  });
+
+  it('disables grant and revoke where the connection cannot run them', async () => {
+    renderWithProviders(
+      <UserManagementView connectionId='c1' blockedCommands={['grant_roles', 'revoke_roles']} />
+    );
+    fireEvent.click(await screen.findByTestId('user-row-sales_db.app_user'));
+    expect(screen.getByTestId('grant-role-sales_db.app_user')).toBeDisabled();
+    expect(screen.getByTestId('revoke-role-sales_db.app_user-0')).toBeDisabled();
+  });
+
+  it('switches to the database roles', async () => {
+    mockInvoke.mockImplementation((cmd: string) =>
+      cmd === 'list_custom_roles' ? Promise.resolve([]) : defaultInvoke(cmd)
+    );
+    renderWithProviders(<UserManagementView connectionId='c1' database='sales_db' />);
+    await screen.findByTestId('user-row-sales_db.app_user');
+    fireEvent.click(screen.getByTestId('user-view-roles'));
+    expect(await screen.findByTestId('roles-view')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith('list_custom_roles', { id: 'c1', database: 'sales_db' })
+    );
+    fireEvent.click(screen.getByTestId('user-view-users'));
+    expect(await screen.findByTestId('users-tree')).toBeInTheDocument();
+  });
+});
