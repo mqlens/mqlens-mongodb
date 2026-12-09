@@ -1,5 +1,4 @@
 import { invoke } from '@tauri-apps/api/core';
-import { docToShell, shellToEjson } from './shellDoc';
 import { isEjsonWrapper } from './bsonDisplay';
 import { undoCondition } from './undoEdit';
 
@@ -68,9 +67,6 @@ export type RestorePlan =
   | { kind: 'same' }
   | { kind: 'unguarded' };
 
-// Both sides through the same conversion, so unchanged values read the same.
-const ejson = (doc: string) => shellToEjson(docToShell(JSON.parse(doc)));
-
 type Doc = Record<string, unknown>;
 const isDocument = (v: unknown): v is Doc =>
   v !== null && typeof v === 'object' && !Array.isArray(v) && !isEjsonWrapper(v as Doc);
@@ -100,8 +96,11 @@ function missingParents(current: Doc, stored: Doc, prefix = ''): string[] {
  */
 export function planRestore(stored: string, current: string | null): RestorePlan {
   if (current === null) return { kind: 'insert', document: stored };
-  const original = ejson(current);
-  const edited = ejson(stored);
+  // Both as `read_document` wrote them, which the backend parses back with
+  // their types: through JavaScript numbers, a whole Double (2.0) would be
+  // written as an Int32. Large Int64s already come as $numberLong.
+  const original = current;
+  const edited = stored;
   const condition = undoCondition(JSON.parse(original), JSON.parse(edited));
   if (condition === null) return { kind: 'unguarded' };
   for (const path of missingParents(JSON.parse(original), JSON.parse(edited))) {

@@ -123,6 +123,16 @@ describe('planRestore', () => {
 
   // The backend sends an Int64 past 2^53 as $numberLong, so no digit is lost
   // on its way to the write.
+  // A whole Double reads as 2.0, which the backend parses back as a Double.
+  // Through JavaScript it would be 2, and written as an Int32 (#618 review).
+  it('keeps a whole Double a Double', () => {
+    const plan = planRestore('{"_id":1,"n":2.0,"in":{"m":[1.0]}}', '{"_id":1,"n":3,"in":{"m":[4]}}');
+    expect(plan.kind).toBe('update');
+    if (plan.kind !== 'update') return;
+    expect(plan.edited).toContain('"n":2.0');
+    expect(plan.edited).toContain('[1.0]');
+  });
+
   it('keeps every digit of a large Int64', () => {
     const plan = planRestore(
       '{"_id":1,"n":{"$numberLong":"9007199254740993"}}',
