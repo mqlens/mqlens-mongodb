@@ -4774,7 +4774,10 @@ function Workspace() {
         // A re-insert has no document from before it.
         await recordWriteHistory(ns.connectionName, ns.db, ns.collection, { op: 'restore', id: entry.id, doc: null });
       } else {
-        modified = await writeDocumentUpdate(ns, JSON.parse(plan.original), plan.edited, plan.condition, 'restore', plan.original)
+        // The _id as the entry names it, as the grid does: the read document
+        // has it in canonical form ({"$numberInt": "7"}), which would track and
+        // record this write under another name.
+        modified = await writeDocumentUpdate(ns, { _id: JSON.parse(entry.id) }, plan.edited, plan.condition, 'restore', plan.original)
           .finally(() => writeLanded(written));
       }
       for (const tab of collectionTabsMatching(tabsRef.current, ns)) await refreshTabResults(tab);

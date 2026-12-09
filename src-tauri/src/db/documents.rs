@@ -2516,6 +2516,20 @@ mod history_reinsert_tests {
         assert_eq!(json_to_bson_document(&json).unwrap(), stored);
     }
 
+    // Restore's guard for a number holds its type next to its value; the
+    // parser must take that as a filter, not as a legacy binary wrapper.
+    #[test]
+    fn a_restore_guard_with_a_number_type_parses_as_a_filter() {
+        let filter = json_to_bson_document(
+            r#"{"_id":1,"n":{"$eq":{"$numberInt":"2"},"$not":{"$type":"array"},"$type":"int"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            filter.get_document("n").unwrap(),
+            &doc! { "$eq": 2_i32, "$not": { "$type": "array" }, "$type": "int" }
+        );
+    }
+
     // A sub-document shaped like a type wrapper would insert back as that type.
     #[test]
     fn history_refuses_a_document_with_a_wrapper_shaped_sub_document() {

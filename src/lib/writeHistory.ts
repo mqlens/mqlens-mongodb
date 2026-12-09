@@ -71,6 +71,9 @@ type Doc = Record<string, unknown>;
 const isDocument = (v: unknown): v is Doc =>
   v !== null && typeof v === 'object' && !Array.isArray(v) && !isEjsonWrapper(v as Doc);
 
+// The $type alias of each canonical number wrapper.
+const NUMBER_TYPES: Record<string, string> = { $numberInt: 'int', $numberLong: 'long', $numberDouble: 'double', $numberDecimal: 'decimal' };
+
 /**
  * The sub-documents `stored` has that `current` lacks, by path. The update
  * writes each whole, so each must still be missing: Undo's guard checks such
@@ -106,6 +109,14 @@ export function planRestore(stored: string, current: string | null): RestorePlan
   for (const path of missingParents(JSON.parse(original), JSON.parse(edited))) {
     for (const key of Object.keys(condition)) if (key.startsWith(`${path}.`)) delete condition[key];
     condition[path] = { $exists: false };
+  }
+  // $eq finds 2 and 2.0 equal, so a number's guard also holds its type, which
+  // the canonical JSON spells out. Numbers inside an array guarded whole are
+  // compared by value only.
+  for (const guard of Object.values(condition) as Doc[]) {
+    const eq = guard.$eq;
+    const wrapper = eq !== null && typeof eq === 'object' && !Array.isArray(eq) ? Object.keys(eq) : [];
+    if (wrapper.length === 1 && NUMBER_TYPES[wrapper[0]]) guard.$type = NUMBER_TYPES[wrapper[0]];
   }
   // Nothing to guard is nothing that differs, whatever order the fields are in.
   return Object.keys(condition).length === 0 ? { kind: 'same' } : { kind: 'update', original, edited, condition };

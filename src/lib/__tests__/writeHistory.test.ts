@@ -144,9 +144,22 @@ describe('planRestore', () => {
     expect(plan.kind).toBe('update');
     if (plan.kind !== 'update') return;
     expect(plan.condition).toEqual({
-      n: { $eq: { $numberInt: '2' }, $not: { $type: 'array' } },
-      a: { $eq: { $numberInt: '2' }, $not: { $type: 'array' } },
+      n: { $eq: { $numberInt: '2' }, $not: { $type: 'array' }, $type: 'int' },
+      a: { $eq: { $numberInt: '2' }, $not: { $type: 'array' }, $type: 'int' },
     });
+  });
+
+  // $eq finds 2 and 2.0 equal, so a number's guard also holds its type: a
+  // change to the type alone since the diff was shown is a change too
+  // (#618 review). Fields of sub-documents are guarded by path, so theirs too.
+  it("guards each number's type as well as its value", () => {
+    const plan = planRestore(
+      '{"_id":1,"l":{"$numberLong":"1"},"d":{"$numberDouble":"1.5"},"s":{"x":{"$numberDecimal":"1"}}}',
+      '{"_id":1,"l":{"$numberLong":"2"},"d":{"$numberDouble":"2.5"},"s":{"x":{"$numberDecimal":"2"}}}'
+    );
+    expect(plan.kind).toBe('update');
+    if (plan.kind !== 'update') return;
+    expect(plan.condition).toMatchObject({ l: { $type: 'long' }, d: { $type: 'double' }, 's.x': { $type: 'decimal' } });
   });
 
   it('is not the same when only a numeric type differs', () => {

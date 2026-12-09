@@ -274,6 +274,39 @@ test.describe('Collection History', () => {
     await expect(history(page).getByTestId('history-restore')).toBeEnabled();
   });
 
+  // The backend reads History's documents as canonical Extended JSON, so a
+  // numeric _id comes back {"$numberInt": "7"}, while the grid and the write
+  // tracking name the document by its bare 7. A restore must keep the entry's
+  // form, or an editor open on the document would not see the write (#618 review).
+  test('records a restore under the _id the grid uses', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await page.evaluate((uri) => {
+      const e2e = window.__MQLENS_E2E__! as unknown as { handlers: Map<string, (args: Record<string, unknown>) => unknown> };
+      (window.__MQLENS_E2E__!.state.servers[uri].databases.sales_db.customers.docs as Array<Record<string, unknown>>).push({
+        _id: 7, name: 'Nina Seven', email: 'nina@example.com',
+      });
+      const read = e2e.handlers.get('read_document')!;
+      e2e.handlers.set('read_document', (args) => {
+        const found = read(args) as string | null;
+        return found && found.replace(/^{"_id":7,/, '{"_id":{"$numberInt":"7"},');
+      });
+    }, STAGING_URI);
+    await view(page).getByRole('button', { name: 'Run', exact: true }).click();
+    await view(page).getByRole('button', { name: 'Table', exact: true }).click();
+    await view(page).getByText('nina@example.com', { exact: true }).dblclick();
+    await editor(page).fill('"nine@example.com"');
+    await editor(page).press('Enter');
+    await expect(view(page).getByText('nine@example.com', { exact: true })).toBeVisible();
+
+    await openHistory(page);
+    await entries(page).first().click();
+    await history(page).getByTestId('history-restore').click();
+    await page.getByTestId('dialog-confirm').click();
+    await expect(toast(page, 'Restored a document in customers')).toBeVisible();
+    const recorded = (await app.calls('record_write_history')).map((c) => (c.args as { entry: { op: string; id: string } }).entry);
+    expect(recorded.map((e) => [e.op, e.id])).toEqual([['edit', '7'], ['restore', '7']]);
+  });
+
   test('says when a collection has no history yet', async ({ app, page }) => {
     await openCustomers(app, page);
     await openHistory(page);
