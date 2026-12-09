@@ -1969,7 +1969,9 @@ mod integration {
         assert_eq!(created.privileges, privileges);
         assert_eq!(created.roles, vec![spec("read", &db)]);
 
-        create_user_impl(&state, &id, &db, "app", "a-test-password", &[spec("read", &db)]).await.unwrap();
+        // Generated per run: no password is written into the source.
+        let password = uuid::Uuid::new_v4().simple().to_string();
+        create_user_impl(&state, &id, &db, "app", &password, &[spec("read", &db)]).await.unwrap();
         grant_roles_impl(&state, &id, &db, "app", &[spec(&role, "admin")]).await.unwrap();
         let users = list_users_impl(&state, &id, Some(&db)).await.unwrap();
         assert_eq!(roles_of(users), vec![format!("{role}@admin"), format!("read@{db}")]);
