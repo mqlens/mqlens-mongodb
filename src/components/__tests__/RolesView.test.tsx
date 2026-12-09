@@ -198,6 +198,35 @@ describe('RolesView (custom roles of a database)', () => {
     );
   });
 
+  it('updates the role it opened, its name untouched', async () => {
+    const spaced = { ...auditor, role: ' auditor' };
+    mockInvoke.mockImplementation((cmd: string, args: any) =>
+      cmd === 'list_custom_roles' ? Promise.resolve([spaced]) : defaultInvoke(cmd, args)
+    );
+    renderView();
+    fireEvent.click(await screen.findByTestId('edit-role- auditor'));
+    const editor = await screen.findByTestId('role-editor-modal');
+    fireEvent.click(within(editor).getByTestId('save-role-btn'));
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith('update_role', expect.objectContaining({ role: ' auditor' }))
+    );
+  });
+
+  // Role choices are cached per database name; a name like "constructor"
+  // must not read an inherited property of the cache.
+  it('opens a role that inherits from a database named like an object property', async () => {
+    const odd = { ...auditor, roles: [{ role: 'read', db: 'constructor' }] };
+    mockInvoke.mockImplementation((cmd: string, args: any) => {
+      if (cmd === 'list_custom_roles') return Promise.resolve([odd]);
+      if (cmd === 'list_roles') return new Promise(() => {});
+      return defaultInvoke(cmd, args);
+    });
+    renderView();
+    fireEvent.click(await screen.findByTestId('edit-role-auditor'));
+    const editor = await screen.findByTestId('role-editor-modal');
+    expect(within(editor).getByTestId('inherited-role-select-0')).toHaveTextContent('read');
+  });
+
   it('ignores the reply for a database no longer selected', async () => {
     let releaseSales: (roles: unknown) => void = () => {};
     mockInvoke.mockImplementation((cmd: string, args: any) => {

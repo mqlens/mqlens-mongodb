@@ -71,7 +71,7 @@ const RoleEditorModal: React.FC<RoleEditorProps> = ({ connectionId, database, da
   const [privileges, setPrivileges] = useState<PrivilegeDraft[]>(role?.privileges.map(toDraft) ?? []);
   const [inherited, setInherited] = useState<RoleSpec[]>(role?.roles.map((r) => ({ ...r })) ?? []);
   /** The role names of each database an inherited row points at. */
-  const [roleNamesByDb, setRoleNamesByDb] = useState<Record<string, string[]>>({});
+  const [roleNamesByDb, setRoleNamesByDb] = useState<Map<string, string[]>>(new Map());
   const requested = useRef(new Set<string>());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,7 +82,7 @@ const RoleEditorModal: React.FC<RoleEditorProps> = ({ connectionId, database, da
       if (requested.current.has(db)) continue;
       requested.current.add(db);
       listRoles(connectionId, db)
-        .then((rs) => setRoleNamesByDb((prev) => ({ ...prev, [db]: [...new Set(rs.map((r) => r.role))] })))
+        .then((rs) => setRoleNamesByDb((prev) => new Map(prev).set(db, [...new Set(rs.map((r) => r.role))])))
         .catch(() => undefined);
     }
   }, [connectionId, inherited]);
@@ -98,8 +98,10 @@ const RoleEditorModal: React.FC<RoleEditorProps> = ({ connectionId, database, da
     setSaving(true);
     try {
       const save = role ? updateRole : createRole;
-      await save(connectionId, database, name.trim(), privileges.map(fromDraft), inherited);
-      toast(t(role ? 'rolesView.toast.updated' : 'rolesView.toast.created', { name: name.trim() }), 'success');
+      // An update targets the role that was opened, its name exactly as stored.
+      const roleName = role ? role.role : name.trim();
+      await save(connectionId, database, roleName, privileges.map(fromDraft), inherited);
+      toast(t(role ? 'rolesView.toast.updated' : 'rolesView.toast.created', { name: roleName }), 'success');
       onSaved();
     } catch (err: any) {
       setError(String(err?.message || err));
@@ -192,7 +194,7 @@ const RoleEditorModal: React.FC<RoleEditorProps> = ({ connectionId, database, da
                       <SelectItem value="__none__" disabled>
                         {t('userManagementView.editor.placeholders.selectRole')}
                       </SelectItem>
-                      {withRole(roleNamesByDb[r.db] ?? [], r.role).map((n) => (
+                      {withRole(roleNamesByDb.get(r.db) ?? [], r.role).map((n) => (
                         <SelectItem key={n} value={n}>
                           {n}
                         </SelectItem>
