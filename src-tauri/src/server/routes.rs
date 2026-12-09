@@ -132,6 +132,15 @@ pub(crate) const ROUTES: &[CommandRoute] = &[
         },
     },
     CommandRoute {
+        command: "read_document",
+        serve: Serve::Rpc {
+            procedures: &["/mqlens.v1.DataService/Find"],
+            class: OpClass::Read,
+            since: 2,
+            adapter: true,
+        },
+    },
+    CommandRoute {
         command: "count_documents",
         serve: Serve::Rpc {
             procedures: &["/mqlens.v1.DataService/Count"],

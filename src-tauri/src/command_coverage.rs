@@ -36,6 +36,7 @@ pub(crate) const READ_COMMANDS: &[&str] = &[
     "list_gridfs_files",
     "download_gridfs_file",
     "execute_mql_query",
+    "read_document", // one document by _id, for a collection's History
     "count_documents",
     "start_collection_export", // exports read data out, write only to a local file
     "start_filtered_export",
@@ -190,6 +191,8 @@ const LOCAL_COMMANDS: &[&str] = &[
     "list_all_saved_queries",
     "load_shell_history",
     "record_shell_history",
+    "load_write_history",
+    "record_write_history",
     "workspace_get",
     "workspace_apply",
     "workspace_detach_tab",

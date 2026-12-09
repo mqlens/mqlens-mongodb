@@ -2877,6 +2877,23 @@ async fn execute_mql_query(
     .await
 }
 
+/// The whole document a filter (an `_id`) matches, whatever projection a tab
+/// shows: the before-image a collection's History keeps of a write. Its own
+/// command so it is never mistaken for the grid's find.
+#[tauri::command]
+async fn read_document(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    database: String,
+    collection: String,
+    filter: String,
+) -> Result<Option<String>, String> {
+    let found =
+        execute_mql_query_impl(&state, &id, &database, &collection, &filter, "{}", "{}", 1, 0)
+            .await?;
+    Ok(found.into_iter().next())
+}
+
 #[tauri::command]
 async fn count_documents(
     state: tauri::State<'_, AppState>,
@@ -4714,6 +4731,7 @@ pub fn run() {
             start_import_task,
             update_document,
             execute_mql_query,
+            read_document,
             execute_aggregate,
             count_documents,
             start_collection_export,
@@ -4806,6 +4824,8 @@ pub fn run() {
             queries::list_all_saved_queries,
             queries::load_shell_history,
             queries::record_shell_history,
+            queries::load_write_history,
+            queries::record_write_history,
             workspace::workspace_get,
             workspace::workspace_apply,
             windows::workspace_detach_tab,

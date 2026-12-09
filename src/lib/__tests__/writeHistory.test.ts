@@ -1,0 +1,101 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const invokeMock = vi.fn();
+vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a: unknown[]) => invokeMock(...a) }));
+
+import { loadWriteHistory, planRestore, readDocument, recordWriteHistory } from '../writeHistory';
+
+beforeEach(() => {
+  invokeMock.mockReset();
+});
+
+describe('recordWriteHistory', () => {
+  it('records the entry against its collection, stamped with the time', async () => {
+    invokeMock.mockResolvedValue(undefined);
+    await recordWriteHistory('Local', 'shop', 'orders', { op: 'delete', id: '1', doc: '{"_id":1}' });
+    const [cmd, args] = invokeMock.mock.calls[0];
+    expect(cmd).toBe('record_write_history');
+    expect(args).toMatchObject({
+      connectionName: 'Local',
+      db: 'shop',
+      collection: 'orders',
+      entry: { op: 'delete', id: '1', doc: '{"_id":1}' },
+    });
+    expect(Number.isNaN(Date.parse(args.entry.at))).toBe(false);
+  });
+
+  // The URI is the only other key, and it can carry credentials (#615).
+  it('keeps nothing for a connection with no name', async () => {
+    await recordWriteHistory('', 'shop', 'orders', { op: 'delete', id: '1', doc: '{"_id":1}' });
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  // A write has already landed: losing its history entry must not fail it.
+  it('never throws', async () => {
+    invokeMock.mockImplementation(() => Promise.reject(new Error('disk full')));
+    await expect(recordWriteHistory('Local', 'shop', 'orders', { op: 'edit', id: '1', doc: '{}' })).resolves.toBeUndefined();
+  });
+});
+
+describe('loadWriteHistory', () => {
+  it('loads one collection', async () => {
+    invokeMock.mockResolvedValue([]);
+    await loadWriteHistory('Local', 'shop', 'orders');
+    expect(invokeMock).toHaveBeenCalledWith('load_write_history', { connectionName: 'Local', db: 'shop', collection: 'orders' });
+  });
+});
+
+describe('readDocument', () => {
+  it('reads the whole document by _id, whatever the tab shows', async () => {
+    invokeMock.mockResolvedValue('{"_id":{"$oid":"64b000000000000000000001"},"a":1}');
+    const doc = await readDocument({ connectionId: 'c1', db: 'shop', collection: 'orders' }, { $oid: '64b000000000000000000001' });
+    expect(doc).toBe('{"_id":{"$oid":"64b000000000000000000001"},"a":1}');
+    // Its own command, not the grid's find, so it never takes the place of a
+    // refresh in anything that waits on one.
+    expect(invokeMock).toHaveBeenCalledWith('read_document', {
+      id: 'c1',
+      database: 'shop',
+      collection: 'orders',
+      filter: '{"_id":{"$oid":"64b000000000000000000001"}}',
+    });
+  });
+
+  it('is null for a document that is not there', async () => {
+    invokeMock.mockResolvedValue(null);
+    expect(await readDocument({ connectionId: 'c1', db: 'shop', collection: 'orders' }, 1)).toBeNull();
+  });
+
+  // Best effort: a failed read loses a history entry, never the write.
+  it('is null when the read fails', async () => {
+    invokeMock.mockImplementation(() => Promise.reject(new Error('timeout')));
+    expect(await readDocument({ connectionId: 'c1', db: 'shop', collection: 'orders' }, 1)).toBeNull();
+  });
+});
+
+describe('planRestore', () => {
+  it('re-inserts a document that is gone', () => {
+    expect(planRestore('{"_id":1,"a":1}', null)).toEqual({ kind: 'insert', document: '{"_id":1,"a":1}' });
+  });
+
+  it('writes the stored version over the current one, only while the current one is still there', () => {
+    const plan = planRestore('{"_id":1,"a":1}', '{"_id":1,"a":2,"b":3}');
+    expect(plan.kind).toBe('update');
+    if (plan.kind !== 'update') return;
+    expect(JSON.parse(plan.original)).toEqual({ _id: 1, a: 2, b: 3 });
+    expect(JSON.parse(plan.edited)).toEqual({ _id: 1, a: 1 });
+    // Changed and removed fields must still hold what the diff showed.
+    expect(plan.condition).toEqual({
+      a: { $eq: 2, $not: { $type: 'array' } },
+      b: { $eq: 3, $not: { $type: 'array' } },
+    });
+  });
+
+  it('has nothing to do when the document already matches', () => {
+    expect(planRestore('{"_id":1,"a":1}', '{"_id":1,"a":1}')).toEqual({ kind: 'same' });
+  });
+
+  // As with Undo: a change a filter cannot guard is not written.
+  it('refuses a change it cannot guard', () => {
+    expect(planRestore('{"_id":1,"a":1}', '{"_id":1,"a.b":2}')).toEqual({ kind: 'unguarded' });
+  });
+});
