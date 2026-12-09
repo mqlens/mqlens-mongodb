@@ -1089,10 +1089,10 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
     }
   };
 
-  const checkIsValidJson = (text: string) => {
+  // Valid exactly when Run would accept it: stage bodies are mongosh syntax.
+  const isValidStageBody = (text: string) => {
     try {
-      if (!text.trim()) return true;
-      JSON.parse(text);
+      parseShellJson(text);
       return true;
     } catch {
       return false;
@@ -2172,7 +2172,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               <div className="flex flex-col gap-0 p-3 [&>*]:shrink-0">
                 {stages.map((stage, index) => {
-                  const isValid = checkIsValidJson(stage.content);
+                  const isValid = isValidStageBody(stage.content);
                   return (
                     // Keyed by position, NOT stage.id: with id keys a reorder makes
                     // React move the mounted Monaco editor's DOM subtree, which

@@ -1489,6 +1489,19 @@ describe('Aggregation stage operator picker', () => {
     }
   );
 
+  it('marks a stage invalid only when its body does not parse as the shell would run it', () => {
+    const stage = renderStage();
+    const body = stage.querySelector('textarea')!;
+
+    // mongosh syntax: unquoted keys, single quotes, ObjectId(), a bare number.
+    for (const valid of ['{ tier: "Premium" }', "{ name: 'Alice', _id: ObjectId('507f1f77bcf86cd799439011') }", '10']) {
+      fireEvent.change(body, { target: { value: valid } });
+      expect(stage, valid).not.toHaveClass('border-destructive');
+    }
+    fireEvent.change(body, { target: { value: '{ tier }' } });
+    expect(stage).toHaveClass('border-destructive');
+  });
+
   it('points the docs link at the picked operator', () => {
     const stage = renderStage();
     pickStageOperator(stage, '$lookup');

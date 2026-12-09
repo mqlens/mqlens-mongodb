@@ -75,6 +75,9 @@ test.describe('Aggregation stage operator picker', () => {
     await page.keyboard.type('$sort');
     await page.keyboard.press('Enter');
     await expect(stage(page, 1).getByRole('combobox', { name: 'Stage 2 operator' })).toHaveText('$sort');
+    // Stage 1's body is mongosh syntax and Run accepts it: no invalid outline
+    // now that focus is elsewhere.
+    await expect(stage(page, 0)).not.toHaveClass(/border-destructive/);
 
     // Move it up from the keyboard: focus stays on the button, so typing
     // reaches neither stage's body.
