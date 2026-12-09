@@ -28,6 +28,7 @@ import {
 import { useDialogs } from './dialogs/DialogProvider';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Combobox } from '@/components/ui/combobox';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -325,10 +326,11 @@ const OPERATORS: { value: string; label?: string; labelKey?: string }[] = [
   { value: '$exists', labelKey: 'documentViewer.builder.operators.exists' },
 ];
 
-// MongoDB aggregation pipeline stages, grouped for the stage-operator dropdown.
-// `group` stays a stable English identifier (used as the React key); the
-// visible <optgroup> label is looked up from `labelKey` at render time, since
-// this constant is module-level and can't call the useTranslation hook.
+// MongoDB aggregation pipeline stages, grouped for the stage-operator picker.
+// `group` stays a stable English identifier; the visible group heading is
+// looked up from `labelKey` at render time, since this constant is
+// module-level and can't call the useTranslation hook. Each stage's one-line
+// description is `documentViewer.pipeline.stageDescriptions.<name without $>`.
 const STAGE_OPERATORS: { group: string; labelKey: string; stages: string[] }[] = [
   {
     group: 'Filtering & shaping',
@@ -935,6 +937,17 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
   // Drag-to-reorder: header is the drag handle; dropping on a stage moves the
   // dragged stage to that position.
   const [dragStageIndex, setDragStageIndex] = useState<number | null>(null);
+
+  // Picking a stage operator hands focus to that stage's editor: the stage
+  // whose id matches gets a new token, and its editor focuses on the change.
+  const [stageEditorFocus, setStageEditorFocus] = useState({ id: '', n: 0 });
+  const stageOperatorOptions = STAGE_OPERATORS.flatMap(({ labelKey, stages: groupStages }) =>
+    groupStages.map(op => ({
+      value: op,
+      label: op,
+      hint: td(`documentViewer.pipeline.stageDescriptions.${op.slice(1)}`),
+      group: td(labelKey),
+    })));
   const dropStageAt = (target: number) => {
     if (dragStageIndex === null || dragStageIndex === target) { setDragStageIndex(null); return; }
     const next = [...stages];
@@ -2194,22 +2207,19 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
                             {stage.collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
                           </Button>
                           <span className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded bg-accent text-[10px] text-muted-foreground">{index + 1}</span>
-                          <div className="relative inline-flex items-center">
-                            <select
-                              value={stage.operator}
-                              onChange={(e) => updateStageOperator(stage.id, e.target.value)}
-                              className="cursor-pointer appearance-none border-0 bg-transparent py-0.5 pl-1 pr-4 font-mono text-xs font-semibold text-chart-4 outline-none"
-                            >
-                              {STAGE_OPERATORS.map(({ group, labelKey, stages: groupStages }) => (
-                                <optgroup key={group} label={td(labelKey)}>
-                                  {groupStages.map(op => (
-                                    <option key={op} value={op}>{op}</option>
-                                  ))}
-                                </optgroup>
-                              ))}
-                            </select>
-                            <ChevronDown size={10} className="pointer-events-none absolute right-0.5 text-muted-foreground" />
-                          </div>
+                          <Combobox
+                            options={stageOperatorOptions}
+                            value={stage.operator}
+                            onChange={(op) => updateStageOperator(stage.id, op!)}
+                            placeholder={stage.operator}
+                            searchPlaceholder={td('documentViewer.pipeline.searchStages')}
+                            emptyMessage={td('documentViewer.pipeline.noStageMatches')}
+                            aria-label={td('documentViewer.pipeline.stageOperator', { n: index + 1 })}
+                            // A collapsed stage has no editor to take focus; the trigger keeps it.
+                            focusAfterChoose={stage.collapsed ? undefined : () => setStageEditorFocus(f => ({ id: stage.id, n: f.n + 1 }))}
+                            className="w-[340px]"
+                            triggerClassName="h-auto border-0 bg-transparent px-1 py-0.5 font-mono text-xs font-semibold text-chart-4 shadow-none hover:bg-accent"
+                          />
                           <Button variant="ghost" size="icon" className="h-5 w-5 text-muted-foreground" onClick={() => void openUrl(stageDocsUrl(stage.operator))} title={td('documentViewer.tooltips.stageDocs', { operator: stage.operator })} aria-label={td('documentViewer.tooltips.stageDocs', { operator: stage.operator })}>
                             <HelpCircle size={11} />
                           </Button>
@@ -2265,6 +2275,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
                             surface="aggStage"
                             shellSyntax
                             stageOperator={stage.operator}
+                            focusToken={stageEditorFocus.id === stage.id ? stageEditorFocus.n : 0}
                             onRun={handleRun}
                             value={stage.content}
                             onChange={(v) => updateStageContent(stage.id, v)}

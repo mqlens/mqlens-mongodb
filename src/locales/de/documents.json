@@ -84,6 +84,7 @@
       "findSummary": "find · {{filter}}"
     },
     "pipeline": {
+      "noStageMatches": "Keine Stufe passt",
       "preview": {
         "caption_one": "Das erste Dokument vor und nach der Stufe",
         "caption_other": "Die ersten {{count}} Dokumente vor und nach der Stufe",
@@ -95,8 +96,40 @@
         "refresh": "Vorschau aktualisieren",
         "sampled": "Ein früheres $sample wählt bei jedem Lauf neue Dokumente, daher stammen Eingabe und Ausgabe aus verschiedenen Stichproben."
       },
+      "searchStages": "Stufen durchsuchen…",
       "stageCount_one": "{{count}} Stufe",
       "stageCount_other": "{{count}} Stufen",
+      "stageDescriptions": {
+        "addFields": "Fügt jedem Dokument neue Felder hinzu",
+        "bucket": "Gruppiert Dokumente in selbst festgelegte Bereiche",
+        "bucketAuto": "Gruppiert Dokumente in eine feste Zahl gleichmäßiger Bereiche",
+        "count": "Gibt die Anzahl der Dokumente als ein Feld zurück",
+        "densify": "Füllt Lücken in einer Folge von Daten oder Zahlen",
+        "documents": "Startet die Pipeline mit literalen Dokumenten",
+        "facet": "Führt mehrere Teil-Pipelines auf derselben Eingabe aus",
+        "fill": "Füllt null- und fehlende Feldwerte",
+        "geoNear": "Sortiert Dokumente nach Entfernung zu einem Punkt (muss zuerst stehen)",
+        "graphLookup": "Folgt Verweisen rekursiv durch eine Collection",
+        "group": "Gruppiert Dokumente nach einem Schlüssel und berechnet Summen",
+        "limit": "Gibt nur die ersten N Dokumente weiter",
+        "lookup": "Verknüpft Dokumente aus einer anderen Collection",
+        "match": "Filtert Dokumente nach einer Abfrage",
+        "merge": "Führt die Ergebnisse in eine Collection zusammen",
+        "out": "Schreibt die Ergebnisse in eine Collection und ersetzt sie",
+        "project": "Formt Dokumente um: Felder ein-, ausblenden oder berechnen",
+        "redact": "Kürzt Dokumentinhalte nach Zugriffsregeln auf Feldebene",
+        "replaceRoot": "Ersetzt jedes Dokument durch ein eingebettetes Dokument",
+        "replaceWith": "Ersetzt jedes Dokument durch das Ergebnis eines Ausdrucks",
+        "sample": "Wählt N zufällige Dokumente aus",
+        "set": "Fügt Felder hinzu oder ersetzt sie (Alias von $addFields)",
+        "setWindowFields": "Berechnet laufende Summen, Ränge und gleitende Durchschnitte",
+        "skip": "Überspringt die ersten N Dokumente",
+        "sort": "Sortiert Dokumente nach einem oder mehreren Feldern",
+        "sortByCount": "Gruppiert nach einem Wert und zählt, größte Gruppe zuerst",
+        "unionWith": "Hängt Dokumente aus einer anderen Collection an",
+        "unset": "Entfernt Felder aus jedem Dokument",
+        "unwind": "Gibt ein Dokument pro Array-Element aus"
+      },
       "stageGroups": {
         "arraysJoins": "Arrays & Verknüpfungen",
         "filtering": "Filtern & Gestalten",
@@ -105,7 +138,8 @@
         "ordering": "Sortierung & Begrenzung",
         "sourcesOutput": "Quellen & Ausgabe",
         "windows": "Fenster & Zeitreihen"
-      }
+      },
+      "stageOperator": "Operator von Stufe {{n}}"
     },
     "tabs": {
       "aggregation": "Aggregation",

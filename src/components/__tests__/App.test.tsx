@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, within } from '@testing-library/react';
+import { pickStageOperator, stageOperatorPicker } from '../../test/pipeline';
 import { renderWithProviders } from '../../test/render-with-providers';
 import { resetUpdateTabStateDebounce } from '../../workspace/workspaceStore';
 import App, { closedTabSnapshot, tabLabelFor, tabTooltipFor, type QueryTab } from '../../App';
@@ -1796,7 +1797,7 @@ describe('App Component', () => {
     // a stage the find-fallback path would silently drop.
     fireEvent.click(screen.getByTestId('mode-aggregate-tab'));
     const stage0 = screen.getByTestId('pipeline-stage-0');
-    fireEvent.change(stage0.querySelector('select')!, { target: { value: '$group' } });
+    pickStageOperator(stage0, '$group');
     fireEvent.change(stage0.querySelector('textarea')!, {
       target: { value: '{"_id":null,"count":{"$sum":1}}' },
     });
@@ -6223,8 +6224,8 @@ describe('tab shortcuts', () => {
       fireEvent.keyDown(window, { key: 'T', code: 'KeyT', ctrlKey: true, shiftKey: true });
 
       const content = await screen.findByTestId('tab-content-new-conn-1.sales_db.orders');
-      const lastStageOp = within(content).getByTestId('pipeline-stage-1').querySelector('select')!;
-      expect(lastStageOp).toHaveValue(Object.keys(lastStage)[0]);
+      const lastStageOp = stageOperatorPicker(within(content).getByTestId('pipeline-stage-1'));
+      expect(lastStageOp).toHaveTextContent(Object.keys(lastStage)[0]);
       const ordersRun = (cmd: string) => () =>
         expect(mockInvoke).toHaveBeenCalledWith(cmd, expect.objectContaining({ collection: 'orders' }));
       await waitFor(ordersRun(reruns ? 'execute_aggregate' : 'execute_mql_query'));

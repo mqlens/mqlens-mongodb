@@ -109,6 +109,7 @@ function createFakeEditor(initialValue: string) {
       getVersionId: () => 1,
     }),
     onDidDispose: vi.fn(),
+    focus: vi.fn(),
     /** A keystroke at the end of the line, where the caret is while typing. */
     type(text: string) {
       replaceText(lines.join('\r\n') + text);
@@ -236,6 +237,17 @@ describe('QueryEditor', () => {
       <QueryEditor surface="aggStage" value='{ "$match": {} }' onChange={() => {}} fields={['region']} schema={undefined} />,
     );
     expect(getByTestId('monaco').getAttribute('data-value')).toBe('{ "$match": {} }');
+  });
+
+  it('takes focus each time focusToken changes, and not before', () => {
+    const { rerender } = render(
+      <QueryEditor surface="aggStage" value="{}" onChange={() => {}} fields={[]} focusToken={0} />,
+    );
+    expect(lastEditor!.focus).not.toHaveBeenCalled();
+    rerender(<QueryEditor surface="aggStage" value="{}" onChange={() => {}} fields={[]} focusToken={1} />);
+    expect(lastEditor!.focus).toHaveBeenCalledTimes(1);
+    rerender(<QueryEditor surface="aggStage" value="{}" onChange={() => {}} fields={[]} focusToken={2} />);
+    expect(lastEditor!.focus).toHaveBeenCalledTimes(2);
   });
 
   it('runs on Cmd/Ctrl+Enter in multi-line mode', () => {

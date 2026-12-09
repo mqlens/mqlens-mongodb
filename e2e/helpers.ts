@@ -110,6 +110,12 @@ export async function dismissHoverCards(page: Page): Promise<void> {
   await expect(page.locator('[data-radix-popper-content-wrapper]')).toHaveCount(0);
 }
 
+/** Set a pipeline stage's operator by clicking its option in the stage picker. */
+export async function pickStageOperator(page: Page, stage: Locator, operator: string): Promise<void> {
+  await stage.getByRole('combobox', { name: /operator/i }).click();
+  await page.getByRole('option', { name: new RegExp(`^\\${operator}\\s`) }).click();
+}
+
 const sidebar = (page: Page) => page.getByRole('complementary');
 
 /** Expand a database and its Collections group in the sidebar. */

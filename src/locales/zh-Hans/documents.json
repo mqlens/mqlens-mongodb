@@ -344,6 +344,7 @@
       "regexFlagsIgnored": "正则表达式标志 {{flags}} 在 MongoDB 中不起作用，已被忽略。"
     },
     "pipeline": {
+      "noStageMatches": "没有匹配的阶段",
       "preview": {
         "caption_other": "阶段输入和输出的前 {{count}} 个文档",
         "docCount_other": "{{count}} 个文档",
@@ -353,7 +354,39 @@
         "refresh": "刷新预览",
         "sampled": "前面的 $sample 每次运行都会选取新文档，因此输入和输出来自不同的样本。"
       },
+      "searchStages": "搜索阶段…",
       "stageCount_other": "{{count}} 个阶段",
+      "stageDescriptions": {
+        "addFields": "为每个文档添加新字段",
+        "bucket": "将文档分到你定义的区间中",
+        "bucketAuto": "将文档分到指定数量的均匀区间中",
+        "count": "以单个字段返回文档数量",
+        "densify": "填补日期或数字序列中的空缺",
+        "documents": "以字面量文档作为管道的起点",
+        "facet": "对同一输入运行多个子管道",
+        "fill": "填充 null 和缺失的字段值",
+        "geoNear": "按与某点的距离排序文档（必须是第一个阶段）",
+        "graphLookup": "在集合中递归追踪引用",
+        "group": "按键分组文档并计算汇总",
+        "limit": "只传递前 N 个文档",
+        "lookup": "从另一个集合连接文档",
+        "match": "按查询条件筛选文档",
+        "merge": "将结果合并到集合中",
+        "out": "将结果写入集合并替换该集合",
+        "project": "重塑文档：包含、排除或计算字段",
+        "redact": "按字段级访问规则裁剪文档内容",
+        "replaceRoot": "用内嵌文档替换每个文档",
+        "replaceWith": "用表达式的结果替换每个文档",
+        "sample": "随机选取 N 个文档",
+        "set": "添加或替换字段（$addFields 的别名）",
+        "setWindowFields": "计算累计值、排名和移动平均值",
+        "skip": "跳过前 N 个文档",
+        "sort": "按一个或多个字段排序文档",
+        "sortByCount": "按值分组计数，数量多的在前",
+        "unionWith": "追加另一个集合中的文档",
+        "unset": "从每个文档中移除字段",
+        "unwind": "为数组的每个元素输出一个文档"
+      },
       "stageGroups": {
         "arraysJoins": "数组与联接",
         "filtering": "筛选与整形",
@@ -362,7 +395,8 @@
         "ordering": "排序与限制",
         "sourcesOutput": "数据源与输出",
         "windows": "窗口与时间序列"
-      }
+      },
+      "stageOperator": "第 {{n}} 个阶段的操作符"
     },
     "tabs": {
       "aggregation": "聚合",
