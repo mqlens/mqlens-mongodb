@@ -514,5 +514,37 @@
       "fieldAnalysis": "字段分析",
       "validationRules": "校验规则"
     }
+  },
+  "history": {
+    "title": "历史记录：{{collection}}",
+    "close": "关闭",
+    "empty": "MQLens 尚未写入任何内容。",
+    "loadFailed": "无法加载历史记录：{{detail}}",
+    "footer": "MQLens 对此集合最近 500 次文档写入，保存在本机。批量更新和批量删除会列出，但不记录其文档。",
+    "restore": "恢复",
+    "ops": {
+      "edit": "编辑",
+      "undo": "撤销",
+      "restore": "恢复",
+      "delete": "删除",
+      "updateMany": "批量更新",
+      "deleteMany": "批量删除"
+    },
+    "labels": {
+      "current": "当前文档",
+      "currentMissing": "当前文档（不存在）",
+      "version": "此版本"
+    },
+    "notes": {
+      "notRecorded": "此次写入的文档未被记录。",
+      "wasMissing": "此次写入之前该文档不存在。",
+      "same": "此版本与当前文档相同。",
+      "unguarded": "无法安全恢复此版本：字段名包含点或以 $ 开头。",
+      "readFailed": "无法读取当前文档：{{detail}}"
+    },
+    "confirm": {
+      "title": "恢复文档",
+      "body": "将 {{id}} 的此版本恢复到 {{collection}}？当前文档中有而此版本中没有的字段将被删除。"
+    }
   }
 }

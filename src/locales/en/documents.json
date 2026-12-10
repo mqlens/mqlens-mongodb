@@ -501,6 +501,38 @@
       "showOptions": "Show projection, sort, skip and limit"
     }
   },
+  "history": {
+    "close": "Close",
+    "confirm": {
+      "body": "Put this version of {{id}} back in {{collection}}? Fields the current document has and this version lacks are removed.",
+      "title": "Restore document"
+    },
+    "empty": "No writes from MQLens yet.",
+    "footer": "The last 500 document writes MQLens made to this collection, kept on this computer. Update Many and Delete Many are listed, but their documents are not recorded.",
+    "labels": {
+      "current": "Current document",
+      "currentMissing": "Current document (not there)",
+      "version": "This version"
+    },
+    "loadFailed": "Could not load the history: {{detail}}",
+    "notes": {
+      "notRecorded": "The documents of this write were not recorded.",
+      "readFailed": "Could not read the current document: {{detail}}",
+      "same": "This version matches the current document.",
+      "unguarded": "This version cannot be restored safely: a field name holds a dot or starts with $.",
+      "wasMissing": "The document did not exist before this write."
+    },
+    "ops": {
+      "delete": "Delete",
+      "deleteMany": "Delete Many",
+      "edit": "Edit",
+      "restore": "Restore",
+      "undo": "Undo",
+      "updateMany": "Update Many"
+    },
+    "restore": "Restore",
+    "title": "History: {{collection}}"
+  },
   "schemaView": {
     "empty": {
       "title": "Collection is empty — nothing to analyze."

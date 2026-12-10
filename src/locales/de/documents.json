@@ -534,5 +534,37 @@
   },
   "errors": {
     "loadingDataset": "Fehler beim Laden des Datensatzes: {{detail}}"
+  },
+  "history": {
+    "title": "Verlauf: {{collection}}",
+    "close": "Schließen",
+    "empty": "Noch keine Schreibvorgänge aus MQLens.",
+    "loadFailed": "Der Verlauf konnte nicht geladen werden: {{detail}}",
+    "footer": "Die letzten 500 Schreibvorgänge von MQLens in dieser Collection, auf diesem Computer gespeichert. „Mehrere aktualisieren“ und „Mehrere löschen“ werden aufgeführt, ihre Dokumente aber nicht gespeichert.",
+    "restore": "Wiederherstellen",
+    "ops": {
+      "edit": "Bearbeitet",
+      "undo": "Rückgängig",
+      "restore": "Wiederhergestellt",
+      "delete": "Gelöscht",
+      "updateMany": "Mehrere aktualisieren",
+      "deleteMany": "Mehrere löschen"
+    },
+    "labels": {
+      "current": "Aktuelles Dokument",
+      "currentMissing": "Aktuelles Dokument (nicht vorhanden)",
+      "version": "Diese Version"
+    },
+    "notes": {
+      "notRecorded": "Die Dokumente dieses Schreibvorgangs wurden nicht gespeichert.",
+      "wasMissing": "Vor diesem Schreibvorgang gab es das Dokument nicht.",
+      "same": "Diese Version entspricht dem aktuellen Dokument.",
+      "unguarded": "Diese Version kann nicht sicher wiederhergestellt werden: Ein Feldname enthält einen Punkt oder beginnt mit $.",
+      "readFailed": "Das aktuelle Dokument konnte nicht gelesen werden: {{detail}}"
+    },
+    "confirm": {
+      "title": "Dokument wiederherstellen",
+      "body": "Diese Version von {{id}} in {{collection}} wiederherstellen? Felder, die das aktuelle Dokument hat und diese Version nicht, werden entfernt."
+    }
   }
 }

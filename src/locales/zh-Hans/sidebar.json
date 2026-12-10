@@ -65,7 +65,8 @@
     "validationRules": "校验规则",
     "watchCollection": "监听变更…",
     "watchDatabase": "监听数据库变更…",
-    "watchDeployment": "监听整个部署的变更…"
+    "watchDeployment": "监听整个部署的变更…",
+    "history": "历史记录"
   },
   "dialogs": {
     "bulkDrop": {

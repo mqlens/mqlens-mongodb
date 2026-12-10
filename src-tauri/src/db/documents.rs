@@ -1247,6 +1247,23 @@ pub(crate) fn has_type_wrapper_key(doc: &Document) -> bool {
         .any(|(k, v)| TYPE_WRAPPER_KEYS.contains(&k.as_str()) || value(v))
 }
 
+/// Refused when History reads a document it could not insert back as it is.
+const WRAPPER_SHAPED_HISTORY: &str = "This document has a sub-document whose field names look like an Extended JSON type ($numberLong, $date, $oid and the like). It would be put back as that type, so History does not keep it. Use the shell to change it.";
+
+/// A document as History keeps it: canonical Extended JSON, which inserts back
+/// as it is stored. Every number carries its type (`{"$numberDouble": "2.0"}`,
+/// `{"$numberInt": "2"}`), so JavaScript can neither round a large Int64 nor
+/// read a whole Double and an integer as one value, and Restore's guard sees
+/// every field the backend's diff will write. A wrapper-shaped sub-document,
+/// which would insert as the type its keys imitate, is refused.
+pub(crate) fn history_json(doc: &Document) -> Result<String, String> {
+    if has_type_wrapper_key(doc) {
+        return Err(WRAPPER_SHAPED_HISTORY.to_string());
+    }
+    serde_json::to_string(&mongodb::bson::Bson::Document(doc.clone()).into_canonical_extjson())
+        .map_err(|e| format!("BSON to JSON error: {}", e))
+}
+
 /// Which Mongo write to issue for an edited document.
 enum WritePlan {
     Update(Document),
@@ -2441,5 +2458,82 @@ mod csv_import_tests {
         let edited = doc_of(r#"{"_id":"66a1","address":{"city":"Berlin"}}"#);
         let update = build_field_update(&original, &edited, &no_projection()).expect("addressable");
         assert_eq!(update, doc_of(r#"{"$set":{"address":{"city":"Berlin"}}}"#));
+    }
+}
+
+// History re-inserts a deleted document from `read_document`'s string, which
+// is `history_json` output, through the parser `insert_document` uses. Every
+// type comes back as stored.
+#[cfg(test)]
+mod history_reinsert_tests {
+    use super::json_to_bson_document;
+    use mongodb::bson::{doc, spec::BinarySubtype, Binary, DateTime, Decimal128, oid::ObjectId};
+
+    #[test]
+    fn a_document_read_for_history_inserts_again_with_every_type() {
+        let stored = doc! {
+            "_id": ObjectId::parse_str("603d779f4f102e3a105c3120").unwrap(),
+            "int32": 7_i32,
+            "small_long": 7_i64,
+            "long": 5_000_000_000_i64,
+            "whole_double": 2.0_f64,
+            "double": 2.5_f64,
+            "date": DateTime::from_millis(1_700_000_000_000),
+            "decimal": "1.10".parse::<Decimal128>().unwrap(),
+            "bytes": Binary { subtype: BinarySubtype::Generic, bytes: vec![1, 2, 3] },
+            "uuid": Binary { subtype: BinarySubtype::Uuid, bytes: vec![0; 16] },
+            "nested": { "long": 7_i64, "list": [1_i32, 2.0_f64] },
+        };
+        let read = super::history_json(&stored).unwrap();
+        let inserted = json_to_bson_document(&read).unwrap();
+        let changed: Vec<String> = stored
+            .iter()
+            .filter(|(key, value)| inserted.get(*key) != Some(*value))
+            .map(|(key, value)| format!("{key}: {value:?} -> {:?}", inserted.get(key)))
+            .collect();
+        assert_eq!(changed, Vec::<String>::new());
+    }
+
+    // JavaScript reads 2.0 and 2 as the same number, so Restore's guard would
+    // not see a field whose type differs, while the backend's diff writes it
+    // (#618 review). Each number keeps its type in the JSON itself.
+    #[test]
+    fn history_tells_a_whole_double_from_an_integer() {
+        let json = super::history_json(&doc! { "d": 2.0_f64, "i": 2_i32, "l": 2_i64 }).unwrap();
+        assert_eq!(
+            json,
+            r#"{"d":{"$numberDouble":"2.0"},"i":{"$numberInt":"2"},"l":{"$numberLong":"2"}}"#
+        );
+    }
+
+    // JavaScript rounds a bare number past 2^53, so History gets it as
+    // $numberLong, and the document inserts back with every digit (#618 review).
+    #[test]
+    fn history_keeps_every_digit_of_a_large_long() {
+        let stored = doc! { "_id": 1_i32, "n": 9_007_199_254_740_993_i64, "in": { "n": -9_007_199_254_740_993_i64 } };
+        let json = super::history_json(&stored).unwrap();
+        assert!(json.contains(r#"{"$numberLong":"9007199254740993"}"#), "{json}");
+        assert_eq!(json_to_bson_document(&json).unwrap(), stored);
+    }
+
+    // Restore's guard for a number holds its type next to its value; the
+    // parser must take that as a filter, not as a legacy binary wrapper.
+    #[test]
+    fn a_restore_guard_with_a_number_type_parses_as_a_filter() {
+        let filter = json_to_bson_document(
+            r#"{"_id":1,"n":{"$eq":{"$numberInt":"2"},"$not":{"$type":"array"},"$type":"int"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            filter.get_document("n").unwrap(),
+            &doc! { "$eq": 2_i32, "$not": { "$type": "array" }, "$type": "int" }
+        );
+    }
+
+    // A sub-document shaped like a type wrapper would insert back as that type.
+    #[test]
+    fn history_refuses_a_document_with_a_wrapper_shaped_sub_document() {
+        let stored = doc! { "_id": 1_i32, "meta": { "$numberLong": "7" } };
+        assert!(super::history_json(&stored).is_err());
     }
 }

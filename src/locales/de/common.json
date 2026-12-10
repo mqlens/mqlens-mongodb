@@ -116,7 +116,11 @@
     "undoneTitle": "Rückgängig gemacht",
     "undoSuperseded": "Diese Bearbeitung kann nicht mehr rückgängig gemacht werden",
     "editUndoneIn": "Bearbeitung in {{collection}} rückgängig gemacht",
-    "undoFailed": "Bearbeitung konnte nicht rückgängig gemacht werden: {{detail}}"
+    "undoFailed": "Bearbeitung konnte nicht rückgängig gemacht werden: {{detail}}",
+    "restoreChanged": "Das Dokument wurde geändert, seit sein Vergleich angezeigt wurde. Nichts wurde wiederhergestellt.",
+    "restoreFailed": "Das Dokument konnte nicht wiederhergestellt werden: {{detail}}",
+    "restoredIn": "Ein Dokument in {{collection}} wiederhergestellt",
+    "restoredTitle": "Wiederhergestellt"
   },
   "typedNameConfirm": {
     "confirmLabel": "Löschen",

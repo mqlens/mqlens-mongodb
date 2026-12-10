@@ -131,6 +131,8 @@ import type { QueryCodeSpec } from './lib/queryCodeGen';
 import type { IndexSuggestion } from './lib/indexSuggestions';
 import { docToShell, shellToEjson } from './lib/shellDoc';
 import { undoBaseline, undoCondition } from './lib/undoEdit';
+import { readDocument, recordWriteHistory, type RestorePlan, type WriteHistoryEntry, type WriteOp } from './lib/writeHistory';
+import { CollectionHistoryDialog, type HistoryTarget } from './components/CollectionHistoryDialog';
 import { recordHistory, loadCollectionQueries, type SavedQueryBody } from './lib/queryStore';
 import { clearNamespaceIndex, loadNamespaceIndex, matchesNamespaceScope } from './lib/paletteIndex';
 import { CHECK_UPDATE_EVENT } from './components/UpdatePrompt';
@@ -4708,12 +4710,20 @@ function Workspace() {
     )
       return;
     try {
-      await invoke('delete_document', {
+      const before = await readDocument(tab, doc._id).catch(() => null); // as in writeDocumentUpdate
+      const deleted = await invoke<number>('delete_document', {
         id: tab.connectionId,
         database: tab.db,
         collection: tab.collection,
         filter: JSON.stringify({ _id: doc._id }),
       });
+      if (deleted > 0 && before !== null) {
+        await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
+          op: 'delete',
+          id: JSON.stringify(doc._id),
+          doc: before,
+        });
+      }
       // A document inserted since with the same _id and the saved values would
       // match that document's Undo: deleting it retires the Undo.
       if (undoDocsRef.current.get(latestUndoRef.current) === docKey(tab, doc)) latestUndoRef.current++;
@@ -4721,6 +4731,63 @@ function Workspace() {
       toast(t('toast.documentDeletedFrom', { collection: tab.collection }), 'success', { title: t('toast.deletedTitle') });
     } catch (err: any) {
       toast(t('toast.failedToDeleteDocument', { detail: err }), 'error');
+    }
+  };
+
+  /** The key a collection's History is kept under: none for the sample
+   *  connection, which drops every write while reporting some done. */
+  const historyKeyFor = (connectionId: string): string => {
+    const uri = activeConnections.find((c) => c.id === connectionId)?.uri ?? '';
+    return connectionId.startsWith('mock') || uri.startsWith('mongodb://mock') ? '' : connectionQueryKeyFor(connectionId);
+  };
+
+  // A collection's History, opened from its sidebar menu.
+  const [historyTarget, setHistoryTarget] = useState<HistoryTarget | null>(null);
+  const handleOpenHistory = (connectionId: string, db: string, collection: string) =>
+    setHistoryTarget({ connectionId, db, collection, connectionName: historyKeyFor(connectionId) });
+
+  /** History's Restore: confirmed, then written as an Undo is (see
+   *  undoEditAction), guarded by `plan` against the document the diff showed. */
+  const restoreFromHistory = async (ns: HistoryTarget, entry: WriteHistoryEntry, plan: RestorePlan) => {
+    if (plan.kind !== 'insert' && plan.kind !== 'update') return;
+    const confirmed = await confirm({
+      title: t('documents:history.confirm.title'),
+      message: t('documents:history.confirm.body', { id: docToShell(JSON.parse(entry.id)), collection: ns.collection }),
+      confirmLabel: t('documents:history.restore'),
+    });
+    if (!confirmed) return;
+    // An Undo offered before this would write its values over the restored ones.
+    latestUndoRef.current++;
+    // Registered like a save, through the refresh, so the namespace is not
+    // renamed or dropped while the write is out.
+    const editId = `restore:${crypto.randomUUID()}`;
+    setPendingSaves(prev => [...prev, { editId, tabId: '', connectionId: ns.connectionId, db: ns.db, collection: ns.collection }]);
+    // As docKey names this document.
+    const written = `${ns.connectionId}\u0000${ns.db}\u0000${ns.collection}\u0000${entry.id}`;
+    beginWrite(written);
+    try {
+      await undoWriteRef.current;
+      let modified = 1;
+      if (plan.kind === 'insert') {
+        await invoke('insert_document', { id: ns.connectionId, database: ns.db, collection: ns.collection, document: plan.document })
+          .finally(() => writeLanded(written));
+        // A re-insert has no document from before it.
+        await recordWriteHistory(ns.connectionName, ns.db, ns.collection, { op: 'restore', id: entry.id, doc: null });
+      } else {
+        // The _id as the entry names it, as the grid does: the read document
+        // has it in canonical form ({"$numberInt": "7"}), which would track and
+        // record this write under another name.
+        modified = await writeDocumentUpdate(ns, { _id: JSON.parse(entry.id) }, plan.edited, plan.condition, 'restore', plan.original)
+          .finally(() => writeLanded(written));
+      }
+      for (const tab of collectionTabsMatching(tabsRef.current, ns)) await refreshTabResults(tab);
+      if (modified === 0) toast(t('toast.restoreChanged'), 'info');
+      else toast(t('toast.restoredIn', { collection: ns.collection }), 'success', { title: t('toast.restoredTitle') });
+    } catch (err: any) {
+      toast(t('toast.restoreFailed', { detail: err?.message || err }), 'error');
+    } finally {
+      endWrite(written);
+      setPendingSaves(prev => prev.filter(p => p.editId !== editId));
     }
   };
 
@@ -4794,6 +4861,13 @@ function Workspace() {
         filter,
         confirmed,
       });
+      // Listed without its documents: there could be any number of them.
+      await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
+        op: 'deleteMany',
+        id: '',
+        doc: null,
+        filter,
+      });
       // As in handleDeleteDocument, for any document of this collection.
       if (undoDocsRef.current.get(latestUndoRef.current)?.startsWith(`${bulkKey(tab)}\u0000`)) latestUndoRef.current++;
       await refreshTabResults(tab);
@@ -4863,6 +4937,13 @@ function Workspace() {
           update,
           confirmed,
         }).finally(() => writeLanded(written));
+        // As Delete Many is.
+        await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
+          op: 'updateMany',
+          id: '',
+          doc: null,
+          filter,
+        });
         await refreshTabResults(tab);
         toast(t('toast.modifiedDocuments', { count: modified }), 'success', { title: t('toast.updatedTitle') });
       } finally {
@@ -5057,7 +5138,7 @@ function Workspace() {
         const written = docKey(tab, before);
         beginWrite(written);
         try {
-          const write = writeDocumentUpdate(tab, undoBaseline(saved, before ?? {}), restored, condition).finally(
+          const write = writeDocumentUpdate(tab, undoBaseline(saved, before ?? {}), restored, condition, 'undo').finally(
             () => writeLanded(written)
           );
           undoWriteRef.current = write.catch(() => {});
@@ -5077,12 +5158,19 @@ function Workspace() {
     };
   };
 
-  /** Resolves to how many documents changed. `condition` narrows the `_id` filter. */
+  /** Resolves to how many documents changed. `condition` narrows the `_id` filter.
+   *  A write that changed the document goes in its collection's History, as
+   *  `op`, with the whole document as it was just before. */
   const writeDocumentUpdate = async (
-    tab: QueryTab,
+    tab: Pick<QueryTab, 'connectionId' | 'db' | 'collection' | 'lastQuery' | 'lastAggregate'>,
     target: Record<string, any> | null | undefined,
     json: string,
-    condition: Record<string, unknown> = {}
+    condition: Record<string, unknown> = {},
+    op: WriteOp = 'edit',
+    // Restore's: the current document exactly as `read_document` returned it,
+    // the same form as `json`. Converting it would turn an unchanged 2.0 into
+    // 2 on this side only, and the backend would write that field unguarded.
+    originalJson?: string
   ): Promise<number> => {
     if (!target || target._id === undefined) {
       // A row shown without its `_id` would update by an empty filter. The
@@ -5094,7 +5182,9 @@ function Workspace() {
     // the fields that changed. The grid may be showing a projection, and saving
     // that partial view as a replacement deleted everything else (#275).
     // `docToShell` on both sides means they go through the identical parse path.
-    return invoke<number>('update_document', {
+    // Best effort: a failed read loses the History entry, never the write.
+    const before = await readDocument(tab, target._id).catch(() => null);
+    const modified = await invoke<number>('update_document', {
       id: tab.connectionId,
       database: tab.db,
       collection: tab.collection,
@@ -5106,7 +5196,7 @@ function Workspace() {
       // same docToShell → shellToEjson pipeline also makes an unedited save
       // produce byte-identical sides, so the diff cannot report a change that came
       // from serialization rather than from the user.
-      original: shellToEjson(docToShell(target)),
+      original: originalJson ?? shellToEjson(docToShell(target)),
       edited: json,
       // The projection the row came back under, so the backend knows which parts
       // of `original` are complete: `{"address": 1}` includes the whole
@@ -5121,6 +5211,14 @@ function Workspace() {
         ? (pipelineYieldsWholeDocuments(tab.lastAggregate) ? '{}' : null)
         : (tab.lastQuery?.projection ?? '{}'),
     });
+    if (modified > 0 && before !== null) {
+      await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
+        op,
+        id: JSON.stringify(target._id),
+        doc: before,
+      });
+    }
+    return modified;
   };
 
   const handleExplainQuery = async (tab: QueryTab, filter: string): Promise<string> => {
@@ -5694,6 +5792,7 @@ function Workspace() {
           onCreateIndex={handleOpenIndexModalForCreate}
           onDeleteIndex={handleDeleteIndex}
           onOpenIndexes={handleOpenIndexesTab}
+          onOpenHistory={handleOpenHistory}
           onOpenShell={handleOpenShell}
           onWatchCollection={handleOpenWatch}
           onOpenMonitoring={handleOpenMonitoringTab}
@@ -5830,6 +5929,14 @@ function Workspace() {
             onClose={() => setUpdateManyTarget(null)}
             onSubmit={runUpdateMany}
           />
+
+          {historyTarget && (
+            <CollectionHistoryDialog
+              target={historyTarget}
+              onClose={() => setHistoryTarget(null)}
+              onRestore={(entry, plan) => restoreFromHistory(historyTarget, entry, plan)}
+            />
+          )}
 
           <UpdatePrompt />
           <WhatsNew version={appVersion} />
