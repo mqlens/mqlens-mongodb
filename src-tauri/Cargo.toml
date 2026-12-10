@@ -36,7 +36,7 @@ mongodb = { version = "3.0.0", features = ["aws-auth", "gssapi-auth", "cert-key-
 tokio = { version = "1", features = ["full"] }
 futures = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
-russh = "0.65.0"
+russh = "0.66.1"
 sysinfo = "0.39.6"
 # TLS roots: `rustls-tls` is Mozilla's bundled set (webpki-roots), and
 # `rustls-tls-native-roots` adds the OS certificate store, so an identity
@@ -64,7 +64,7 @@ sha2 = "0.11.0"
 zip = "9.0.5"
 tar = "0.4.46"
 flate2 = "1.1.9"
-rmcp = { version = "=3.11.0", features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "=3.13.0", features = ["server", "transport-streamable-http-server"] }
 # Serves rmcp's `StreamableHttpService` (a plain `tower_service::Service`) on our
 # already-bound `TcpListener`. Minimal, no-default-features build: "http1" (we only
 # need HTTP/1.1 for a loopback MCP endpoint, no h2) + "tokio" (required to enable
@@ -103,7 +103,7 @@ jsonwebtoken = { version = "12.0", features = ["aws_lc_rs"] }
 # Derives the JWKS `n`/`e` fields from the mock IdP's test-only RSA key
 # (#430). Pinned to the exact version already locked transitively (via
 # mongodb's aws-auth) so this addition cannot change resolution elsewhere.
-rsa = "=0.10.0-rc.18"
+rsa = "=0.10.0"
 # TLS in front of the mock IdP for the real Percona handshake test (#430):
 # mongod refuses a plain-HTTP issuer. Both are already locked transitively
 # (via reqwest/mongodb), with ring as the provider, so this adds no crates.
