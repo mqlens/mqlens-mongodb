@@ -53,6 +53,7 @@ pub(crate) const READ_COMMANDS: &[&str] = &[
     "repl_set_status",
     "list_users",
     "list_roles",
+    "list_custom_roles",
     "get_profiling_status",
     "read_profile",
 ];
@@ -253,6 +254,11 @@ pub(crate) const GUARDED_WRITE_COMMANDS: &[&str] = &[
     "create_user",
     "update_user",
     "drop_user",
+    "grant_roles",
+    "revoke_roles",
+    "create_role",
+    "update_role",
+    "drop_role",
     "set_profiling_level",
 ];
 

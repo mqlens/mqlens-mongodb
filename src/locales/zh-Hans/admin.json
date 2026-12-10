@@ -442,12 +442,17 @@
       "createUser": "创建用户",
       "dropUser": "删除用户",
       "editUser": "编辑用户",
-      "refresh": "刷新"
+      "refresh": "刷新",
+      "grantRole": "授予角色…",
+      "revokeRole": "撤销角色"
     },
     "confirm": {
       "dropConfirmLabel": "删除用户",
       "dropMessage": "要删除数据库“{{database}}”上的用户“{{user}}”吗？此操作无法撤销。",
-      "dropTitle": "删除用户"
+      "dropTitle": "删除用户",
+      "revokeConfirmLabel": "撤销",
+      "revokeMessage": "从用户“{{user}}”撤销角色“{{role}}”？",
+      "revokeTitle": "撤销角色"
     },
     "editor": {
       "actions": {
@@ -487,7 +492,8 @@
     },
     "empty": {
       "noUsers": "未找到用户。",
-      "noUsersInScope": "在 {{scope}} 中未找到用户。"
+      "noUsersInScope": "在 {{scope}} 中未找到用户。",
+      "noUsersWithRole": "没有用户拥有 {{role}}。"
     },
     "hint": {
       "notAuthorizedAllDbs": "无权列出全部数据库的用户 —— 仅显示你有权访问的数据库中的用户。"
@@ -498,10 +504,27 @@
       "columnDatabase": "数据库",
       "columnUser": "用户",
       "databaseScope": "数据库范围",
-      "noRolesGranted": "未授予任何角色"
+      "noRolesGranted": "未授予任何角色",
+      "allRoles": "所有角色",
+      "roleFilter": "按角色筛选",
+      "viewRoles": "角色",
+      "viewUsers": "用户"
     },
     "loading": "正在加载用户…",
-    "title": "用户管理"
+    "title": "用户管理",
+    "grant": {
+      "confirm": "授予",
+      "custom": "{{role}}（自定义）",
+      "database": "角色所在数据库",
+      "role": "角色",
+      "roleRequired": "请选择要授予的角色",
+      "title": "向 {{user}} 授予角色"
+    },
+    "toast": {
+      "granted": "已向 {{user}} 授予 {{role}}",
+      "revokeFailed": "撤销角色失败：{{detail}}",
+      "revoked": "已从 {{user}} 撤销 {{role}}"
+    }
   },
   "validationRulesView": {
     "actions": {
@@ -531,5 +554,46 @@
       "valid": "校验器 JSON 有效。"
     },
     "title": "校验规则 —— {{collection}}"
+  },
+  "rolesView": {
+    "actions": {
+      "createRole": "创建角色",
+      "dropRole": "删除角色",
+      "editRole": "编辑角色"
+    },
+    "confirm": {
+      "dropMessage": "删除数据库“{{database}}”中的角色“{{role}}”？拥有该角色的用户将失去其权限。此操作无法撤销。",
+      "dropTitle": "删除角色"
+    },
+    "database": "数据库",
+    "editor": {
+      "actions": "操作，用逗号分隔（find, insert）",
+      "addInheritedRole": "继承角色",
+      "addPrivilege": "添加权限",
+      "anyCollection": "全部集合",
+      "close": "关闭",
+      "database": "数据库",
+      "inheritedRoles": "继承的角色",
+      "kindCluster": "集群",
+      "kindCollection": "数据库 / 集合",
+      "name": "角色名称",
+      "otherResource": "此资源保持不变",
+      "privileges": "权限",
+      "removeInheritedRole": "移除继承的角色",
+      "removePrivilege": "移除权限",
+      "savingReplaces": "保存时将用上面的列表替换该角色的权限和继承的角色。",
+      "titleEdit": "编辑角色 — {{role}}",
+      "titleNew": "在 {{database}} 中新建角色"
+    },
+    "empty": "{{database}} 中没有自定义角色。",
+    "inherits": "继承",
+    "loading": "正在加载角色…",
+    "notAvailable": "MQLens Server 连接暂不支持自定义角色。",
+    "toast": {
+      "created": "已创建角色 {{name}}",
+      "dropFailed": "删除角色失败：{{detail}}",
+      "dropped": "已删除角色 {{name}}",
+      "updated": "已更新角色 {{name}}"
+    }
   }
 }

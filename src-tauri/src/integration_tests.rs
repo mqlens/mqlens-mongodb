@@ -1936,4 +1936,59 @@ mod integration {
         assert_eq!(staged(), 0, "the stopped run left its staged script behind");
         cleanup(&state, &id, &db).await;
     }
+
+    // Grant and revoke keep the rest of a user's roles; a custom role is
+    // created, listed with its privileges, replaced by an update, and dropped.
+    // A privilege on anyResource only exists on admin, so the role lives
+    // there; the user lives on the test database. Both are dropped at the end.
+    #[tokio::test]
+    async fn it_role_grants_and_custom_roles_real() {
+        use crate::db::users::{
+            create_role_impl, create_user_impl, drop_role_impl, drop_user_impl, grant_roles_impl,
+            list_custom_roles_impl, list_users_impl, revoke_roles_impl, update_role_impl,
+            Privilege, RoleSpec,
+        };
+        let Some((state, id, db)) = connect().await else {
+            return;
+        };
+        let role = format!("{db}_auditor");
+        let spec = |role: &str, db: &str| RoleSpec { role: role.into(), db: db.into() };
+        let roles_of = |users: Vec<crate::MongoUser>| {
+            let mut roles: Vec<String> = users[0].roles.iter().map(|r| format!("{}@{}", r.role, r.db)).collect();
+            roles.sort();
+            roles
+        };
+
+        let privileges = vec![
+            Privilege { resource: serde_json::json!({ "db": db, "collection": "orders" }), actions: vec!["find".into()] },
+            Privilege { resource: serde_json::json!({ "anyResource": true }), actions: vec!["listCollections".into()] },
+        ];
+        create_role_impl(&state, &id, "admin", &role, &privileges, &[spec("read", &db)]).await.unwrap();
+        let listed = list_custom_roles_impl(&state, &id, "admin").await.unwrap();
+        let created = listed.iter().find(|r| r.role == role).expect("the new role is listed");
+        assert_eq!(created.privileges, privileges);
+        assert_eq!(created.roles, vec![spec("read", &db)]);
+
+        // Generated per run: no password is written into the source.
+        let password = uuid::Uuid::new_v4().simple().to_string();
+        create_user_impl(&state, &id, &db, "app", &password, &[spec("read", &db)]).await.unwrap();
+        grant_roles_impl(&state, &id, &db, "app", &[spec(&role, "admin")]).await.unwrap();
+        let users = list_users_impl(&state, &id, Some(&db)).await.unwrap();
+        assert_eq!(roles_of(users), vec![format!("{role}@admin"), format!("read@{db}")]);
+        revoke_roles_impl(&state, &id, &db, "app", &[spec("read", &db)]).await.unwrap();
+        let users = list_users_impl(&state, &id, Some(&db)).await.unwrap();
+        assert_eq!(roles_of(users), vec![format!("{role}@admin")]);
+
+        // An update replaces privileges and inherited roles, the anyResource one included.
+        update_role_impl(&state, &id, "admin", &role, &privileges[1..], &[]).await.unwrap();
+        let listed = list_custom_roles_impl(&state, &id, "admin").await.unwrap();
+        let updated = listed.iter().find(|r| r.role == role).unwrap();
+        assert_eq!(updated.privileges, privileges[1..].to_vec());
+        assert!(updated.roles.is_empty());
+
+        drop_user_impl(&state, &id, &db, "app").await.unwrap();
+        drop_role_impl(&state, &id, "admin", &role).await.unwrap();
+        assert!(list_custom_roles_impl(&state, &id, "admin").await.unwrap().iter().all(|r| r.role != role));
+        cleanup(&state, &id, &db).await;
+    }
 }

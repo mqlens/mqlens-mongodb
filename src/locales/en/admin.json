@@ -396,6 +396,47 @@
     },
     "title": "Monitoring"
   },
+  "rolesView": {
+    "actions": {
+      "createRole": "Create Role",
+      "dropRole": "Drop role",
+      "editRole": "Edit role"
+    },
+    "confirm": {
+      "dropMessage": "Drop role \"{{role}}\" on database \"{{database}}\"? Users that hold it lose its privileges. This cannot be undone.",
+      "dropTitle": "Drop Role"
+    },
+    "database": "Database",
+    "editor": {
+      "actions": "Actions, comma-separated (find, insert)",
+      "addInheritedRole": "Inherit Role",
+      "addPrivilege": "Add Privilege",
+      "anyCollection": "All collections",
+      "close": "Close",
+      "database": "Database",
+      "inheritedRoles": "Inherited Roles",
+      "kindCluster": "Cluster",
+      "kindCollection": "Database / collection",
+      "name": "Role Name",
+      "otherResource": "This resource is kept as it is",
+      "privileges": "Privileges",
+      "removeInheritedRole": "Remove inherited role",
+      "removePrivilege": "Remove privilege",
+      "savingReplaces": "Saving replaces the role's privileges and inherited roles with the lists above.",
+      "titleEdit": "Edit Role — {{role}}",
+      "titleNew": "New Role in {{database}}"
+    },
+    "empty": "No custom roles in {{database}}.",
+    "inherits": "Inherits",
+    "loading": "Loading roles…",
+    "notAvailable": "Custom roles are not available on MQLens Server connections yet.",
+    "toast": {
+      "created": "Created role {{name}}",
+      "dropFailed": "Failed to drop role: {{detail}}",
+      "dropped": "Dropped role {{name}}",
+      "updated": "Updated role {{name}}"
+    }
+  },
   "statsCards": {
     "actions": {
       "refresh": "Refresh"
@@ -447,12 +488,17 @@
       "createUser": "Create User",
       "dropUser": "Drop User",
       "editUser": "Edit User",
-      "refresh": "Refresh"
+      "grantRole": "Grant Role…",
+      "refresh": "Refresh",
+      "revokeRole": "Revoke role"
     },
     "confirm": {
       "dropConfirmLabel": "Drop User",
       "dropMessage": "Drop user \"{{user}}\" on database \"{{database}}\"? This cannot be undone.",
-      "dropTitle": "Drop User"
+      "dropTitle": "Drop User",
+      "revokeConfirmLabel": "Revoke",
+      "revokeMessage": "Revoke role \"{{role}}\" from user \"{{user}}\"?",
+      "revokeTitle": "Revoke Role"
     },
     "editor": {
       "actions": {
@@ -492,21 +538,39 @@
     },
     "empty": {
       "noUsers": "No users found.",
-      "noUsersInScope": "No users found in {{scope}}."
+      "noUsersInScope": "No users found in {{scope}}.",
+      "noUsersWithRole": "No users hold {{role}}."
+    },
+    "grant": {
+      "confirm": "Grant",
+      "custom": "{{role}} (custom)",
+      "database": "Role database",
+      "role": "Role",
+      "roleRequired": "Choose a role to grant",
+      "title": "Grant Role to {{user}}"
     },
     "hint": {
       "notAuthorizedAllDbs": "Not authorized to list users across all databases — showing users from databases you can access."
     },
     "labels": {
       "allDatabases": "All databases",
+      "allRoles": "All roles",
       "columnAuthMechanism": "Auth Mechanism",
       "columnDatabase": "Database",
       "columnUser": "User",
       "databaseScope": "Database scope",
-      "noRolesGranted": "No roles granted"
+      "noRolesGranted": "No roles granted",
+      "roleFilter": "Filter by role",
+      "viewRoles": "Roles",
+      "viewUsers": "Users"
     },
     "loading": "Loading users…",
-    "title": "User Management"
+    "title": "User Management",
+    "toast": {
+      "granted": "Granted {{role}} to {{user}}",
+      "revoked": "Revoked {{role}} from {{user}}",
+      "revokeFailed": "Failed to revoke role: {{detail}}"
+    }
   },
   "validationRulesView": {
     "actions": {
