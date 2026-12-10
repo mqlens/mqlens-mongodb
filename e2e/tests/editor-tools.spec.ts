@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
 import { SAMPLE_SERVER } from '../harness/seed';
-import { callFrom, dismissHoverCards, loadSample, openCollection, setEditorText, view } from '../helpers';
+import { callFrom, dismissHoverCards, loadSample, openCollection, setEditorText, view, pickStageOperator } from '../helpers';
 
 const sidebar = (page: Page) => page.getByRole('complementary').first();
 const suggestions = (page: Page) => page.locator('.suggest-widget.visible');
@@ -65,15 +65,15 @@ test.describe('Editor completions', () => {
     const editor = view(page).getByTestId('aggregation-pipeline-editor');
     const stage = editor.getByTestId('pipeline-stage-0');
 
-    await stage.locator('select').selectOption('$group');
+    await pickStageOperator(page, stage, '$group');
     await typeInto(page, stage, '{ _id: null, total: { $su');
     await expectSuggestion(app, page, '$sum');
 
-    await stage.locator('select').selectOption('$project');
+    await pickStageOperator(page, stage, '$project');
     await typeInto(page, stage, '{ ti');
     await expectSuggestion(app, page, 'tier');
 
-    await stage.locator('select').selectOption('$lookup');
+    await pickStageOperator(page, stage, '$lookup');
     await typeInto(page, stage, '{ fr');
     await expectSuggestion(app, page, 'from');
   });
@@ -183,14 +183,14 @@ test.describe('Write stages on a confirm-destructive connection', () => {
       await page.getByTestId('dialog-cancel').click();
     };
 
-    await write.locator('select').selectOption('$merge');
+    await pickStageOperator(page, write, '$merge');
     await expectPrompt();
     await setEditorText(page, write, '{ into: { db: "archive", coll: "customers" } }');
     await expectPrompt();
     await setEditorText(page, write, '"archive_customers"');
     await expectPrompt();
 
-    await write.locator('select').selectOption('$out');
+    await pickStageOperator(page, write, '$out');
     await setEditorText(page, write, '{ db: "archive", coll: "customers" }');
     await expectPrompt();
 

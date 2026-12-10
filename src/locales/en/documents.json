@@ -359,6 +359,7 @@
       "regexFlagsIgnored": "Regex flag {{flags}} has no effect in MongoDB and was ignored."
     },
     "pipeline": {
+      "noStageMatches": "No stage matches",
       "preview": {
         "caption_one": "First document in and out",
         "caption_other": "First {{count}} documents in and out",
@@ -370,8 +371,40 @@
         "refresh": "Refresh preview",
         "sampled": "An earlier $sample picks new documents on each run, so input and output come from different samples."
       },
+      "searchStages": "Search stages…",
       "stageCount_one": "{{count}} stage",
       "stageCount_other": "{{count}} stages",
+      "stageDescriptions": {
+        "addFields": "Adds new fields to each document",
+        "bucket": "Groups documents into ranges you define",
+        "bucketAuto": "Groups documents into a set number of even ranges",
+        "count": "Returns the number of documents as one field",
+        "densify": "Fills gaps in a sequence of dates or numbers",
+        "documents": "Starts the pipeline from literal documents",
+        "facet": "Runs several sub-pipelines on the same input",
+        "fill": "Fills null and missing field values",
+        "geoNear": "Sorts documents by distance from a point (must come first)",
+        "graphLookup": "Follows references recursively across a collection",
+        "group": "Groups documents by a key and computes totals",
+        "limit": "Passes on only the first N documents",
+        "lookup": "Joins documents from another collection",
+        "match": "Filters documents to those that pass a query",
+        "merge": "Merges the results into a collection",
+        "out": "Writes the results to a collection, replacing it",
+        "project": "Reshapes documents: include, exclude or compute fields",
+        "redact": "Prunes document content by field-level access rules",
+        "replaceRoot": "Replaces each document with an embedded document",
+        "replaceWith": "Replaces each document with an expression's result",
+        "sample": "Picks N documents at random",
+        "set": "Adds or replaces fields (alias of $addFields)",
+        "setWindowFields": "Computes running totals, ranks and moving averages",
+        "skip": "Skips the first N documents",
+        "sort": "Orders documents by one or more fields",
+        "sortByCount": "Groups by a value and counts each, largest first",
+        "unionWith": "Appends documents from another collection",
+        "unset": "Removes fields from each document",
+        "unwind": "Outputs one document per array element"
+      },
       "stageGroups": {
         "arraysJoins": "Arrays & joins",
         "filtering": "Filtering & shaping",
@@ -380,7 +413,8 @@
         "ordering": "Ordering & limiting",
         "sourcesOutput": "Sources & output",
         "windows": "Windows & time series"
-      }
+      },
+      "stageOperator": "Stage {{n}} operator"
     },
     "tabs": {
       "aggregation": "Aggregation",

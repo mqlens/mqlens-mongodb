@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
-import { connectStaging, dismissHoverCards, getEditorText, loadSample, openCollection, setEditorText, view } from '../helpers';
+import { connectStaging, dismissHoverCards, getEditorText, loadSample, openCollection, setEditorText, view, pickStageOperator } from '../helpers';
 
 // Completions outside the query bar (#396): the pipeline an export writes, the
 // documents inside $elemMatch, and the editors that spell their keys in JSON.
@@ -77,7 +77,7 @@ test.describe('Completions inside a matched element', () => {
     await view(page).getByTestId('mode-aggregate-tab').click();
     const stage = view(page).getByTestId('aggregation-pipeline-editor').getByTestId('pipeline-stage-0');
 
-    await stage.locator('select').selectOption('$sortByCount');
+    await pickStageOperator(page, stage, '$sortByCount');
     await typeInto(page, stage, '"$ti');
     await expectSuggestion(app, page, '$tier');
     await page.keyboard.press('Escape');

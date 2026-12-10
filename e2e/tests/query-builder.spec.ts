@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
-import { callFrom, connectStaging, getEditorText, loadSample, openCollection, setEditorText, view } from '../helpers';
+import { callFrom, connectStaging, getEditorText, loadSample, openCollection, setEditorText, view, pickStageOperator } from '../helpers';
 
 const runButton = (page: Page) => view(page).getByRole('button', { name: 'Run', exact: true });
 const toast = (page: Page, text: string | RegExp) => page.getByTestId('dialog-toast').filter({ hasText: text });
@@ -203,7 +203,7 @@ test.describe('Aggregation stages', () => {
     await setEditorText(page, first, '{ tier: "Premium" }');
     await editor.getByRole('button', { name: 'Add Stage' }).click();
     const second = editor.getByTestId('pipeline-stage-1');
-    await second.locator('select').selectOption('$sort');
+    await pickStageOperator(page, second, '$sort');
     await setEditorText(page, second, '{ name: -1 }');
 
     await editor.getByRole('button', { name: 'Collapse stage 1' }).click();

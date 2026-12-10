@@ -9,6 +9,7 @@ import {
   openCollection,
   openInNewTab,
   setEditorText,
+  pickStageOperator,
 } from '../helpers';
 
 const sidebar = (page: Page) => page.getByRole('complementary');
@@ -76,7 +77,7 @@ test.describe('Query tools', () => {
     await setEditorText(page, editor.getByTestId('pipeline-stage-0'), '{ tier: "Premium" }');
     await editor.getByRole('button', { name: 'Add Stage' }).click();
     const second = editor.getByTestId('pipeline-stage-1');
-    await second.locator('select').selectOption('$sort');
+    await pickStageOperator(page, second, '$sort');
     await setEditorText(page, second, '{ name: -1 }');
 
     const run = await callFrom(app, 'execute_aggregate', () => runButton(page).click());
