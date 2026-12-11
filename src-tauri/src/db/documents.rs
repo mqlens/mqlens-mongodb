@@ -181,6 +181,19 @@ pub async fn delete_document_impl(
     collection: &str,
     filter: &str,
 ) -> Result<u64, String> {
+    delete_document_with_before_impl(state, id, database, collection, filter)
+        .await
+        .map(|w| w.count)
+}
+
+/// Deletes one document and returns it, as [`DocumentWrite`] says.
+pub async fn delete_document_with_before_impl(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    filter: &str,
+) -> Result<DocumentWrite, String> {
     let started = std::time::Instant::now();
     let result = delete_document_inner(state, id, database, collection, filter).await;
     crate::audit::maybe_record_result(
@@ -194,7 +207,7 @@ pub async fn delete_document_impl(
         started,
         &format!("deleteOne {database}.{collection}"),
         Some(filter),
-        &result,
+        &result.as_ref().map(|w| w.count),
     );
     result
 }
@@ -205,31 +218,47 @@ async fn delete_document_inner(
     database: &str,
     collection: &str,
     filter: &str,
-) -> Result<u64, String> {
+) -> Result<DocumentWrite, String> {
     guard_writable(state, id, WriteOp::DeleteOne, false)?;
 
     // Parse/validate up front so bad input fails the same way for mock & real.
     let filter_doc = json_to_bson_document(filter)?;
 
     if connection_is_mock(state, id)? {
-        return Ok(1);
+        return Ok(DocumentWrite { count: 1, before: None });
     }
 
     let client = match crate::server::remote::route(state, id)? {
         crate::server::remote::Route::Local(client) => client,
         crate::server::remote::Route::Remote(conn) => {
-            use crate::server::ops::write;
-            return write::delete_one(state, &conn, database, collection, &filter_doc).await;
+            use crate::server::ops::{query, write};
+            // No findAndModify on the server API: read just before the write.
+            let found = query::Find {
+                database,
+                collection,
+                filter: &filter_doc,
+                sort: None,
+                projection: None,
+                limit: 1,
+                skip: 0,
+            };
+            let before = query::find_documents(state, &conn, found)
+                .await
+                .ok()
+                .and_then(|docs| docs.first().and_then(|d| history_json(d).ok()));
+            let count = write::delete_one(state, &conn, database, collection, &filter_doc).await?;
+            return Ok(DocumentWrite { count, before: before.filter(|_| count > 0) });
         }
     };
     let coll = client
         .database(database)
-        .collection::<mongodb::bson::Document>(collection);
-    let res = coll
-        .delete_one(filter_doc)
+        .collection::<mongodb::bson::RawDocumentBuf>(collection);
+    // findAndModify returns the document it deleted, which History keeps.
+    let deleted = coll
+        .find_one_and_delete(filter_doc)
         .await
         .map_err(|e| format!("Failed to delete document: {}", e))?;
-    Ok(res.deleted_count)
+    Ok(DocumentWrite { count: deleted.is_some() as u64, before: before_image(deleted) })
 }
 
 pub async fn delete_many_impl(
@@ -1123,6 +1152,32 @@ pub async fn update_document_impl(
     edited: &str,
     projection: Option<&str>,
 ) -> Result<u64, String> {
+    update_document_with_before_impl(state, id, database, collection, filter, original, edited, projection)
+        .await
+        .map(|w| w.count)
+}
+
+/// A single-document write: how many documents it changed, and the document as
+/// it was just before, in `read_document`'s form, for History. Locally the
+/// write returns it (findAndModify), so another client's write cannot slip in
+/// between; a server connection reads it just before the write.
+#[derive(serde::Serialize)]
+pub struct DocumentWrite {
+    pub count: u64,
+    pub before: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_document_with_before_impl(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    filter: &str,
+    original: &str,
+    edited: &str,
+    projection: Option<&str>,
+) -> Result<DocumentWrite, String> {
     let _write = crate::namespace_guard::begin_document_write(state, id, database, collection)?;
     let started = std::time::Instant::now();
     let outcome = update_document_inner(
@@ -1144,7 +1199,8 @@ pub async fn update_document_impl(
         Some(&args),
         &outcome.result,
     );
-    outcome.result
+    let count = outcome.result?;
+    Ok(DocumentWrite { count, before: outcome.before.filter(|_| count > 0) })
 }
 
 /// Summary and payload for the audit record.
@@ -1193,6 +1249,14 @@ fn audit_labels(
 struct WriteOutcome {
     attempted: Option<AppliedWrite>,
     result: Result<u64, String>,
+    /// The document the write replaced, as `history_json` writes it.
+    before: Option<String>,
+}
+
+/// History's copy of a document the write replaced. Best effort: one it
+/// cannot hold loses the History entry, never the write.
+fn before_image(raw: Option<mongodb::bson::RawDocumentBuf>) -> Option<String> {
+    history_json(&crate::db::stored(raw?).ok()?).ok()
 }
 
 /// What [`update_document_inner`] sent, for the audit record.
@@ -1286,6 +1350,7 @@ async fn update_document_inner(
             return WriteOutcome {
                 attempted: None,
                 result: Err($e),
+                before: None,
             }
         };
     }
@@ -1318,6 +1383,7 @@ async fn update_document_inner(
             return WriteOutcome {
                 attempted: None,
                 result: Ok(0),
+                before: None,
             };
         }
         Ok(update) => WritePlan::Update(update),
@@ -1352,6 +1418,7 @@ async fn update_document_inner(
             return WriteOutcome {
                 attempted,
                 result: Ok(1),
+                before: None,
             }
         }
         Ok(false) => {}
@@ -1359,6 +1426,7 @@ async fn update_document_inner(
             return WriteOutcome {
                 attempted,
                 result: Err(e),
+                before: None,
             }
         }
     }
@@ -1376,13 +1444,14 @@ async fn update_document_inner(
                 limit: 1,
                 skip: 0,
             };
-            match query::find_documents(state, &conn, stored).await {
+            // No findAndModify on the server API: read just before the write.
+            let before = match query::find_documents(state, &conn, stored).await {
                 Ok(docs) if docs.iter().any(has_type_wrapper_key) => {
                     rejected!(WRAPPER_SHAPED_EDIT.to_string())
                 }
-                Ok(_) => {}
+                Ok(docs) => docs.first().and_then(|d| history_json(d).ok()),
                 Err(e) => rejected!(e),
-            }
+            };
             let result = match plan {
                 WritePlan::Update(update) => {
                     write::update_one(state, &conn, database, collection, &filter_doc, &update)
@@ -1393,12 +1462,13 @@ async fn update_document_inner(
                         .await
                 }
             };
-            return WriteOutcome { attempted, result };
+            return WriteOutcome { attempted, result, before };
         }
         Err(e) => {
             return WriteOutcome {
                 attempted,
                 result: Err(e),
+                before: None,
             }
         }
     };
@@ -1417,22 +1487,33 @@ async fn update_document_inner(
     }
     let coll = client
         .database(database)
-        .collection::<Document>(collection);
+        .collection::<mongodb::bson::RawDocumentBuf>(collection);
     // The plan is already decided, so a database rejection keeps `attempted` —
     // a failed mutation is exactly the one the audit trail must describe.
-    let result = match plan {
+    // findAndModify returns the document it replaced, which History keeps: a
+    // read beside the write could see another client's version instead. It
+    // reports a match, so a write that matched but changed nothing counts 1.
+    let replaced = match plan {
         WritePlan::Update(update) => coll
-            .update_one(filter_doc, update)
-            .await
-            .map(|r| r.modified_count)
-            .map_err(|e| format!("Failed to update document: {}", e)),
-        WritePlan::Replace => coll
-            .replace_one(filter_doc, edited_doc)
-            .await
-            .map(|r| r.modified_count)
-            .map_err(|e| format!("Failed to update document: {}", e)),
+            .find_one_and_update(filter_doc, update)
+            .return_document(mongodb::options::ReturnDocument::Before)
+            .await,
+        WritePlan::Replace => match mongodb::bson::RawDocumentBuf::from_document(&edited_doc) {
+            Ok(replacement) => coll
+                .find_one_and_replace(filter_doc, replacement)
+                .return_document(mongodb::options::ReturnDocument::Before)
+                .await,
+            Err(e) => {
+                return WriteOutcome { attempted, result: Err(e.to_string()), before: None }
+            }
+        },
+    }
+    .map_err(|e| format!("Failed to update document: {}", e));
+    let (result, before) = match replaced {
+        Ok(raw) => (Ok(raw.is_some() as u64), before_image(raw)),
+        Err(e) => (Err(e), None),
     };
-    WriteOutcome { attempted, result }
+    WriteOutcome { attempted, result, before }
 }
 
 #[derive(serde::Serialize)]
@@ -1722,6 +1803,7 @@ mod csv_import_tests {
 
     fn outcome(attempted: Option<&'static str>, result: Result<u64, String>) -> WriteOutcome {
         WriteOutcome {
+            before: None,
             attempted: attempted.map(|op| AppliedWrite {
                 op,
                 payload: r#"{"$set":{"age":35}}"#.into(),

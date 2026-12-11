@@ -1006,6 +1006,42 @@ describe('App Component', () => {
     });
   });
 
+  it.each(['edit', 'delete'])(
+    "records a %s in History with the document the write itself replaced, not one read beside it",
+    async (op) => {
+      const calls: any[] = [];
+      const replaced = JSON.stringify({ _id: '1', name: 'Changed by another client' });
+      mockInvoke.mockImplementation((cmd, args) => {
+        calls.push({ cmd, args });
+        if (cmd === 'execute_mql_query') return Promise.resolve([JSON.stringify({ _id: '1', name: 'John Doe' })]);
+        if (cmd === 'read_document') return Promise.resolve(JSON.stringify({ _id: '1', name: 'Stale read' }));
+        if (cmd === 'update_document' || cmd === 'delete_document') return Promise.resolve({ count: 1, before: replaced });
+        return Promise.resolve([]);
+      });
+
+      const { fireEvent, waitFor } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      await screen.findByTestId('mock-sidebar');
+      fireEvent.click(screen.getByTestId('select-collection-btn'));
+      expect(await screen.findByText(/"John Doe"/)).toBeInTheDocument();
+
+      if (op === 'edit') {
+        fireEvent.click(screen.getAllByTestId('edit-doc-btn')[0]);
+        fireEvent.change(await screen.findByTestId('document-json-input'), { target: { value: '{"_id":"1","name":"Ada"}' } });
+        fireEvent.click(screen.getByTestId('document-save-btn'));
+      } else {
+        fireEvent.click(screen.getAllByTestId('delete-doc-btn')[0]);
+        fireEvent.click(await screen.findByTestId('dialog-confirm'));
+      }
+
+      await waitFor(() => {
+        const rec = calls.find((c) => c.cmd === 'record_write_history');
+        expect(rec?.args.entry).toMatchObject({ op, id: '"1"', doc: replaced });
+      });
+      expect(calls.some((c) => c.cmd === 'read_document')).toBe(false);
+    }
+  );
+
   it('deletes many by the current filter after a counted confirm (M7)', async () => {
     const calls: any[] = [];
     mockInvoke.mockImplementation((cmd, args) => {

@@ -132,7 +132,7 @@ import type { IndexSuggestion } from './lib/indexSuggestions';
 import { docToShell, shellToEjson } from './lib/shellDoc';
 import { undoBaseline, undoCondition } from './lib/undoEdit';
 import { undoTokens } from './lib/undoTokens';
-import { readDocument, recordWriteHistory, type RestorePlan, type WriteHistoryEntry, type WriteOp } from './lib/writeHistory';
+import { recordWriteHistory, type DocumentWrite, type RestorePlan, type WriteHistoryEntry, type WriteOp } from './lib/writeHistory';
 import { CollectionHistoryDialog, type HistoryTarget } from './components/CollectionHistoryDialog';
 import { recordHistory, loadCollectionQueries, type SavedQueryBody } from './lib/queryStore';
 import { clearNamespaceIndex, loadNamespaceIndex, matchesNamespaceScope } from './lib/paletteIndex';
@@ -4715,8 +4715,7 @@ function Workspace() {
     )
       return;
     try {
-      const before = await readDocument(tab, doc._id).catch(() => null); // as in writeDocumentUpdate
-      const deleted = await invoke<number>('delete_document', {
+      const { count: deleted, before } = await invoke<DocumentWrite>('delete_document', { // as in writeDocumentUpdate
         id: tab.connectionId,
         database: tab.db,
         collection: tab.collection,
@@ -5181,9 +5180,9 @@ function Workspace() {
     // the fields that changed. The grid may be showing a projection, and saving
     // that partial view as a replacement deleted everything else (#275).
     // `docToShell` on both sides means they go through the identical parse path.
-    // Best effort: a failed read loses the History entry, never the write.
-    const before = await readDocument(tab, target._id).catch(() => null);
-    const modified = await invoke<number>('update_document', {
+    // The write returns the document it replaced, for History: a read beside it
+    // could see another client's version instead.
+    const { count: modified, before } = await invoke<DocumentWrite>('update_document', {
       id: tab.connectionId,
       database: tab.db,
       collection: tab.collection,

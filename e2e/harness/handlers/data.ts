@@ -177,6 +177,9 @@ function serverKeyFor(state: E2EState, uri: string): string | undefined {
 
 const isBlank = (value: unknown) => String(value ?? '').trim() === '';
 
+// A single-document write's result: what it changed, and the document it replaced.
+const wrote = (count: number, replaced?: Doc) => ({ count, before: replaced ? JSON.stringify(replaced) : null });
+
 export function registerDataHandlers(backend: Backend, state: E2EState): void {
   const connection = (id: unknown) => {
     const conn = state.connections[String(id)];
@@ -528,7 +531,7 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
       return rows.map((doc) => JSON.stringify(doc));
     },
     // One whole document by its filter (an `_id`), whatever a tab's projection:
-    // the before-image a collection's History keeps of a write.
+    // what Restore compares a History entry with.
     read_document: ({ id, database: db, collection: coll, filter }) => {
       const where = parseJson<Doc>(filter, {}, 'filter');
       const match = isMock(state, id) ? mockMatches : matches;
@@ -613,17 +616,17 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
       const before = parseJson<Doc>(original, {}, 'document');
       const after = parseJson<Doc>(edited, {}, 'document');
       const plan = buildFieldUpdate(before, after, parseProjection(projection));
-      if (plan === null) return 0;
-      if (isMock(state, id)) return 1;
+      if (plan === null) return wrote(0);
+      if (isMock(state, id)) return wrote(1);
       // As in MongoDB, an update in a namespace that doesn't exist matches nothing.
       const found = server(id).databases[String(db)]?.[String(coll)];
-      if (!found) return 0;
+      if (!found) return wrote(0);
       const at = found.docs.findIndex((doc) => matches(doc, where));
-      if (at < 0) return 0;
+      if (at < 0) return wrote(0);
       // A changed field name an update operator can't address is saved by
       // replacing the document, which the backend does only when it was loaded whole.
       const next = 'replace' in plan ? structuredClone(after) : applyUpdate(found.docs[at], plan.update);
-      if (jsonEqual(next, found.docs[at])) return 0;
+      if (jsonEqual(next, found.docs[at])) return wrote(0);
       // MongoDB refuses an update the validator rejects, one its indexes can't key,
       // or one that gives a unique index a key another document has, and changes nothing.
       const refusal =
@@ -631,18 +634,18 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
         parallelArrays(found, next) ??
         duplicateKey(`${String(db)}.${String(coll)}`, found, next, found.docs[at]);
       if (refusal) throw `Failed to update document: ${refusal}`;
+      const replaced = found.docs[at];
       found.docs[at] = next;
-      return 1;
+      return wrote(1, replaced);
     },
     delete_document: ({ id, database: db, collection: coll, filter }) => {
       guardWritable(state, id);
       const where = parseJson<Doc>(filter, {}, 'filter');
-      if (isMock(state, id)) return 1;
+      if (isMock(state, id)) return wrote(1);
       const docs = collection(id, db, coll).docs;
       const at = docs.findIndex((doc) => matches(doc, where));
-      if (at < 0) return 0;
-      docs.splice(at, 1);
-      return 1;
+      if (at < 0) return wrote(0);
+      return wrote(1, docs.splice(at, 1)[0]);
     },
     delete_many: ({ id, database: db, collection: coll, filter, confirmed }) => {
       guardWritable(state, id, { destructive: true, confirmed });

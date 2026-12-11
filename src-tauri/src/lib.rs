@@ -3405,8 +3405,8 @@ async fn delete_document(
     database: String,
     collection: String,
     filter: String,
-) -> Result<u64, String> {
-    delete_document_impl(&state, &id, &database, &collection, &filter).await
+) -> Result<db::documents::DocumentWrite, String> {
+    db::documents::delete_document_with_before_impl(&state, &id, &database, &collection, &filter).await
 }
 
 #[tauri::command]
@@ -3605,8 +3605,8 @@ async fn update_document(
     // tell those apart. `None` means the shape cannot be known — the rows came
     // from an aggregation — and nothing is then assumed complete.
     projection: Option<String>,
-) -> Result<u64, String> {
-    update_document_impl(
+) -> Result<db::documents::DocumentWrite, String> {
+    db::documents::update_document_with_before_impl(
         &state,
         &id,
         &database,

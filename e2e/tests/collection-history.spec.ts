@@ -285,10 +285,15 @@ test.describe('Collection History', () => {
       (window.__MQLENS_E2E__!.state.servers[uri].databases.sales_db.customers.docs as Array<Record<string, unknown>>).push({
         _id: 7, name: 'Nina Seven', email: 'nina@example.com',
       });
+      // The backend's canonical form, in what Restore reads and in what an
+      // edit returns as the document it replaced.
+      const canonical = (found: string | null) => found && found.replace(/^{"_id":7,/, '{"_id":{"$numberInt":"7"},');
       const read = e2e.handlers.get('read_document')!;
-      e2e.handlers.set('read_document', (args) => {
-        const found = read(args) as string | null;
-        return found && found.replace(/^{"_id":7,/, '{"_id":{"$numberInt":"7"},');
+      e2e.handlers.set('read_document', (args) => canonical(read(args) as string | null));
+      const update = e2e.handlers.get('update_document')!;
+      e2e.handlers.set('update_document', (args) => {
+        const wrote = update(args) as { count: number; before: string | null };
+        return { ...wrote, before: canonical(wrote.before) };
       });
     }, STAGING_URI);
     await view(page).getByRole('button', { name: 'Run', exact: true }).click();

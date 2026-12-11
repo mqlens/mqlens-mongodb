@@ -845,6 +845,45 @@ mod integration {
         cleanup(&state, &id, &db).await;
     }
 
+    // History's before-image comes from the write itself (findAndModify), not
+    // a read beside it that another client's write could slip between, and in
+    // the form `read_document` gives, which Restore relies on.
+    #[tokio::test]
+    async fn it_single_document_writes_return_the_document_they_replaced() {
+        use crate::db::documents::{delete_document_with_before_impl, update_document_with_before_impl};
+        use crate::db::query::read_document_impl;
+        let Some((state, id, db)) = connect().await else {
+            return;
+        };
+        seed(&state, &id, &db, "h", vec![doc! { "_id": "h1", "name": "Ada", "n": 2.0 }]).await;
+        let as_read = read_document_impl(&state, &id, &db, "h", r#"{"_id":"h1"}"#).await.unwrap();
+
+        let original = r#"{"_id":"h1","name":"Ada","n":{"$numberDouble":"2.0"}}"#;
+        let edited = r#"{"_id":"h1","name":"Grace","n":{"$numberDouble":"2.0"}}"#;
+        let write = update_document_with_before_impl(&state, &id, &db, "h", r#"{"_id":"h1"}"#, original, edited, Some("{}"))
+            .await
+            .expect("update");
+        assert_eq!(write.count, 1);
+        assert_eq!(write.before, as_read);
+
+        // A guard that no longer holds: nothing written, nothing captured.
+        let missed = update_document_with_before_impl(
+            &state, &id, &db, "h", r#"{"_id":"h1","name":"Ada"}"#, original, edited, Some("{}"),
+        )
+        .await
+        .expect("guarded update");
+        assert_eq!((missed.count, missed.before), (0, None));
+
+        let after_edit = read_document_impl(&state, &id, &db, "h", r#"{"_id":"h1"}"#).await.unwrap();
+        let deleted = delete_document_with_before_impl(&state, &id, &db, "h", r#"{"_id":"h1"}"#)
+            .await
+            .expect("delete");
+        assert_eq!(deleted.count, 1);
+        assert_eq!(deleted.before, after_edit);
+
+        cleanup(&state, &id, &db).await;
+    }
+
     // A top-level array runs as an aggregation pipeline, so "$a" reads the
     // document; it is never taken as a replacement.
     #[tokio::test]

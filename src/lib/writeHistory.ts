@@ -22,6 +22,13 @@ export interface WriteHistoryEntry {
   at: string;
 }
 
+/** What `update_document` and `delete_document` return: how many documents
+ *  changed, and the one the write replaced, in `readDocument`'s form. */
+export interface DocumentWrite {
+  count: number;
+  before: string | null;
+}
+
 export interface Namespace {
   connectionId: string;
   db: string;
