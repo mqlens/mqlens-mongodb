@@ -306,7 +306,8 @@ fn write_history_dir(config_dir: &Path) -> PathBuf {
 
 /// Every History file, re-encrypted from `old_key` to `new_key`, for the
 /// password change to commit with the vault's other files. One the old key
-/// cannot read is left out: no key reads it, and it must not stop the change.
+/// cannot open is left out: no key opens it, and it must not stop the change.
+/// One that cannot be read stops it, as it may open once it can be read.
 pub fn prepare_reencrypt_write_history(
     old_key: &[u8; 32],
     new_key: &[u8; 32],
@@ -321,12 +322,33 @@ pub fn prepare_reencrypt_write_history(
     for entry in entries {
         let path = entry.map_err(|e| format!("Failed to read write history folder: {}", e))?.path();
         if path.extension().is_some_and(|ext| ext == "json") {
-            if let Ok(blob) = crate::connections::prepare_reencrypt_file(old_key, new_key, &path) {
-                files.push((path, blob));
+            let blob = fs::read(&path)
+                .map_err(|e| format!("Failed to read write history {}: {}", path.display(), e))?;
+            if let Ok(blob) = crate::connections::reencrypt_blob(old_key, new_key, &blob) {
+                files.push((path, Some(blob)));
             }
         }
     }
     Ok(files)
+}
+
+/// Runs `f` with the vault key under the vault-operation lock, which a
+/// password change and a reset hold from start to finish in every MQLens
+/// process. The key is read under the lock and checked against vault.json, so
+/// a key another process has just replaced writes nothing.
+pub fn with_write_history_key<T>(
+    meta_path: &Path,
+    live_key: impl FnOnce() -> Result<[u8; 32], String>,
+    f: impl FnOnce(&[u8; 32]) -> Result<T, String>,
+) -> Result<T, String> {
+    let _vault_lock = crate::connections::lock_vault_for_write(meta_path)?;
+    let key = live_key()?;
+    let meta = crate::connections::read_vault_meta(meta_path)?
+        .ok_or_else(|| "vault is not initialized".to_string())?;
+    if !crate::connections::key_matches_meta(&meta, &key) {
+        return Err("The vault password changed in another window. Unlock again to use History.".to_string());
+    }
+    f(&key)
 }
 
 /// A vault reset's part: History under a key that no longer exists.
@@ -356,14 +378,6 @@ fn app_write_history_path(
     write_history_path(&app_config_dir(app_handle), connection_name, db, collection)
 }
 
-/// Held by History's commands from before they read the vault key until their
-/// write lands, and by a password change until the new key is live, so no
-/// History file is written under a key the change has just replaced.
-pub(crate) fn write_history_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    let lock = LOCK.get_or_init(|| std::sync::Mutex::new(()));
-    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// Only a missing file is an empty history: one that cannot be read,
 /// decrypted or parsed is an error, so nothing is written over it.
@@ -378,12 +392,12 @@ fn read_write_history(path: &Path, key: &[u8; 32]) -> Result<Vec<WriteHistoryEnt
     serde_json::from_slice(&content).map_err(|e| format!("Failed to parse write history: {}", e))
 }
 
-/// Callers hold `write_history_lock`.
+/// Callers hold the vault-operation lock: see `with_write_history_key`.
 pub fn load_write_history_at(path: &Path, key: &[u8; 32]) -> Result<Vec<WriteHistoryEntry>, String> {
     read_write_history(path, key)
 }
 
-/// Prepend `entry` and cap the list. Callers hold `write_history_lock`.
+/// Prepend `entry` and cap the list. Callers hold the vault-operation lock.
 pub fn record_write_history_at(path: &Path, key: &[u8; 32], entry: WriteHistoryEntry) -> Result<(), String> {
     let mut history = read_write_history(path, key)?;
     history.insert(0, entry);
@@ -407,11 +421,13 @@ pub async fn load_write_history(
     db: String,
     collection: String,
 ) -> Result<Vec<WriteHistoryEntry>, String> {
-    let _guard = write_history_lock();
-    load_write_history_at(
-        &app_write_history_path(&app_handle, &connection_name, &db, &collection),
-        &state.require_key()?,
-    )
+    let path = app_write_history_path(&app_handle, &connection_name, &db, &collection);
+    let meta_path = crate::connections::get_vault_meta_path(&app_handle);
+    let live = state.vault_key.clone();
+    crate::server::session::blocking(move || {
+        with_write_history_key(&meta_path, || live_key(&live), |key| load_write_history_at(&path, key))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -423,12 +439,18 @@ pub async fn record_write_history(
     collection: String,
     entry: WriteHistoryEntry,
 ) -> Result<(), String> {
-    let _guard = write_history_lock();
-    record_write_history_at(
-        &app_write_history_path(&app_handle, &connection_name, &db, &collection),
-        &state.require_key()?,
-        entry,
-    )
+    let path = app_write_history_path(&app_handle, &connection_name, &db, &collection);
+    let meta_path = crate::connections::get_vault_meta_path(&app_handle);
+    let live = state.vault_key.clone();
+    crate::server::session::blocking(move || {
+        with_write_history_key(&meta_path, || live_key(&live), |key| record_write_history_at(&path, key, entry))
+    })
+    .await
+}
+
+fn live_key(key: &std::sync::Mutex<Option<[u8; 32]>>) -> Result<[u8; 32], String> {
+    use crate::state::LockExt;
+    key.lock_safe()?.ok_or_else(|| "vault is locked".to_string())
 }
 
 /// Flat list of every saved query across all collections (for sidebar favorites).
@@ -588,8 +610,74 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    const KEY: [u8; 32] = [7; 32];
-    const NEW_KEY: [u8; 32] = [9; 32];
+    fn random_key() -> [u8; 32] {
+        let mut key = [0u8; 32];
+        key[..16].copy_from_slice(&crate::vault::new_salt());
+        key[16..].copy_from_slice(&crate::vault::new_salt());
+        key
+    }
+    static KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(random_key);
+    static NEW_KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(random_key);
+
+    // History is read and written under the vault-operation lock, which a
+    // password change and a reset hold from start to finish, in any MQLens
+    // process: none of its files is written under a key they replace (#625 review).
+    #[test]
+    fn write_history_waits_for_the_vault_operation_lock() {
+        let dir =
+            std::env::temp_dir().join(format!("mqlens_write_history_lock_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta_path = dir.join("vault.json");
+        let meta = crate::connections::build_vault_meta("pw", crate::vault::KdfParams { m_kib: 8, t: 1, p: 1 }).unwrap();
+        std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        let key = crate::connections::unlock_key(&meta, "pw").unwrap();
+
+        let held = crate::connections::lock_vault_for_write(&meta_path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = meta_path.clone();
+        let writer = std::thread::spawn(move || {
+            tx.send(with_write_history_key(&path, || Ok(key), |_| Ok(()))).unwrap();
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "ran under a held lock");
+        drop(held);
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap().is_ok());
+        writer.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn write_history_refuses_a_key_the_vault_no_longer_has() {
+        let dir =
+            std::env::temp_dir().join(format!("mqlens_write_history_stale_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta_path = dir.join("vault.json");
+        let meta = crate::connections::build_vault_meta("new", crate::vault::KdfParams { m_kib: 8, t: 1, p: 1 }).unwrap();
+        std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+        let mut ran = false;
+        let stale = with_write_history_key(&meta_path, || Ok(*KEY), |_| {
+            ran = true;
+            Ok(())
+        });
+        assert!(stale.is_err());
+        assert!(!ran);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Only a file the old key cannot open is left out of a password change.
+    // One that cannot be read at all may be fine once it can: the change stops.
+    #[test]
+    fn a_password_change_stops_on_history_it_cannot_read() {
+        let dir =
+            std::env::temp_dir().join(format!("mqlens_write_history_unread_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let orders = write_history_path(&dir, "Local", "shop", "orders");
+        record_write_history_at(&orders, &KEY, write("edit", "1", "t1")).unwrap();
+        std::fs::create_dir_all(write_history_path(&dir, "Local", "shop", "unreadable")).unwrap();
+        assert!(prepare_reencrypt_write_history(&KEY, &NEW_KEY, &dir).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     // History holds whole documents, so it is kept like the rest of the
     // vault's data: under its key, unreadable without it (#624 review).

@@ -4429,8 +4429,7 @@ async fn vault_change_password(
     // authenticates against neither password. If the lock cannot be taken the
     // whole change aborts here, before any vault file is touched.
     let audit_guard = audit::hold_for_rotation(&app_handle, &state)?;
-    // Until the new key is live: see `queries::write_history_lock`.
-    let write_history_lock = queries::write_history_lock();
+    // History is written under `_vault_lock`, held until the new key is live.
     let config_dir = queries::app_config_dir(&app_handle);
 
     let rotate = || -> Result<(), String> {
@@ -4483,7 +4482,6 @@ async fn vault_change_password(
     rotated?;
 
     *state.vault_key.lock_safe()? = Some(new_key);
-    drop(write_history_lock);
     drop(server_accounts_lock);
     // Approach A: a password change derives a new key; keep biometrics working transparently.
     biometric::restore_key_if_enrolled(&app_handle, &new_key);
