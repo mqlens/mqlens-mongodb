@@ -131,6 +131,7 @@ import type { QueryCodeSpec } from './lib/queryCodeGen';
 import type { IndexSuggestion } from './lib/indexSuggestions';
 import { docToShell, shellToEjson } from './lib/shellDoc';
 import { undoBaseline, undoCondition } from './lib/undoEdit';
+import { undoTokens } from './lib/undoTokens';
 import { readDocument, recordWriteHistory, type RestorePlan, type WriteHistoryEntry, type WriteOp } from './lib/writeHistory';
 import { CollectionHistoryDialog, type HistoryTarget } from './components/CollectionHistoryDialog';
 import { recordHistory, loadCollectionQueries, type SavedQueryBody } from './lib/queryStore';
@@ -693,6 +694,7 @@ function Workspace() {
   const tabsRef = useRef<QueryTab[]>(tabs);
   // Which saved edit's Undo still works: only the latest (see undoEditAction).
   const latestUndoRef = useRef(0);
+  const undoTokensRef = useRef(undoTokens(latestUndoRef));
   // The tab of each Undo that is current or could come back (a refused save
   // gives the one before it back). When a tab goes to another window, its
   // edits go with it, so all of its Undos here retire for good.
@@ -5091,18 +5093,12 @@ function Workspace() {
    *    Otherwise an older Undo would write its old values over the newer save.
    *    The undo's own toast has no Undo. */
   /** Retires every earlier Undo as the save is sent. A save the server
-   *  refuses changed nothing, so it gives the Undo before it back, unless
-   *  another save has started since. */
+   *  refuses changed nothing, so it gives the Undo before it back, past any
+   *  other refused save, unless another save has started since. */
   const beginUndoableSave = (tabId: string) => {
-    const previous = latestUndoRef.current;
-    const token = ++latestUndoRef.current;
-    undoTabsRef.current.set(token, tabId);
-    return {
-      token,
-      refused: () => {
-        if (latestUndoRef.current === token) latestUndoRef.current = previous;
-      },
-    };
+    const save = undoTokensRef.current.begin();
+    undoTabsRef.current.set(save.token, tabId);
+    return save;
   };
 
   const undoEditAction = (
