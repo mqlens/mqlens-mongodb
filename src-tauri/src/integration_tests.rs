@@ -927,6 +927,22 @@ mod integration {
         assert_eq!(count, 1);
         assert!(before.unwrap().contains(r#""v":{"$numberInt":"7"}"#));
 
+        // A pinned write that ran but lost its reply is not sent again as a
+        // plain write, which could overwrite another client's change. Needs
+        // a mongos started with enableTestCommands.
+        let fail = |mode: Bson| doc! {
+            "configureFailPoint": "failCommand", "mode": mode,
+            "data": { "failCommands": ["findAndModify"], "writeConcernError": { "code": 64, "errmsg": "reply lost" } },
+        };
+        admin.run_command(fail(Bson::String("alwaysOn".into()))).await.unwrap();
+        let lost = update_document_with_before_impl(
+            &state, &id, &db, "c", r#"{"_id":1}"#,
+            r#"{"_id":1,"region":"eu","v":7,"w":1}"#, r#"{"_id":1,"region":"eu","v":8,"w":1}"#, Some("{}"),
+        )
+        .await;
+        admin.run_command(fail(Bson::String("off".into()))).await.unwrap();
+        assert!(lost.as_ref().is_err(), "the plain write ran: {:?}", lost.map(|w| w.count));
+
         // Before 7.1 a time-series collection has deleteOne but not findAndModify.
         client.database(&db).create_collection("ts").timeseries(
             mongodb::options::TimeseriesOptions::builder().time_field("t".to_string()).build(),

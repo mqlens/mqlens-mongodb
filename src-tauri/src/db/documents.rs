@@ -1557,8 +1557,17 @@ async fn update_document_inner(
                     Err(_) => Ok(None),
                 },
             };
-            if let Ok(Some((count, before))) = pinned {
-                return WriteOutcome { attempted, result: Ok(count), before };
+            // An error may follow a write that ran: never write again on it.
+            match pinned {
+                Ok(Some((count, before))) => return WriteOutcome { attempted, result: Ok(count), before },
+                Ok(None) => {}
+                Err(e) => {
+                    return WriteOutcome {
+                        attempted,
+                        result: Err(format!("Failed to update document: {}", e)),
+                        before: None,
+                    }
+                }
             }
             let coll = coll.clone_with_type::<Document>();
             let written = match plan_again {
