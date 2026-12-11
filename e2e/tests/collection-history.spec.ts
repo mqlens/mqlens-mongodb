@@ -285,10 +285,15 @@ test.describe('Collection History', () => {
       (window.__MQLENS_E2E__!.state.servers[uri].databases.sales_db.customers.docs as Array<Record<string, unknown>>).push({
         _id: 7, name: 'Nina Seven', email: 'nina@example.com',
       });
+      // The backend's canonical form, in what Restore reads and in what an
+      // edit returns as the document it replaced.
+      const canonical = (found: string | null) => found && found.replace(/^{"_id":7,/, '{"_id":{"$numberInt":"7"},');
       const read = e2e.handlers.get('read_document')!;
-      e2e.handlers.set('read_document', (args) => {
-        const found = read(args) as string | null;
-        return found && found.replace(/^{"_id":7,/, '{"_id":{"$numberInt":"7"},');
+      e2e.handlers.set('read_document', (args) => canonical(read(args) as string | null));
+      const update = e2e.handlers.get('update_document')!;
+      e2e.handlers.set('update_document', (args) => {
+        const wrote = update(args) as { count: number; before: string | null };
+        return { ...wrote, before: canonical(wrote.before) };
       });
     }, STAGING_URI);
     await view(page).getByRole('button', { name: 'Run', exact: true }).click();
@@ -305,6 +310,22 @@ test.describe('Collection History', () => {
     await expect(toast(page, 'Restored a document in customers')).toBeVisible();
     const recorded = (await app.calls('record_write_history')).map((c) => (c.args as { entry: { op: string; id: string } }).entry);
     expect(recorded.map((e) => [e.op, e.id])).toEqual([['edit', '7'], ['restore', '7']]);
+  });
+
+  // The write matches even when another client already wrote the same value
+  // (findAndModify reports a match, not a change), so it is listed.
+  test('lists an edit whose value another client had already written', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await view(page).getByRole('button', { name: 'Table', exact: true }).click();
+    await changeBehind(page, '603d779f4f102e3a105c3121', 'email', 'robert@example.com');
+    await view(page).getByText('bob@example.com', { exact: true }).dblclick();
+    await editor(page).fill('"robert@example.com"');
+    await editor(page).press('Enter');
+    await expect(view(page).getByText('robert@example.com', { exact: true })).toBeVisible();
+
+    await openHistory(page);
+    await expect(entries(page)).toHaveCount(1);
+    await expect(entries(page).first()).toContainText('Edit');
   });
 
   test('says when a collection has no history yet', async ({ app, page }) => {
