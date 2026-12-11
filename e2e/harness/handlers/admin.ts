@@ -6,7 +6,7 @@
 // their writes are checked and then dropped.
 import type { Backend, Handler } from '../backend';
 import { guardWritable, isMock } from '../lookup';
-import { SAMPLE_MONITORING, SAMPLE_USERS, type UserSeed } from '../seed';
+import { SAMPLE_MONITORING, SAMPLE_USERS, type CustomRoleSeed, type UserSeed } from '../seed';
 import type { E2EState } from '../state';
 
 /** Built-in roles every database offers, and those only admin adds. */
@@ -85,6 +85,26 @@ export function registerAdminHandlers(backend: Backend, state: E2EState): void {
       throw 'Every role needs both a role name and a database';
     }
   };
+  /** The custom roles on the server a connection reaches. */
+  const customRolesOf = (id: unknown) => (state.customRoles[state.connections[String(id)].uri] ??= []);
+  const findRole = (id: unknown, database: unknown, role: unknown) =>
+    customRolesOf(id).find((candidate) => candidate.db === database && candidate.role === role);
+  /** The checks of `grant_roles_command`/`revoke_roles_command`. */
+  const checkUserRoles = (username: unknown, roles: unknown) => {
+    if (!String(username ?? '').trim()) throw 'Username is required';
+    if (!(roles as unknown[] | null)?.length) throw 'Choose at least one role';
+    checkRoles(roles);
+  };
+  /** The checks of `role_command` (createRole/updateRole). */
+  const checkRole = (role: unknown, privileges: unknown, roles: unknown) => {
+    if (!String(role ?? '').trim()) throw 'Role name is required';
+    for (const privilege of privileges as CustomRoleSeed['privileges']) {
+      if (!privilege.resource || typeof privilege.resource !== 'object') throw 'Every privilege needs a resource';
+      if (!privilege.actions.some((action) => action.trim())) throw 'Every privilege needs at least one action';
+    }
+    checkRoles(roles);
+  };
+  const roleSpec = (role: { role: string; db: string }) => `${role.role}@${role.db}`;
   /** The monitoring state of the server a connection reaches; each server keeps its own. */
   const monitoringOf = (id: unknown) => (state.monitoring[state.connections[String(id)].uri] ??= structuredClone(SAMPLE_MONITORING));
   let tokenSerial = 1;
@@ -139,7 +159,79 @@ export function registerAdminHandlers(backend: Backend, state: E2EState): void {
       requireConnection(id);
       const db = String(database);
       const roles = isMock(state, id) ? MOCK_ROLES : [...DATABASE_ROLES, ...(db === 'admin' ? ADMIN_ROLES : [])];
-      return roles.map((role) => ({ role, db, isBuiltin: true }));
+      const custom = isMock(state, id) ? [] : customRolesOf(id).filter((role) => role.db === db);
+      return [
+        ...roles.map((role) => ({ role, db, isBuiltin: true })),
+        ...custom.map((role) => ({ role: role.role, db, isBuiltin: false })),
+      ];
+    },
+    grant_roles: ({ id, database, username, roles }) => {
+      guardWritable(state, id);
+      checkUserRoles(username, roles);
+      if (isMock(state, id)) return null;
+      const user = findUser(id, database, username);
+      if (!user) throw `Could not find user "${String(username)}" for db "${String(database)}"`;
+      for (const role of roles as UserSeed['roles']) {
+        if (!user.roles.some((held) => roleSpec(held) === roleSpec(role))) user.roles.push({ ...role });
+      }
+      return null;
+    },
+    revoke_roles: ({ id, database, username, roles }) => {
+      guardWritable(state, id);
+      checkUserRoles(username, roles);
+      if (isMock(state, id)) return null;
+      const user = findUser(id, database, username);
+      if (!user) throw `Could not find user "${String(username)}" for db "${String(database)}"`;
+      const revoked = new Set((roles as UserSeed['roles']).map(roleSpec));
+      user.roles = user.roles.filter((held) => !revoked.has(roleSpec(held)));
+      return null;
+    },
+    // On the sample server, the one role of `mock_custom_roles`.
+    list_custom_roles: ({ id, database }) => {
+      requireConnection(id);
+      const db = String(database);
+      if (isMock(state, id)) {
+        return [{
+          role: 'reportReader',
+          db,
+          privileges: [{ resource: { db, collection: '' }, actions: ['find', 'listCollections'] }],
+          roles: [{ role: 'read', db }],
+        }];
+      }
+      return structuredClone(customRolesOf(id).filter((role) => role.db === db));
+    },
+    create_role: ({ id, database, role, privileges, roles }) => {
+      guardWritable(state, id);
+      checkRole(role, privileges, roles);
+      if (isMock(state, id)) return null;
+      if (findRole(id, database, role)) throw `Role "${String(role)}@${String(database)}" already exists`;
+      customRolesOf(id).push({
+        role: String(role),
+        db: String(database),
+        privileges: structuredClone(privileges as CustomRoleSeed['privileges']),
+        roles: structuredClone(roles as CustomRoleSeed['roles']),
+      });
+      return null;
+    },
+    update_role: ({ id, database, role, privileges, roles }) => {
+      guardWritable(state, id);
+      checkRole(role, privileges, roles);
+      if (isMock(state, id)) return null;
+      const found = findRole(id, database, role);
+      if (!found) throw `Role "${String(role)}@${String(database)}" not found`;
+      found.privileges = structuredClone(privileges as CustomRoleSeed['privileges']);
+      found.roles = structuredClone(roles as CustomRoleSeed['roles']);
+      return null;
+    },
+    drop_role: ({ id, database, role }) => {
+      guardWritable(state, id);
+      if (!String(role ?? '').trim()) throw 'Role name is required';
+      if (isMock(state, id)) return null;
+      const found = findRole(id, database, role);
+      if (!found) throw `Role "${String(role)}@${String(database)}" not found`;
+      const uri = state.connections[String(id)].uri;
+      state.customRoles[uri] = customRolesOf(id).filter((candidate) => candidate !== found);
+      return null;
     },
     create_user: ({ id, database, username, password, roles }) => {
       guardWritable(state, id);

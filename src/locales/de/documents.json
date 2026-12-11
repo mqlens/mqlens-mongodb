@@ -37,6 +37,7 @@
       "clickToAddQueryRules": "+ Klicken, um Abfrageregeln hinzuzufügen",
       "clickToAddSort": "+ Klicken, um Sortierkriterien hinzuzufügen",
       "customField": "Benutzerdefiniertes Feld...",
+      "dateValue": "Datumswert (UTC)",
       "descOption": "Absteigend ({{n}})",
       "excludeOption": "Ausschließen ({{n}})",
       "fieldPathPlaceholder": "field.path",
@@ -83,8 +84,52 @@
       "findSummary": "find · {{filter}}"
     },
     "pipeline": {
+      "noStageMatches": "Keine Stufe passt",
+      "preview": {
+        "caption_one": "Das erste Dokument vor und nach der Stufe",
+        "caption_other": "Die ersten {{count}} Dokumente vor und nach der Stufe",
+        "docCount_one": "{{count}} Dok.",
+        "docCount_other": "{{count}} Dok.",
+        "empty": "Keine Dokumente",
+        "input": "Eingabe",
+        "output": "Ausgabe",
+        "refresh": "Vorschau aktualisieren",
+        "sampled": "Ein früheres $sample wählt bei jedem Lauf neue Dokumente, daher stammen Eingabe und Ausgabe aus verschiedenen Stichproben."
+      },
+      "searchStages": "Stufen durchsuchen…",
       "stageCount_one": "{{count}} Stufe",
       "stageCount_other": "{{count}} Stufen",
+      "stageDescriptions": {
+        "addFields": "Fügt jedem Dokument neue Felder hinzu",
+        "bucket": "Gruppiert Dokumente in selbst festgelegte Bereiche",
+        "bucketAuto": "Gruppiert Dokumente in eine feste Zahl gleichmäßiger Bereiche",
+        "count": "Gibt die Anzahl der Dokumente als ein Feld zurück",
+        "densify": "Füllt Lücken in einer Folge von Daten oder Zahlen",
+        "documents": "Startet die Pipeline mit literalen Dokumenten",
+        "facet": "Führt mehrere Teil-Pipelines auf derselben Eingabe aus",
+        "fill": "Füllt null- und fehlende Feldwerte",
+        "geoNear": "Sortiert Dokumente nach Entfernung zu einem Punkt (muss zuerst stehen)",
+        "graphLookup": "Folgt Verweisen rekursiv durch eine Collection",
+        "group": "Gruppiert Dokumente nach einem Schlüssel und berechnet Summen",
+        "limit": "Gibt nur die ersten N Dokumente weiter",
+        "lookup": "Verknüpft Dokumente aus einer anderen Collection",
+        "match": "Filtert Dokumente nach einer Abfrage",
+        "merge": "Führt die Ergebnisse in eine Collection zusammen",
+        "out": "Schreibt die Ergebnisse in eine Collection und ersetzt sie",
+        "project": "Formt Dokumente um: Felder ein-, ausblenden oder berechnen",
+        "redact": "Kürzt Dokumentinhalte nach Zugriffsregeln auf Feldebene",
+        "replaceRoot": "Ersetzt jedes Dokument durch ein eingebettetes Dokument",
+        "replaceWith": "Ersetzt jedes Dokument durch das Ergebnis eines Ausdrucks",
+        "sample": "Wählt N zufällige Dokumente aus",
+        "set": "Fügt Felder hinzu oder ersetzt sie (Alias von $addFields)",
+        "setWindowFields": "Berechnet laufende Summen, Ränge und gleitende Durchschnitte",
+        "skip": "Überspringt die ersten N Dokumente",
+        "sort": "Sortiert Dokumente nach einem oder mehreren Feldern",
+        "sortByCount": "Gruppiert nach einem Wert und zählt, größte Gruppe zuerst",
+        "unionWith": "Hängt Dokumente aus einer anderen Collection an",
+        "unset": "Entfernt Felder aus jedem Dokument",
+        "unwind": "Gibt ein Dokument pro Array-Element aus"
+      },
       "stageGroups": {
         "arraysJoins": "Arrays & Verknüpfungen",
         "filtering": "Filtern & Gestalten",
@@ -93,7 +138,8 @@
         "ordering": "Sortierung & Begrenzung",
         "sourcesOutput": "Quellen & Ausgabe",
         "windows": "Fenster & Zeitreihen"
-      }
+      },
+      "stageOperator": "Operator von Stufe {{n}}"
     },
     "tabs": {
       "aggregation": "Aggregation",
@@ -112,12 +158,15 @@
       "moveStageDown": "Stufe {{n}} nach unten verschieben",
       "moveStageUp": "Stufe {{n}} nach oben verschieben",
       "openExportWorkspace": "Export-Arbeitsbereich öffnen",
+      "previewStage": "Vorschau für Stufe {{n}}",
+      "previewWriteStage": "Eine schreibende Stufe wird nicht in der Vorschau ausgeführt",
       "redoPipelineChange": "Pipeline-Änderung wiederholen",
       "removeFromFavorites": "Aus Favoriten entfernen",
       "removeRule": "Regel entfernen",
       "removeStage": "Stufe {{n}} entfernen",
       "runDisabled": "Abfragesyntax korrigieren, um sie auszuführen",
       "runPipelineToStage": "Pipeline bis Stufe {{n}} ausführen",
+      "stageDocs": "Dokumentation zu {{operator}}",
       "undoPipelineChange": "Pipeline-Änderung rückgängig machen"
     },
     "notices": {
@@ -290,12 +339,12 @@
         "body_one": "Diese Aktualisierung auf {{count}} Dokument anwenden, das folgendem Filter entspricht?\n{{filter}}",
         "body_other": "Diese Aktualisierung auf {{count}} Dokumente anwenden, die folgendem Filter entsprechen?\n{{filter}}",
         "confirmLabel": "Aktualisieren",
-        "hint": "Shell-Syntax funktioniert hier: Schlüssel ohne Anführungszeichen, ISODate(), ObjectId(). Strg+Enter wendet die Aktualisierung an.",
-        "promptMessage": "Dokument aktualisieren (Operatoren, z. B. {\"$set\": {...}}):",
+        "hint": "Shell-Syntax funktioniert hier: Schlüssel ohne Anführungszeichen, ISODate(), ObjectId(). Stufen in [ ] ergeben ein Pipeline-Update, in dem \"$field\" das Dokument liest. Strg+Enter wendet die Aktualisierung an.",
+        "promptMessage": "Dokument aktualisieren (Operatoren, z. B. {\"$set\": {...}}) oder Pipeline ([{\"$set\": {...}}]):",
         "title": "Mehrere aktualisieren",
         "validation": {
           "invalidJson": "Ungültiges JSON",
-          "mustBeObject": "Die Aktualisierung muss ein JSON-Objekt sein",
+          "mustBeObject": "Die Aktualisierung muss ein JSON-Objekt oder ein Pipeline-Array sein",
           "mustUseOperators": "Die Aktualisierung muss Operatoren wie $set verwenden"
         }
       }
@@ -331,6 +380,42 @@
         "ms": "{{n}} ms",
         "returned": "{{n}} zurückgegeben"
       }
+    },
+    "fieldOps": {
+      "add": "Hinzufügen",
+      "addField": "Feld hinzufügen…",
+      "addIn": "In {{field}}",
+      "addTitle": "Feld hinzufügen",
+      "invalidValue": "Kein gültiger Wert vom Typ {{type}}.",
+      "nameErrors": {
+        "dollar": "Ein Feldname darf nicht mit $ beginnen.",
+        "dot": "Ein Feldname darf keinen Punkt enthalten.",
+        "empty": "Gib einen Feldnamen ein.",
+        "exists": "Ein Feld mit diesem Namen gibt es hier schon.",
+        "reserved": "Dieser Name kann nicht für ein Feld verwendet werden."
+      },
+      "next": "Weiter",
+      "remove": "Entfernen",
+      "removeField": "Feld entfernen",
+      "removeMessage": "Das Feld „{{field}}“ aus diesem Dokument entfernen?",
+      "removeTitle": "Feld entfernen",
+      "rename": "Umbenennen",
+      "renameField": "Feld umbenennen…",
+      "renameTitle": "Feld {{field}} umbenennen",
+      "typeTitle": "Typ von {{field}}",
+      "types": {
+        "array": "Array",
+        "boolean": "Boolean",
+        "date": "Datum",
+        "decimal": "Decimal128",
+        "long": "Int64",
+        "null": "Null",
+        "number": "Zahl",
+        "object": "Objekt",
+        "objectId": "ObjectId",
+        "string": "String"
+      },
+      "valueTitle": "{{type}}-Wert von {{field}}"
     },
     "find": {
       "close": "Suche schließen (Esc)",
@@ -391,7 +476,8 @@
       "insert": "Ein neues Dokument einfügen",
       "readOnly": "Verbindung ist schreibgeschützt",
       "resizeColumn": "Spalte {{label}} anpassen",
-      "dateTimezone": "Zeitzone für Datumsanzeige umschalten"
+      "dateTimezone": "Zeitzone für Datumsanzeige umschalten",
+      "sortColumn": "Diese Seite nach dieser Spalte sortieren (Rechtsklick für mehr)"
     },
     "viewModes": {
       "chart": "Diagramm",
@@ -400,6 +486,16 @@
       "table": "Tabelle",
       "tree": "Baum",
       "visualTree": "Baumdiagramm"
+    },
+    "columnMenu": {
+      "sortAscending": "Aufsteigend sortieren",
+      "sortDescending": "Absteigend sortieren",
+      "clearSort": "Sortierung aufheben",
+      "moveLeft": "Nach links",
+      "moveRight": "Nach rechts",
+      "hide": "Spalte ausblenden",
+      "showAll_one": "Alle Spalten anzeigen ({{count}} ausgeblendet)",
+      "showAll_other": "Alle Spalten anzeigen ({{count}} ausgeblendet)"
     }
   },
   "schemaView": {
@@ -438,5 +534,37 @@
   },
   "errors": {
     "loadingDataset": "Fehler beim Laden des Datensatzes: {{detail}}"
+  },
+  "history": {
+    "title": "Verlauf: {{collection}}",
+    "close": "Schließen",
+    "empty": "Noch keine Schreibvorgänge aus MQLens.",
+    "loadFailed": "Der Verlauf konnte nicht geladen werden: {{detail}}",
+    "footer": "Die letzten 500 Schreibvorgänge von MQLens in dieser Collection, auf diesem Computer gespeichert. „Mehrere aktualisieren“ und „Mehrere löschen“ werden aufgeführt, ihre Dokumente aber nicht gespeichert.",
+    "restore": "Wiederherstellen",
+    "ops": {
+      "edit": "Bearbeitet",
+      "undo": "Rückgängig",
+      "restore": "Wiederhergestellt",
+      "delete": "Gelöscht",
+      "updateMany": "Mehrere aktualisieren",
+      "deleteMany": "Mehrere löschen"
+    },
+    "labels": {
+      "current": "Aktuelles Dokument",
+      "currentMissing": "Aktuelles Dokument (nicht vorhanden)",
+      "version": "Diese Version"
+    },
+    "notes": {
+      "notRecorded": "Die Dokumente dieses Schreibvorgangs wurden nicht gespeichert.",
+      "wasMissing": "Vor diesem Schreibvorgang gab es das Dokument nicht.",
+      "same": "Diese Version entspricht dem aktuellen Dokument.",
+      "unguarded": "Diese Version kann nicht sicher wiederhergestellt werden: Ein Feldname enthält einen Punkt oder beginnt mit $.",
+      "readFailed": "Das aktuelle Dokument konnte nicht gelesen werden: {{detail}}"
+    },
+    "confirm": {
+      "title": "Dokument wiederherstellen",
+      "body": "Diese Version von {{id}} in {{collection}} wiederherstellen? Felder, die das aktuelle Dokument hat und diese Version nicht, werden entfernt."
+    }
   }
 }

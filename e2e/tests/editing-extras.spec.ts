@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
-import { connectStaging, dismissHoverCards, expandCollections, openCollection, setEditorText, view } from '../helpers';
+import { connectStaging, dismissHoverCards, expandCollections, openCollection, setEditorText, view, pickStageOperator } from '../helpers';
 
 // Smaller corners of editing (#396): validation rules that cannot be read or
 // written, documents that are not documents, a write stage with no collection
@@ -79,13 +79,13 @@ test.describe('A write stage with no collection named', () => {
     const run = view(page).getByRole('button', { name: 'Run', exact: true });
 
     // A database with no collection beside it: there is no target name to ask for.
-    await write.locator('select').selectOption('$out');
+    await pickStageOperator(page, write, '$out');
     await setEditorText(page, write, '{ db: "archive" }');
     await run.click();
     await expect(page.getByTestId('dialog-input')).toBeVisible();
     await page.getByTestId('dialog-cancel').click();
 
-    await write.locator('select').selectOption('$merge');
+    await pickStageOperator(page, write, '$merge');
     await setEditorText(page, write, '{ into: { db: "archive" } }');
     await run.click();
     await expect(page.getByTestId('dialog-input')).toBeVisible();

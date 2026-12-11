@@ -5,7 +5,10 @@ import { QueryEditor } from './QueryEditor';
 import { FindQueryBar } from './FindQueryBar';
 import { useCollectionSchema } from '../lib/useCollectionSchema';
 import { collectionRef, type GeneratedQuery } from '../lib/mongoCommand';
-import { parseShellJson, parseQueryObject, shellDocErrorKey, shellDocErrorParams, type ShellDocNotices } from '../lib/shellDoc';
+import { docToShell, parseShellJson, parseQueryObject, shellDocErrorKey, shellDocErrorParams, type ShellDocNotices } from '../lib/shellDoc';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { getBehaviorSettings, useBehaviorSettings } from '../lib/behaviorSettings';
+import { bareObjectIdFilter, resolveFindFilter } from '../lib/objectIdQuery';
 import {
   loadCollectionQueries,
   saveQuery,
@@ -25,6 +28,7 @@ import {
 import { useDialogs } from './dialogs/DialogProvider';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Combobox } from '@/components/ui/combobox';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -60,6 +64,7 @@ import {
   Sparkles, 
   DatabaseZap,
   Trash2,
+  CalendarDays,
   Check,
   ChevronDown,
   Plus,
@@ -69,6 +74,9 @@ import {
   Eye,
   EyeOff,
   GripVertical,
+  HelpCircle,
+  ScanEye,
+  RefreshCw,
   Undo2,
   Redo2,
   Heart,
@@ -79,7 +87,35 @@ interface VisualRule {
   field: string;
   operator: string;
   value: string;
+  /** The value is a date: `value` is then a datetime-local input's text, in UTC. */
+  kind?: 'date';
 }
+
+// The operators a single date value works with. $in and $nin take a list,
+// $regex a pattern and $exists a boolean.
+const DATE_OPERATORS = new Set(['$eq', '$ne', '$gt', '$gte', '$lt', '$lte']);
+
+// An EJSON date (`{ $date: … }`, which is also what parseShellJson makes of
+// ISODate()) as a datetime-local input's text in UTC, to the millisecond.
+// Null when the value is not a date, or is one the input cannot show: a
+// year outside 0001-9999 has a six-digit ISO form.
+const ejsonDateToInput = (v: any): string | null => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const keys = Object.keys(v);
+  if (keys.length !== 1 || keys[0] !== '$date') return null;
+  const raw = v.$date;
+  const d = new Date(raw && typeof raw === 'object' && '$numberLong' in raw ? Number(raw.$numberLong) : raw);
+  const year = d.getUTCFullYear();
+  return Number.isNaN(d.getTime()) || year < 1 || year > 9999 ? null : d.toISOString().slice(0, 23);
+};
+
+// A datetime-local input's text (to the minute, second or millisecond) as an
+// EJSON date, read as UTC. An empty input is an empty value, as for text.
+const inputToEjsonDate = (value: string): any => {
+  if (!value) return '';
+  const d = new Date(`${value}Z`);
+  return { $date: Number.isNaN(d.getTime()) ? value : d.toISOString() };
+};
 
 interface ProjectionRule {
   id: string;
@@ -126,12 +162,16 @@ export const DEFAULT_BUILDER_STATE: BuilderState = {
   stages: [{ id: 'stage-1', operator: '$match', content: '{\n  \n}' }],
 };
 
+// Unique per stage, so state keyed by stage id (previews) never lands on a
+// stage from another pipeline that a load, undo or redo swapped in.
+const newStageId = () => `stage-${Math.random().toString(36).substr(2, 9)}`;
+
 const stagesFromPipeline = (pipeline: unknown[]): PipelineStage[] =>
-  pipeline.map((stage, i) => {
+  pipeline.map((stage) => {
     const obj = (stage && typeof stage === 'object' ? stage : {}) as Record<string, unknown>;
     const operator = Object.keys(obj)[0] ?? '$match';
     return {
-      id: `stage-${i + 1}`,
+      id: newStageId(),
       operator,
       content: JSON.stringify(obj[operator] ?? {}, null, 2),
     };
@@ -145,6 +185,7 @@ export function builderStateFromQueryTab(
   if (lastAggregate && lastAggregate.length > 0) {
     return {
       ...DEFAULT_BUILDER_STATE,
+      limit: String(getBehaviorSettings().pageSize),
       queryMode: 'aggregate',
       stages: stagesFromPipeline(lastAggregate),
     };
@@ -162,7 +203,7 @@ export function builderStateFromQueryTab(
       skip: String(lastQuery.skip),
     };
   }
-  return DEFAULT_BUILDER_STATE;
+  return { ...DEFAULT_BUILDER_STATE, limit: String(getBehaviorSettings().pageSize) };
 }
 
 // Serialize the current builder state into a GeneratedQuery — the same value
@@ -187,7 +228,7 @@ export function builderStateToQuery(state: BuilderState): GeneratedQuery {
     filter: parse(state.filterQuery),
     sort: parse(state.sortQuery),
     projection: parse(state.projectionQuery),
-    limit: Number(state.limit) || 50,
+    limit: Number(state.limit) || getBehaviorSettings().pageSize,
     skip: Number(state.skip) || 0,
   };
 }
@@ -220,6 +261,9 @@ interface DocumentViewerProps {
   collectionName: string;
   onExecute: (query: { filter: string; sort: string; projection: string; limit: number; skip: number }) => void;
   onExecuteAggregate?: (pipeline: Record<string, unknown>[]) => void;
+  /** Runs a pipeline for a stage preview and returns its rows, leaving the
+   *  results grid alone. Omit to hide the per-stage preview. */
+  onPreviewAggregate?: (pipeline: Record<string, unknown>[]) => Promise<Record<string, any>[]>;
   onExplain: (filter: string) => Promise<string>;
   // Explain a full aggregation pipeline (M1). Receives the pipeline as a JSON string.
   onExplainAggregate?: (pipeline: string) => Promise<string>;
@@ -282,10 +326,11 @@ const OPERATORS: { value: string; label?: string; labelKey?: string }[] = [
   { value: '$exists', labelKey: 'documentViewer.builder.operators.exists' },
 ];
 
-// MongoDB aggregation pipeline stages, grouped for the stage-operator dropdown.
-// `group` stays a stable English identifier (used as the React key); the
-// visible <optgroup> label is looked up from `labelKey` at render time, since
-// this constant is module-level and can't call the useTranslation hook.
+// MongoDB aggregation pipeline stages, grouped for the stage-operator picker.
+// `group` stays a stable English identifier; the visible group heading is
+// looked up from `labelKey` at render time, since this constant is
+// module-level and can't call the useTranslation hook. Each stage's one-line
+// description is `documentViewer.pipeline.stageDescriptions.<name without $>`.
 const STAGE_OPERATORS: { group: string; labelKey: string; stages: string[] }[] = [
   {
     group: 'Filtering & shaping',
@@ -323,6 +368,67 @@ const STAGE_OPERATORS: { group: string; labelKey: string; stages: string[] }[] =
     stages: ['$documents', '$out', '$merge'],
   },
 ];
+
+// How many documents a stage preview shows on each side.
+const PREVIEW_LIMIT = 20;
+// Stages that write: previewing one would run the write.
+const WRITE_STAGES = new Set(['$out', '$merge']);
+
+interface StagePreview {
+  loading: boolean;
+  input?: Record<string, any>[];
+  output?: Record<string, any>[];
+  // An earlier enabled $sample: each side ran it apart, so they hold different samples.
+  sampled?: boolean;
+  error?: string;
+}
+
+// A stage's preview: what goes in (the previous stages' output, or the
+// collection for the first stage) beside what comes out.
+const StagePreviewPanel = ({ index, preview, onRefresh }: { index: number; preview: StagePreview; onRefresh: () => void }) => {
+  const { t: td } = useTranslation('documents');
+  const side = (key: 'input' | 'output', docs: Record<string, any>[] | undefined) => (
+    <div className="flex min-w-0 flex-col" data-testid={`stage-preview-${key}-${index}`}>
+      <div className="px-2 py-1 text-[9px] font-bold uppercase tracking-wide text-muted-foreground">
+        {td(`documentViewer.pipeline.preview.${key}`)}
+        {docs && <span className="ml-1 font-normal normal-case">{td('documentViewer.pipeline.preview.docCount', { count: docs.length })}</span>}
+      </div>
+      <div className="max-h-56 min-h-0 overflow-auto px-2 pb-2">
+        {docs?.length === 0 && <div className="text-[11px] italic text-muted-foreground">{td('documentViewer.pipeline.preview.empty')}</div>}
+        {docs?.map((doc, i) => (
+          <pre key={i} className="select-text whitespace-pre-wrap break-all border-b border-border/50 py-1 font-mono text-[11px] text-foreground last:border-0">
+            {docToShell(doc)}
+          </pre>
+        ))}
+      </div>
+    </div>
+  );
+  return (
+    <div className="border-t border-border bg-muted/20" data-testid={`stage-preview-${index}`}>
+      <div className="flex items-center gap-1 px-2 pt-1 text-[10px] text-muted-foreground">
+        <span>{td('documentViewer.pipeline.preview.caption', { count: PREVIEW_LIMIT })}</span>
+        <div className="flex-grow" />
+        <Button variant="ghost" size="icon" className="h-5 w-5" onClick={onRefresh} disabled={preview.loading} title={td('documentViewer.pipeline.preview.refresh')} aria-label={td('documentViewer.pipeline.preview.refresh')}>
+          <RefreshCw size={10} className={cn(preview.loading && 'animate-spin')} />
+        </Button>
+      </div>
+      {preview.sampled && !preview.error && (
+        <div className="px-2 pt-1 text-[10px] text-amber-600 dark:text-amber-400" role="note">{td('documentViewer.pipeline.preview.sampled')}</div>
+      )}
+      {preview.error ? (
+        <div className="px-2 pb-2 font-mono text-[11px] text-destructive" role="alert">{preview.error}</div>
+      ) : (
+        <div className={cn('grid grid-cols-2 divide-x divide-border', preview.loading && 'opacity-60')}>
+          {side('input', preview.input)}
+          {side('output', preview.output)}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const stageDocsUrl = (operator: string) =>
+  `https://www.mongodb.com/docs/manual/reference/operator/aggregation/${operator.replace(/^\$/, '')}/`;
 
 // Runnable starter body per stage operator, inserted when the user switches
 // the operator on a stage whose body they haven't edited yet.
@@ -388,7 +494,7 @@ const compileRulesToQuery = (rules: VisualRule[], matchType: 'and' | 'or'): stri
   
   const ruleObjects = rules.map(rule => {
     if (!rule.field || rule.field === '__custom__') return null;
-    let parsedValue = parseValue(rule.value);
+    let parsedValue = rule.kind === 'date' ? inputToEjsonDate(rule.value) : parseValue(rule.value);
     
     const ruleObj: Record<string, any> = {};
     if (rule.operator === '$eq') {
@@ -450,6 +556,12 @@ const compileSortRules = (rules: SortRule[]): string => {
 
 const parseFieldQuery = (field: string, value: any): VisualRule[] => {
   const rules: VisualRule[] = [];
+  // A date compared for equality: `$date` is the value's type, not an operator.
+  const equalDate = ejsonDateToInput(value);
+  if (equalDate !== null) {
+    rules.push({ id: Math.random().toString(36).substr(2, 9), field, operator: '$eq', value: equalDate, kind: 'date' });
+    return rules;
+  }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const keys = Object.keys(value);
     const hasOperators = keys.every(k => k.startsWith('$'));
@@ -457,11 +569,13 @@ const parseFieldQuery = (field: string, value: any): VisualRule[] => {
     if (hasOperators && keys.length > 0) {
       keys.forEach(op => {
         const opVal = value[op];
+        const date = ejsonDateToInput(opVal);
         rules.push({
           id: Math.random().toString(36).substr(2, 9),
           field,
           operator: op,
-          value: typeof opVal === 'object' ? JSON.stringify(opVal) : String(opVal)
+          value: date ?? (typeof opVal === 'object' ? JSON.stringify(opVal) : String(opVal)),
+          ...(date !== null ? { kind: 'date' as const } : {}),
         });
       });
     } else {
@@ -582,6 +696,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
   collectionName,
   onExecute,
   onExecuteAggregate,
+  onPreviewAggregate,
   onExplain,
   onExplainAggregate,
   onOpenShell,
@@ -607,6 +722,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
   const { t } = useTranslation('common');
   const { t: td } = useTranslation('documents');
   const { schema } = useCollectionSchema(connectionId, databaseName, collectionName);
+  const behavior = useBehaviorSettings();
   const [filterQuery, setFilterQuery] = useState(initialBuilderState.filterQuery);
   const [projectionQuery, setProjectionQuery] = useState(initialBuilderState.projectionQuery);
   const [sortQuery, setSortQuery] = useState(initialBuilderState.sortQuery);
@@ -617,12 +733,15 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
   // the revision present on mount, so mounting never applies — otherwise
   // switching tabs would overwrite a restored-but-unrun edit. Everything else
   // that changes the executed query leaves these fields alone.
+  //
+  // Only the page size follows the pager. `skip` deliberately does not: it is
+  // the query's own starting offset, so paging to page 3 and pressing Run
+  // starts again from the first page instead of re-running page 3.
   const appliedPagerRevision = useRef(pagerRequest?.revision);
   useEffect(() => {
     if (!pagerRequest || pagerRequest.revision === appliedPagerRevision.current) return;
     appliedPagerRevision.current = pagerRequest.revision;
     setLimit(String(pagerRequest.limit));
-    setSkip(String(pagerRequest.skip));
   }, [pagerRequest]);
   const [explainLoading, setExplainLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -753,7 +872,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
 
   const addStage = () => {
     const newStage = {
-      id: `stage-${Math.random().toString(36).substr(2, 9)}`,
+      id: newStageId(),
       operator: '$match',
       content: '{\n  \n}'
     };
@@ -818,6 +937,19 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
   // Drag-to-reorder: header is the drag handle; dropping on a stage moves the
   // dragged stage to that position.
   const [dragStageIndex, setDragStageIndex] = useState<number | null>(null);
+
+  // Picking a stage operator hands focus to that stage's editor: the editor at
+  // that position gets a new token, and focuses on the change. Keyed by
+  // position like the stage cards, so a reorder or delete changes no editor's
+  // token; keyed by stage id, a moved stage's editor would take focus again.
+  const [stageEditorFocus, setStageEditorFocus] = useState({ index: -1, n: 0 });
+  const stageOperatorOptions = STAGE_OPERATORS.flatMap(({ labelKey, stages: groupStages }) =>
+    groupStages.map(op => ({
+      value: op,
+      label: op,
+      hint: td(`documentViewer.pipeline.stageDescriptions.${op.slice(1)}`),
+      group: td(labelKey),
+    })));
   const dropStageAt = (target: number) => {
     if (dragStageIndex === null || dragStageIndex === target) { setDragStageIndex(null); return; }
     const next = [...stages];
@@ -844,6 +976,57 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
           ? td(shellDocErrorKey(e)!, shellDocErrorParams(e))
           : td('documentViewer.errors.invalidJsonSyntax', { message: e.message }),
       );
+    }
+  };
+
+  // Per-stage preview: the first PREVIEW_LIMIT documents going into a stage and
+  // coming out of it, side by side, run apart from the results grid. Keyed by
+  // stage id; a key present means the panel is open.
+  // ponytail: a preview is a snapshot, re-run with its refresh button; add a
+  // debounced re-run on edit if people expect it to follow typing.
+  const [stagePreviews, setStagePreviews] = useState<Record<string, StagePreview>>({});
+  const previewRuns = useRef<Record<string, number>>({});
+  const runStagePreview = async (index: number) => {
+    const stage = stages[index];
+    if (!onPreviewAggregate || !stage) return;
+    const run = (previewRuns.current[stage.id] ?? 0) + 1;
+    previewRuns.current[stage.id] = run;
+    setStagePreviews(prev => ({ ...prev, [stage.id]: { ...prev[stage.id], loading: true, error: undefined } }));
+    let next: StagePreview;
+    try {
+      const upTo = (end: number) => [
+        ...stages.slice(0, end)
+          .filter(s => !s.disabled && s.content.trim())
+          .map(s => ({ [s.operator]: parseShellJson(s.content) })),
+        { $limit: PREVIEW_LIMIT },
+      ];
+      const [input, output] = await Promise.all([
+        onPreviewAggregate(upTo(index)),
+        onPreviewAggregate(upTo(index + 1)),
+      ]);
+      // ponytail: only $sample is flagged; $rand in an expression also differs per run.
+      const sampled = stages.slice(0, index).some(s => !s.disabled && s.operator === '$sample');
+      next = { loading: false, input, output, sampled };
+    } catch (e: any) {
+      next = {
+        loading: false,
+        error: shellDocErrorKey(e)
+          ? td(shellDocErrorKey(e)!, shellDocErrorParams(e))
+          : String(e?.message ?? e),
+      };
+    }
+    // A later refresh, or closing the panel, wins over this one.
+    if (previewRuns.current[stage.id] !== run) return;
+    setStagePreviews(prev => (stage.id in prev ? { ...prev, [stage.id]: next } : prev));
+  };
+  const toggleStagePreview = (index: number) => {
+    const id = stages[index]?.id;
+    if (!id) return;
+    if (id in stagePreviews) {
+      previewRuns.current[id] = (previewRuns.current[id] ?? 0) + 1;
+      setStagePreviews(({ [id]: _closed, ...rest }) => rest);
+    } else {
+      void runStagePreview(index);
     }
   };
 
@@ -898,16 +1081,18 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         filter: JSON.stringify(query.filter ?? {}),
         sort: JSON.stringify(query.sort ?? {}),
         projection: JSON.stringify(query.projection ?? {}),
-        limit: 50,
+        // The tab's page size, as Run would use: a fixed 50 here reset the
+        // pager while the limit field went on showing the tab's own value.
+        limit: Number(limit) || getBehaviorSettings().pageSize,
         skip: 0,
       });
     }
   };
 
-  const checkIsValidJson = (text: string) => {
+  // Valid exactly when Run would accept it: stage bodies are mongosh syntax.
+  const isValidStageBody = (text: string) => {
     try {
-      if (!text.trim()) return true;
-      JSON.parse(text);
+      parseShellJson(text);
       return true;
     } catch {
       return false;
@@ -963,7 +1148,9 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
   useEffect(() => {
     try {
       const notices: ShellDocNotices = { droppedRegexFlags: [] };
-      if (filterQuery.trim()) {
+      // A bare ObjectId is not a document, but Run turns it into an _id lookup.
+      const isIdSearch = behavior.defaultIdSearch && bareObjectIdFilter(filterQuery) !== null;
+      if (filterQuery.trim() && !isIdSearch) {
         parseQueryObject(filterQuery, notices);
       }
       setIsFilterValid(true);
@@ -989,7 +1176,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
     // `td` too: switching the interface language re-renders this component but
     // would not re-run the effect, leaving an existing tooltip frozen in the
     // old language while everything around it changed.
-  }, [filterQuery, td]);
+  }, [filterQuery, td, behavior.defaultIdSearch]);
 
   useEffect(() => {
     try {
@@ -1106,6 +1293,10 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         const updated = { ...r, ...updates };
         if (updates.field === '__custom__') {
           updated.field = '';
+        }
+        if (updates.operator && updated.kind === 'date' && !DATE_OPERATORS.has(updates.operator)) {
+          updated.kind = undefined;
+          updated.value = '';
         }
         if (updates.operator === '$exists' && updated.value !== 'true' && updated.value !== 'false') {
           updated.value = 'true';
@@ -1268,8 +1459,21 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
     toast(t(key, options), kind);
   };
 
-  const currentBuilderQuery = (): GeneratedQuery =>
-    builderStateToQuery({ queryMode, filterQuery, sortQuery, projectionQuery, limit, skip, stages });
+  // What Save and Set default store. The filter goes through the same ObjectId
+  // conveniences as Run, so a search saved before it was ever run means what it
+  // will mean when it runs; the field is rewritten to match, as on Run.
+  const currentBuilderQuery = (): GeneratedQuery => {
+    let filter = filterQuery;
+    if (queryMode === 'find') {
+      try {
+        filter = resolveFindFilter(filterQuery, schema, behavior).text;
+        if (filter !== filterQuery) setFilterQuery(filter);
+      } catch {
+        // Not a valid filter: stored as builderStateToQuery reads it.
+      }
+    }
+    return builderStateToQuery({ queryMode, filterQuery: filter, sortQuery, projectionQuery, limit, skip, stages });
+  };
 
   const handleSaveQuery = async (alsoFavorite = false) => {
     const name = await prompt({
@@ -1361,12 +1565,22 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
       ? true
       : isFilterValid && isSortValid && (!isProjectionEnabled || isProjectionValid);
 
+  // The filter as it will execute: parsed, with the Settings → Behavior
+  // ObjectId conveniences applied. When one of them changed the query, the
+  // field is rewritten to match, so what is on screen (and what Save, Copy and
+  // the pager reuse) is what ran. The visual builder's rules are left as typed.
+  const resolveFilter = (): Record<string, unknown> => {
+    const resolved = resolveFindFilter(filterQuery, schema, behavior);
+    if (resolved.text !== filterQuery) setFilterQuery(resolved.text);
+    return resolved.filter;
+  };
+
   const handleRun = () => {
     if (!canRun) return;
     setError(null);
     try {
       if (queryMode === 'find') {
-        const parsedFilter = filterQuery.trim() ? parseQueryObject(filterQuery) : {};
+        const parsedFilter = resolveFilter();
         const parsedSort = sortQuery.trim() ? parseQueryObject(sortQuery) : {};
         // Only send a projection when the user has enabled one.
         const parsedProjection =
@@ -1378,7 +1592,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
           filter: JSON.stringify(parsedFilter),
           sort: JSON.stringify(parsedSort),
           projection: JSON.stringify(parsedProjection),
-          limit: Number(limit) || 50,
+          limit: Number(limit) || getBehaviorSettings().pageSize,
           skip: Number(skip) || 0
         });
       } else {
@@ -1429,7 +1643,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         ? `.sort(${JSON.stringify(parsedSort)})`
         : '';
 
-    return `${dbRef}.find(${JSON.stringify(parsedFilter)}${projectionPart})${sortPart}.skip(${Number(skip) || 0}).limit(${Number(limit) || 50})`;
+    return `${dbRef}.find(${JSON.stringify(parsedFilter)}${projectionPart})${sortPart}.skip(${Number(skip) || 0}).limit(${Number(limit) || getBehaviorSettings().pageSize})`;
   };
 
   const handleExplain = async () => {
@@ -1438,7 +1652,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
     setExplainLoading(true);
     try {
       if (queryMode === 'find') {
-        const parsedFilter = filterQuery.trim() ? parseQueryObject(filterQuery) : {};
+        const parsedFilter = resolveFilter();
         await onExplain(JSON.stringify(parsedFilter));
       } else {
         // The FULL pipeline (M1), not just a collapsed $match.
@@ -1958,7 +2172,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               <div className="flex flex-col gap-0 p-3 [&>*]:shrink-0">
                 {stages.map((stage, index) => {
-                  const isValid = checkIsValidJson(stage.content);
+                  const isValid = isValidStageBody(stage.content);
                   return (
                     // Keyed by position, NOT stage.id: with id keys a reorder makes
                     // React move the mounted Monaco editor's DOM subtree, which
@@ -1995,23 +2209,38 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
                             {stage.collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
                           </Button>
                           <span className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded bg-accent text-[10px] text-muted-foreground">{index + 1}</span>
-                          <div className="relative inline-flex items-center">
-                            <select
-                              value={stage.operator}
-                              onChange={(e) => updateStageOperator(stage.id, e.target.value)}
-                              className="cursor-pointer appearance-none border-0 bg-transparent py-0.5 pl-1 pr-4 font-mono text-xs font-semibold text-chart-4 outline-none"
-                            >
-                              {STAGE_OPERATORS.map(({ group, labelKey, stages: groupStages }) => (
-                                <optgroup key={group} label={td(labelKey)}>
-                                  {groupStages.map(op => (
-                                    <option key={op} value={op}>{op}</option>
-                                  ))}
-                                </optgroup>
-                              ))}
-                            </select>
-                            <ChevronDown size={10} className="pointer-events-none absolute right-0.5 text-muted-foreground" />
-                          </div>
+                          <Combobox
+                            options={stageOperatorOptions}
+                            value={stage.operator}
+                            onChange={(op) => updateStageOperator(stage.id, op!)}
+                            placeholder={stage.operator}
+                            searchPlaceholder={td('documentViewer.pipeline.searchStages')}
+                            emptyMessage={td('documentViewer.pipeline.noStageMatches')}
+                            aria-label={td('documentViewer.pipeline.stageOperator', { n: index + 1 })}
+                            // A collapsed stage has no editor to take focus; the trigger keeps it.
+                            focusAfterChoose={stage.collapsed ? undefined : () => setStageEditorFocus(f => ({ index, n: f.n + 1 }))}
+                            className="w-[340px]"
+                            triggerClassName="h-auto border-0 bg-transparent px-1 py-0.5 font-mono text-xs font-semibold text-chart-4 shadow-none hover:bg-accent"
+                          />
+                          <Button variant="ghost" size="icon" className="h-5 w-5 text-muted-foreground" onClick={() => void openUrl(stageDocsUrl(stage.operator))} title={td('documentViewer.tooltips.stageDocs', { operator: stage.operator })} aria-label={td('documentViewer.tooltips.stageDocs', { operator: stage.operator })}>
+                            <HelpCircle size={11} />
+                          </Button>
                           <div className="flex-grow" />
+                          {onPreviewAggregate && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className={cn('h-6 w-6', stage.id in stagePreviews && 'bg-accent text-primary')}
+                              onClick={() => toggleStagePreview(index)}
+                              // Only opening is blocked: an open preview can always be closed.
+                              disabled={!(stage.id in stagePreviews) && (stage.disabled || WRITE_STAGES.has(stage.operator))}
+                              aria-pressed={stage.id in stagePreviews}
+                              title={WRITE_STAGES.has(stage.operator) ? td('documentViewer.tooltips.previewWriteStage') : td('documentViewer.tooltips.previewStage', { n: index + 1 })}
+                              aria-label={td('documentViewer.tooltips.previewStage', { n: index + 1 })}
+                            >
+                              <ScanEye size={11} />
+                            </Button>
+                          )}
                           <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => runToStage(index)} disabled={loading || stage.disabled} title={td('documentViewer.tooltips.runPipelineToStage', { n: index + 1 })} aria-label={td('documentViewer.tooltips.runPipelineToStage', { n: index + 1 })}>
                             <Play size={11} />
                           </Button>
@@ -2048,12 +2277,20 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
                             surface="aggStage"
                             shellSyntax
                             stageOperator={stage.operator}
+                            focusToken={stageEditorFocus.index === index ? stageEditorFocus.n : 0}
                             onRun={handleRun}
                             value={stage.content}
                             onChange={(v) => updateStageContent(stage.id, v)}
                             fields={fields}
                             schema={schema}
                             height={120}
+                          />
+                        )}
+                        {!stage.collapsed && stagePreviews[stage.id] && (
+                          <StagePreviewPanel
+                            index={index}
+                            preview={stagePreviews[stage.id]}
+                            onRefresh={() => void runStagePreview(index)}
                           />
                         )}
                       </div>
@@ -2219,14 +2456,43 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
                                   <option value="false">false</option>
                                 </select>
                               ) : (
-                                <input 
-                                  type="text"
-                                  value={rule.value}
-                                  onChange={(e) => updateRule(rule.id, { value: e.target.value })}
-                                  placeholder={td('documentViewer.builder.valuePlaceholder')}
-                                  className="h-7 min-w-0 flex-1 font-mono text-[11px]"
-                                  data-testid={`rule-value-${rule.id}`}
-                                />
+                                <>
+                                  {rule.kind === 'date' ? (
+                                    <input
+                                      type="datetime-local"
+                                      step="0.001"
+                                      value={rule.value}
+                                      onChange={(e) => updateRule(rule.id, { value: e.target.value })}
+                                      className="h-7 min-w-0 flex-1 font-mono text-[11px]"
+                                      data-testid={`rule-date-${rule.id}`}
+                                    />
+                                  ) : (
+                                    <input
+                                      type="text"
+                                      value={rule.value}
+                                      onChange={(e) => updateRule(rule.id, { value: e.target.value })}
+                                      placeholder={td('documentViewer.builder.valuePlaceholder')}
+                                      className="h-7 min-w-0 flex-1 font-mono text-[11px]"
+                                      data-testid={`rule-value-${rule.id}`}
+                                    />
+                                  )}
+                                  {DATE_OPERATORS.has(rule.operator) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => updateRule(rule.id, { kind: rule.kind === 'date' ? undefined : 'date', value: '' })}
+                                      className={cn(
+                                        'shrink-0 rounded p-1 transition-colors hover:bg-accent',
+                                        rule.kind === 'date' ? 'text-primary' : 'text-muted-foreground hover:text-foreground'
+                                      )}
+                                      aria-label={td('documentViewer.builder.dateValue')}
+                                      aria-pressed={rule.kind === 'date'}
+                                      title={td('documentViewer.builder.dateValue')}
+                                      data-testid={`rule-date-toggle-${rule.id}`}
+                                    >
+                                      <CalendarDays size={11} />
+                                    </button>
+                                  )}
+                                </>
                               )}
 
                               {/* Delete button */}

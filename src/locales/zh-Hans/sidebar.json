@@ -35,6 +35,7 @@
     "dropView": "删除 View",
     "dump": "备份导出（mongodump）…",
     "generateData": "生成数据…",
+    "indexes": "索引",
     "manageConnections": "管理连接",
     "manageUsersConnection": "管理用户",
     "manageUsersDatabase": "管理用户",
@@ -58,12 +59,14 @@
     "renameDatabase": "重命名数据库",
     "restore": "恢复（mongorestore）…",
     "settings": "设置",
+    "statistics": "统计信息",
     "unpin": "取消固定",
     "unpinFromSidebar": "从侧边栏取消固定",
     "validationRules": "校验规则",
     "watchCollection": "监听变更…",
     "watchDatabase": "监听数据库变更…",
-    "watchDeployment": "监听整个部署的变更…"
+    "watchDeployment": "监听整个部署的变更…",
+    "history": "历史记录"
   },
   "dialogs": {
     "bulkDrop": {

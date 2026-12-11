@@ -100,6 +100,15 @@ const ALLOWED_IDENTICAL_VALUES = new Set([
   'connections:auth.methodLdap', // LDAP (PLAIN)
   'connections:advanced.compressionSnappy', // Snappy
   'connections:advanced.compressionZlib', // Zlib
+  // BSON type names in the tree's Add field type picker, spelled as the tree's
+  // own Type column spells them (and the shell, and the docs).
+  'documents:dataGrid.fieldOps.types.array', // Array
+  'documents:dataGrid.fieldOps.types.boolean', // Boolean
+  'documents:dataGrid.fieldOps.types.decimal', // Decimal128
+  'documents:dataGrid.fieldOps.types.long', // Int64
+  'documents:dataGrid.fieldOps.types.null', // Null
+  'documents:dataGrid.fieldOps.types.objectId', // ObjectId
+  'documents:dataGrid.fieldOps.types.string', // String
   // Connection colour-tag names whose German spelling IS the English one. The
   // other six in the same set are genuinely translated (Rot, Bernstein, Grün,
   // Blau, Violett, Schiefer), so this is a property of these two words, not a
@@ -178,6 +187,7 @@ const ALLOWED_IDENTICAL_VALUES = new Set([
   'admin:monitoringView.labels.opid', // opid — literal MongoDB currentOp field name, never translated
   'admin:monitoringView.labels.ns', // ns — literal MongoDB currentOp field name, never translated
   'admin:monitoringView.tabs.cluster', // Cluster — explicitly a kept loanword per the terminology brief
+  'admin:rolesView.editor.kindCluster', // Cluster — the MongoDB cluster resource, same loanword as monitoringView.tabs.cluster
   'admin:monitoringView.status.hostVersion', // "{{host}} · MongoDB {{version}}" — product name + interpolation only
   'admin:monitoringView.status.replSetClause', // " · {{replSet}}" — pure interpolation, matches sidebar:tree.offlineSuffix pattern
   'admin:monitoringView.refreshOptions.5s', // time-unit abbreviation, identical in German

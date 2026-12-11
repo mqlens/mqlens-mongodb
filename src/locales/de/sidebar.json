@@ -35,6 +35,7 @@
     "dropView": "View löschen",
     "dump": "Dump (mongodump)…",
     "generateData": "Daten generieren…",
+    "indexes": "Indizes",
     "manageConnections": "Verbindungen verwalten",
     "manageUsersConnection": "Benutzer verwalten",
     "manageUsersDatabase": "Benutzer verwalten",
@@ -58,12 +59,14 @@
     "renameDatabase": "Datenbank umbenennen",
     "restore": "Wiederherstellung (mongorestore)…",
     "settings": "Einstellungen",
+    "statistics": "Statistiken",
     "unpin": "Anheftung aufheben",
     "unpinFromSidebar": "Anheftung aufheben",
     "validationRules": "Validierungsregeln",
     "watchCollection": "Änderungen beobachten…",
     "watchDatabase": "Datenbankänderungen beobachten…",
-    "watchDeployment": "Deployment-Änderungen beobachten…"
+    "watchDeployment": "Deployment-Änderungen beobachten…",
+    "history": "Verlauf"
   },
   "dialogs": {
     "bulkDrop": {

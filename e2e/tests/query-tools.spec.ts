@@ -9,6 +9,7 @@ import {
   openCollection,
   openInNewTab,
   setEditorText,
+  pickStageOperator,
 } from '../helpers';
 
 const sidebar = (page: Page) => page.getByRole('complementary');
@@ -76,7 +77,7 @@ test.describe('Query tools', () => {
     await setEditorText(page, editor.getByTestId('pipeline-stage-0'), '{ tier: "Premium" }');
     await editor.getByRole('button', { name: 'Add Stage' }).click();
     const second = editor.getByTestId('pipeline-stage-1');
-    await second.locator('select').selectOption('$sort');
+    await pickStageOperator(page, second, '$sort');
     await setEditorText(page, second, '{ name: -1 }');
 
     const run = await callFrom(app, 'execute_aggregate', () => runButton(page).click());
@@ -110,6 +111,35 @@ test.describe('Query tools', () => {
     const applied = await callFrom(app, 'execute_mql_query', () => panel.getByRole('button', { name: 'Apply' }).click());
     expect(JSON.parse(String(applied.filter))).toEqual({ tier: 'Premium' });
     await expect(view(page)).not.toContainText('Bob Johnson');
+  });
+
+  test('Run starts again from the first page after paging forward', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await view(page).getByTestId('query-options-toggle').click();
+    const options = view(page).getByTestId('query-options-section');
+    const skipField = options.getByRole('spinbutton').nth(0);
+    await options.getByRole('spinbutton').nth(1).fill('1');
+    await callFrom(app, 'execute_mql_query', () => runButton(page).click());
+
+    // Page forward twice: the pager asks for the third document.
+    await callFrom(app, 'execute_mql_query', () => view(page).getByTestId('pager-next').click());
+    const third = await callFrom(app, 'execute_mql_query', () => view(page).getByTestId('pager-next').click());
+    expect(third).toMatchObject({ skip: 2, limit: 1 });
+
+    // Skip is the query's own starting offset, not the pager's position: it
+    // stays as typed, and Run goes back to the start.
+    await expect(skipField).toHaveValue('0');
+    const rerun = await callFrom(app, 'execute_mql_query', () => runButton(page).click());
+    expect(rerun).toMatchObject({ skip: 0, limit: 1 });
+
+    // A skip the user typed is kept across paging, and Run returns to it.
+    await skipField.fill('1');
+    await callFrom(app, 'execute_mql_query', () => runButton(page).click());
+    const next = await callFrom(app, 'execute_mql_query', () => view(page).getByTestId('pager-next').click());
+    expect(next).toMatchObject({ skip: 2, limit: 1 });
+    await expect(skipField).toHaveValue('1');
+    const back = await callFrom(app, 'execute_mql_query', () => runButton(page).click());
+    expect(back).toMatchObject({ skip: 1, limit: 1 });
   });
 
   test('saves, loads and deletes a query, and pins a default', async ({ app, page }) => {
@@ -149,6 +179,24 @@ test.describe('Query tools', () => {
     await view(page).getByRole('button', { name: 'Set default query', exact: true }).click();
     const cleared = await callFrom(app, 'set_default_query', () => page.getByTestId('clear-default-item').click());
     expect(cleared.default).toBeNull();
+  });
+
+  test('a collection that opens with its default query shows that query in the bar', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await runFilter(page, '{ tier: "Standard" }');
+    await expect(view(page)).not.toContainText('Alice Smith');
+    await view(page).getByRole('button', { name: 'Set default query', exact: true }).click();
+    await callFrom(app, 'set_default_query', () => page.getByTestId('set-default-item').click());
+
+    // The new tab mounts before the default has loaded. Once it has run, the
+    // bar has to show it: results filtered by a query nobody can see mislead.
+    await openInNewTab(page, 'customers');
+    await expect(view(page)).toContainText('customers');
+    await expect(view(page).locator('[data-json-line]').first()).toBeVisible();
+    await expect(view(page)).not.toContainText('Alice Smith');
+    await expect
+      .poll(async () => (await getEditorText(page, view(page).getByTestId('query-filter-input'))).replace(/\s/g, ''))
+      .toBe('{"tier":"Standard"}');
   });
 
   test('query history lists earlier queries and applies one', async ({ app, page }) => {

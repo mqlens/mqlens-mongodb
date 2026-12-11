@@ -310,6 +310,7 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
     }
   };
 
+  const writeHistories = new Map<string, Doc[]>();
   const handlers: Record<string, Handler> = {
     // Profiles and connections
     load_connection_profiles: () => structuredClone(state.profiles),
@@ -526,6 +527,22 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
       const rows = isMock(state, id) ? mockFind(docs, options) : find(docs, { ...options, limit: normalizeQueryLimit(options.limit) });
       return rows.map((doc) => JSON.stringify(doc));
     },
+    // One whole document by its filter (an `_id`), whatever a tab's projection:
+    // the before-image a collection's History keeps of a write.
+    read_document: ({ id, database: db, collection: coll, filter }) => {
+      const where = parseJson<Doc>(filter, {}, 'filter');
+      const match = isMock(state, id) ? mockMatches : matches;
+      const doc = collection(id, db, coll).docs.find((d) => match(d, where));
+      return doc ? JSON.stringify(doc) : null;
+    },
+    // write_history/: per connection name and namespace, newest first, at most 500.
+    load_write_history: ({ connectionName, db, collection: coll }) =>
+      structuredClone(writeHistories.get(`${String(connectionName)}\u0000${String(db)}\u0000${String(coll)}`) ?? []),
+    record_write_history: ({ connectionName, db, collection: coll, entry }) => {
+      const key = `${String(connectionName)}\u0000${String(db)}\u0000${String(coll)}`;
+      writeHistories.set(key, [structuredClone(entry as Doc), ...(writeHistories.get(key) ?? [])].slice(0, 500));
+      return null;
+    },
     count_documents: ({ id, database: db, collection: coll, filter }) => {
       const where = parseJson<Doc>(filter, {}, 'filter');
       const match = isMock(state, id) ? mockMatches : matches;
@@ -598,7 +615,9 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
       const plan = buildFieldUpdate(before, after, parseProjection(projection));
       if (plan === null) return 0;
       if (isMock(state, id)) return 1;
-      const found = collection(id, db, coll);
+      // As in MongoDB, an update in a namespace that doesn't exist matches nothing.
+      const found = server(id).databases[String(db)]?.[String(coll)];
+      if (!found) return 0;
       const at = found.docs.findIndex((doc) => matches(doc, where));
       if (at < 0) return 0;
       // A changed field name an update operator can't address is saved by
@@ -637,11 +656,20 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
     update_many: ({ id, database: db, collection: coll, filter, update, confirmed }) => {
       guardWritable(state, id, { destructive: true, confirmed });
       const where = parseJson<Doc>(filter, {}, 'filter');
-      const change = parseJson<Doc>(update, {}, 'update');
-      const keys = Object.keys(change);
-      if (keys.length === 0 || keys.some((key) => !key.startsWith('$'))) {
-        throw 'Update must use operators like $set (e.g. { "$set": { … } })';
+      const change = parseJson<Doc | Doc[]>(update, {}, 'update');
+      // A top-level array is a pipeline update: each stage one operator.
+      const pipeline = Array.isArray(change);
+      const stages = pipeline ? change : [change];
+      const operatorsOnly = (doc: Doc) => Object.keys(doc).length > 0 && Object.keys(doc).every((key) => key.startsWith('$'));
+      if (stages.length === 0 || !stages.every(operatorsOnly) || (pipeline && stages.some((s) => Object.keys(s).length !== 1))) {
+        throw pipeline
+          ? 'A pipeline update needs stages that each use one operator, like [{ "$set": { … } }]'
+          : 'Update must use operators like $set (e.g. { "$set": { … } })';
       }
+      // MongoDB takes only these stages in an update pipeline.
+      const updateStages = ['$addFields', '$set', '$project', '$unset', '$replaceRoot', '$replaceWith'];
+      const forbidden = pipeline && stages.map((s) => Object.keys(s)[0]).find((name) => !updateStages.includes(name));
+      if (forbidden) throw `Failed to update documents: ${forbidden} is not allowed to be used within an update`;
       if (isMock(state, id)) return 0;
       const found = collection(id, db, coll);
       const ns = `${String(db)}.${String(coll)}`;
@@ -654,7 +682,7 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
         if (!matches(doc, where)) continue;
         let next: Doc;
         try {
-          next = applyUpdate(doc, change);
+          next = pipeline ? aggregate([doc], stages)[0] : applyUpdate(doc, change as Doc);
         } catch (error) {
           throw `Failed to update documents: ${String(error)}`;
         }

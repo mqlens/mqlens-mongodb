@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { Combobox } from '../ui/combobox';
 
 const options = [
@@ -87,5 +87,90 @@ describe('Combobox', () => {
     });
 
     expect(await screen.findByText('No collection matches')).toBeInTheDocument();
+  });
+
+  it('heads each group of options with its name', async () => {
+    render(
+      <Combobox
+        options={[
+          { value: '$match', label: '$match', group: 'Filtering' },
+          { value: '$group', label: '$group', group: 'Grouping' },
+        ]}
+        value="$match"
+        onChange={vi.fn()}
+        placeholder="Stage"
+        searchPlaceholder="Search stages…"
+        emptyMessage="No stage matches"
+        data-testid="box"
+      />
+    );
+    fireEvent.click(screen.getByTestId('box'));
+
+    expect(await screen.findByText('Filtering')).toBeInTheDocument();
+    expect(screen.getByText('Grouping')).toBeInTheDocument();
+  });
+
+  it('picks the best match on Enter even when a weaker one sits in an earlier group', async () => {
+    const onChange = vi.fn();
+    render(
+      <Combobox
+        options={[
+          { value: '$project', label: '$project', hint: 'Reshapes documents: include, exclude or compute fields', group: 'Filtering' },
+          { value: '$sort', label: '$sort', hint: 'Orders documents by one or more fields', group: 'Ordering' },
+        ]}
+        value="$project"
+        onChange={onChange}
+        placeholder="Stage"
+        searchPlaceholder="Search stages…"
+        emptyMessage="No stage matches"
+        data-testid="box"
+      />
+    );
+    fireEvent.click(screen.getByTestId('box'));
+    const input = await screen.findByPlaceholderText('Search stages…');
+    fireEvent.change(input, { target: { value: '$sort' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(onChange).toHaveBeenCalledWith('$sort');
+  });
+
+  describe('focus after the list closes', () => {
+    const renderFocusBox = (focusAfterChoose: () => void) => {
+      render(
+        <>
+          <Combobox
+            options={options}
+            value={null}
+            onChange={vi.fn()}
+            placeholder="All collections"
+            searchPlaceholder="Search collections…"
+            emptyMessage="No collection matches"
+            focusAfterChoose={focusAfterChoose}
+            data-testid="box"
+          />
+          <input data-testid="elsewhere" />
+        </>
+      );
+    };
+
+    it('hands focus on after a choice, instead of back to the trigger', async () => {
+      const focusAfterChoose = vi.fn(() => screen.getByTestId('elsewhere').focus());
+      renderFocusBox(focusAfterChoose);
+      fireEvent.click(screen.getByTestId('box'));
+      fireEvent.click(await screen.findByText('users'));
+
+      await waitFor(() => expect(focusAfterChoose).toHaveBeenCalledTimes(1));
+      expect(screen.getByTestId('elsewhere')).toHaveFocus();
+    });
+
+    it('returns focus to the trigger when closed without a choice', async () => {
+      const focusAfterChoose = vi.fn();
+      renderFocusBox(focusAfterChoose);
+      fireEvent.click(screen.getByTestId('box'));
+      fireEvent.keyDown(await screen.findByPlaceholderText('Search collections…'), { key: 'Escape' });
+
+      await waitFor(() => expect(screen.getByTestId('box')).toHaveFocus());
+      expect(focusAfterChoose).not.toHaveBeenCalled();
+    });
   });
 });

@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { SettingsView, MONGO_TOOLS_DIR_KEY } from '../SettingsModal';
 import { writeUpdateCheckSnapshot } from '../../lib/updateCheckState';
+import { DialogProvider } from '../dialogs/DialogProvider';
 
 const mockInvoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({
@@ -38,7 +39,7 @@ vi.mock('../../lib/vault', () => ({
 }));
 
 function renderSettings(props: Partial<ComponentProps<typeof SettingsView>> = {}) {
-  return render(<SettingsView {...props} />);
+  return render(<SettingsView {...props} />, { wrapper: DialogProvider });
 }
 
 async function openTab(tabId: string) {
@@ -194,6 +195,21 @@ describe('SettingsView Component', () => {
       expect(mockChangeVaultPassword).toHaveBeenCalledWith('oldpass', 'newpass');
     });
     expect(await screen.findByTestId('sec-msg')).toHaveTextContent('Master password changed');
+  });
+
+  it('resets the vault only after the in-app confirmation', async () => {
+    mockResetVault.mockResolvedValue(undefined);
+    const nativeConfirm = vi.spyOn(window, 'confirm').mockImplementation(() => { throw new Error('native window dialog used'); });
+    renderSettings();
+
+    await openTab('settings-tab-security');
+    fireEvent.click(await screen.findByTestId('sec-reset-btn'));
+    expect(await screen.findByTestId('dialog-title')).toHaveTextContent('Reset the vault?');
+    expect(mockResetVault).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('dialog-confirm'));
+
+    await waitFor(() => expect(mockResetVault).toHaveBeenCalled());
+    nativeConfirm.mockRestore();
   });
 
   it('shows error when new passwords do not match (H7)', async () => {
@@ -368,7 +384,7 @@ describe('SettingsView Component', () => {
   });
 
   it('opens the shortcuts tab when initialTab is shortcuts', async () => {
-    render(<SettingsView initialTab="shortcuts" />);
+    render(<SettingsView initialTab="shortcuts" />, { wrapper: DialogProvider });
     expect(await screen.findByTestId('shortcuts-group-zoom')).toBeInTheDocument();
   });
 
@@ -634,6 +650,38 @@ describe('SettingsView Component', () => {
       await openTab('settings-tab-mcp');
 
       await waitFor(() => expect(screen.queryByTestId('mcp-agent-prompt')).not.toBeInTheDocument());
+    });
+  });
+
+  it('toggles Behavior settings and persists them immediately', async () => {
+    renderSettings();
+    await openTab('settings-tab-behavior');
+
+    const expand = screen.getByTestId('behavior-expand-collections-toggle');
+    const convert = screen.getByTestId('behavior-auto-convert-objectid-toggle');
+    const idSearch = screen.getByTestId('behavior-default-id-search-toggle');
+    // Each switch is named by its label, for a screen reader and for a click
+    // on the label text.
+    expect(screen.getByRole('switch', { name: 'Expand collections when a database is opened' })).toBe(expand);
+    expect(screen.getByRole('switch', { name: 'Convert ObjectId-like strings automatically' })).toBe(convert);
+    expect(screen.getByRole('switch', { name: 'Treat a bare ObjectId as an _id search' })).toBe(idSearch);
+    expect(expand).toHaveAttribute('aria-checked', 'false');
+    expect(convert).toHaveAttribute('aria-checked', 'true');
+    expect(idSearch).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('behavior-page-size-select')).toHaveTextContent('50 documents');
+
+    fireEvent.click(expand);
+    fireEvent.click(idSearch);
+
+    await waitFor(() => expect(expand).toHaveAttribute('aria-checked', 'true'));
+    expect(idSearch).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('behavior-default-view-select')).toHaveTextContent('JSON');
+    expect(JSON.parse(localStorage.getItem('mqlens.behavior')!)).toEqual({
+      defaultViewMode: 'json',
+      pageSize: 50,
+      expandCollectionsOnDbOpen: true,
+      autoConvertObjectId: true,
+      defaultIdSearch: false,
     });
   });
 });

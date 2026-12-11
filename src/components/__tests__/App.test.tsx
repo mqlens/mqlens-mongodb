@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, within } from '@testing-library/react';
+import { pickStageOperator, stageOperatorPicker } from '../../test/pipeline';
 import { renderWithProviders } from '../../test/render-with-providers';
 import { resetUpdateTabStateDebounce } from '../../workspace/workspaceStore';
 import App, { closedTabSnapshot, tabLabelFor, tabTooltipFor, type QueryTab } from '../../App';
@@ -1434,6 +1435,79 @@ describe('App Component', () => {
     });
   });
 
+  it('offers no Undo for a save whose change a filter cannot guard, such as a dotted name', async () => {
+    mockInvoke.mockImplementation((cmd) => {
+      if (cmd === 'execute_mql_query') {
+        return Promise.resolve([JSON.stringify({ _id: '1', name: 'John Doe' })]);
+      }
+      if (cmd === 'update_document') return Promise.resolve(1);
+      return Promise.resolve([]);
+    });
+
+    const { fireEvent } = await import('@testing-library/react');
+
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+    expect(await screen.findByText(/"John Doe"/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByTestId('edit-doc-btn')[0]);
+    const input = await screen.findByTestId('document-json-input');
+    fireEvent.change(input, { target: { value: '{"_id":"1","name":"John Doe","a.b":1}' } });
+    fireEvent.click(screen.getByTestId('document-save-btn'));
+
+    expect(await screen.findByText(/Document saved in customers/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument();
+  });
+
+  it('undoes a saved edit from its toast by writing the old fields back', async () => {
+    const calls: any[] = [];
+    mockInvoke.mockImplementation((cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === 'execute_mql_query') {
+        return Promise.resolve([JSON.stringify({ _id: '1', name: 'John Doe', tier: 'free' })]);
+      }
+      if (cmd === 'update_document') return Promise.resolve(1);
+      return Promise.resolve([]);
+    });
+
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+    expect(await screen.findByText(/"John Doe"/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByTestId('edit-doc-btn')[0]);
+    const input = await screen.findByTestId('document-json-input');
+    // Changes one field, adds one and removes one.
+    fireEvent.change(input, { target: { value: '{"_id":"1","name":"Ada","vip":true}' } });
+    fireEvent.click(screen.getByTestId('document-save-btn'));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+
+    await waitFor(() => {
+      const updates = calls.filter((c) => c.cmd === 'update_document');
+      expect(updates).toHaveLength(2);
+      const [save, undo] = updates;
+      // The undo is the save run backwards: what was written is now the
+      // original, and the document as loaded is what to write.
+      // Only while what the save wrote is still there.
+      expect(JSON.parse(undo.args.filter)).toEqual({
+        _id: '1',
+        name: { $eq: 'Ada', $not: { $type: 'array' } },
+        vip: { $eq: true, $not: { $type: 'array' } },
+        tier: { $exists: false },
+      });
+      expect(JSON.parse(undo.args.original)).toEqual(JSON.parse(save.args.edited));
+      expect(JSON.parse(undo.args.edited)).toEqual({ _id: '1', name: 'John Doe', tier: 'free' });
+      expect(undo.args.projection).toBe(save.args.projection);
+      expect(screen.getByText(/Edit undone in customers/)).toBeInTheDocument();
+    });
+    // One step: the undo itself offers no undo.
+    expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument();
+  });
+
   // #326 review: an edit's failure and its pending save belong to the edit, not
   // to the dialog — the dialog is a view of whichever tab is active, so it
   // unmounts on the way to another tab and remounts on the way back. Kept in
@@ -1723,7 +1797,7 @@ describe('App Component', () => {
     // a stage the find-fallback path would silently drop.
     fireEvent.click(screen.getByTestId('mode-aggregate-tab'));
     const stage0 = screen.getByTestId('pipeline-stage-0');
-    fireEvent.change(stage0.querySelector('select')!, { target: { value: '$group' } });
+    pickStageOperator(stage0, '$group');
     fireEvent.change(stage0.querySelector('textarea')!, {
       target: { value: '{"_id":null,"count":{"$sum":1}}' },
     });
@@ -1806,6 +1880,75 @@ describe('App Component', () => {
       expect(run).toBeTruthy();
     });
     expect(await screen.findByText(/"VIP Vic"/)).toBeInTheDocument();
+    // The bar shows the query that ran, not the blank it mounted with before
+    // the default had loaded.
+    await waitFor(() => {
+      const filter = screen.getByTestId('query-filter-input') as HTMLTextAreaElement;
+      expect(JSON.parse(filter.value)).toEqual({ vip: true });
+    });
+  });
+
+  it('keeps a pinned aggregation with no stages an aggregation in the query bar', async () => {
+    // Saved with every stage disabled: the pipeline is empty, but what runs is
+    // still an aggregation, so the bar must not fall back to a find.
+    const calls: any[] = [];
+    mockInvoke.mockImplementation((cmd: string, args: any) => {
+      calls.push({ cmd, args });
+      if (cmd === 'load_collection_queries') {
+        return Promise.resolve({ saved: [], history: [], default: { queryType: 'aggregate', pipeline: [] } });
+      }
+      if (cmd === 'execute_aggregate') {
+        return Promise.resolve([JSON.stringify({ _id: '9', name: 'Agg Ada' })]);
+      }
+      return Promise.resolve([]);
+    });
+
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'execute_aggregate')).toBe(true));
+    expect(await screen.findByText(/"Agg Ada"/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId('query-filter-input')).not.toBeInTheDocument();
+      expect(screen.getByTestId('mode-aggregate-tab')).toHaveClass('border-primary');
+    });
+    expect(screen.queryByTestId('pipeline-stage-0')).not.toBeInTheDocument();
+  });
+
+  it('opens a pinned aggregation stored without a pipeline as an empty aggregation', async () => {
+    // A stored default can lack `pipeline` (hand-edited or older files). It
+    // runs as an empty aggregation, and the bar must show that instead of
+    // the collection failing to open.
+    const calls: any[] = [];
+    mockInvoke.mockImplementation((cmd: string, args: any) => {
+      calls.push({ cmd, args });
+      if (cmd === 'load_collection_queries') {
+        return Promise.resolve({ saved: [], history: [], default: { queryType: 'aggregate' } });
+      }
+      if (cmd === 'execute_aggregate') {
+        return Promise.resolve([JSON.stringify({ _id: '9', name: 'Agg Ada' })]);
+      }
+      return Promise.resolve([]);
+    });
+
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+
+    await waitFor(() => {
+      const run = calls.find((c) => c.cmd === 'execute_aggregate');
+      expect(run).toBeTruthy();
+      expect(run.args.pipeline).toBe('[]');
+    });
+    expect(await screen.findByText(/"Agg Ada"/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId('query-filter-input')).not.toBeInTheDocument();
+      expect(screen.getByTestId('mode-aggregate-tab')).toHaveClass('border-primary');
+    });
+    expect(screen.queryByTestId('pipeline-stage-0')).not.toBeInTheDocument();
   });
 
   it('opens the Import tab and starts a background import task', async () => {
@@ -5767,7 +5910,7 @@ describe('App Component', () => {
         fireEvent.pointerDown(screen.getByTestId('bulk-write-menu-btn'), { button: 0, pointerType: 'mouse' });
         fireEvent.click(screen.getByTestId('update-many-btn'));
         expect(
-          await screen.findByText('Dokument aktualisieren (Operatoren, z. B. {"$set": {...}}):'),
+          await screen.findByText('Dokument aktualisieren (Operatoren, z. B. {"$set": {...}}) oder Pipeline ([{"$set": {...}}]):'),
         ).toBeInTheDocument();
         expect(screen.getByTestId('update-many-submit')).toHaveTextContent('Aktualisieren');
       } finally {
@@ -6115,8 +6258,8 @@ describe('tab shortcuts', () => {
       fireEvent.keyDown(window, { key: 'T', code: 'KeyT', ctrlKey: true, shiftKey: true });
 
       const content = await screen.findByTestId('tab-content-new-conn-1.sales_db.orders');
-      const lastStageOp = within(content).getByTestId('pipeline-stage-1').querySelector('select')!;
-      expect(lastStageOp).toHaveValue(Object.keys(lastStage)[0]);
+      const lastStageOp = stageOperatorPicker(within(content).getByTestId('pipeline-stage-1'));
+      expect(lastStageOp).toHaveTextContent(Object.keys(lastStage)[0]);
       const ordersRun = (cmd: string) => () =>
         expect(mockInvoke).toHaveBeenCalledWith(cmd, expect.objectContaining({ collection: 'orders' }));
       await waitFor(ordersRun(reruns ? 'execute_aggregate' : 'execute_mql_query'));

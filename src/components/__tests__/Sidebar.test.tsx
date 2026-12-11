@@ -1257,6 +1257,57 @@ describe('Sidebar Component', () => {
     expect(screen.getByText('Validation Rules')).toBeInTheDocument();
   });
 
+  it('offers Indexes and Statistics in the collection menu', async () => {
+    mockInvoke.mockImplementation((cmd, args) => {
+      if (cmd === 'list_databases' && args.id === 'conn-1') return Promise.resolve(['sales_db']);
+      if (cmd === 'list_collections' && args.id === 'conn-1' && args.db === 'sales_db') {
+        return Promise.resolve([{ name: 'customers', type: 'collection' }]);
+      }
+      if (cmd === 'coll_stats') {
+        return Promise.resolve({ count: 1234, size: 1000, avgObjSize: 100, storageSize: 4096, nindexes: 2, totalIndexSize: 8192 });
+      }
+      return Promise.reject(new Error(`Unhandled mock: ${cmd}`));
+    });
+    const onOpenIndexes = vi.fn();
+
+    render(
+      <Sidebar
+        onSelectCollection={() => {}}
+        onSelectIndex={() => {}}
+        activeCollection={null}
+        activeConnections={[{ id: 'conn-1', name: 'Prod DB Server', uri: 'mongodb://localhost:27017' }]}
+        onOpenConnectionManager={() => {}}
+        onDisconnect={() => {}}
+        onOpenSettings={() => {}}
+        onOpenIndexes={onOpenIndexes}
+      />
+    );
+
+    fireEvent.click(await screen.findByText('sales_db'));
+    fireEvent.click(await screen.findByText('Collections'));
+    const collectionNode = await screen.findByText('customers');
+
+    fireEvent.contextMenu(collectionNode);
+    fireEvent.click(screen.getByText('Indexes'));
+    expect(onOpenIndexes).toHaveBeenCalledWith('conn-1', 'sales_db', 'customers');
+
+    fireEvent.contextMenu(collectionNode);
+    fireEvent.click(screen.getByText('Statistics'));
+    const card = await screen.findByTestId('coll-stats-card');
+    await waitFor(() => expect(card.textContent).toContain('sales_db.customers'));
+    expect(mockInvoke).toHaveBeenCalledWith('coll_stats', { id: 'conn-1', db: 'sales_db', collection: 'customers' });
+
+    // Opened on purpose, it stays when the pointer passes through it or over
+    // other rows, until dismissed.
+    fireEvent.mouseEnter(card);
+    fireEvent.mouseLeave(card);
+    fireEvent.mouseEnter(screen.getByText('sales_db'));
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(screen.getByTestId('coll-stats-card')).toHaveTextContent('sales_db.customers');
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('coll-stats-card')).toBeNull());
+  });
+
   it('hides Validation Rules for time-series collections but shows it for regular collections (#93)', async () => {
     mockInvoke.mockImplementation((cmd, args) => {
       if (cmd === 'list_databases' && args.id === 'conn-1') {
@@ -2533,5 +2584,69 @@ describe('Sidebar: monitoring with some of its reads blocked', () => {
     const serverNode = await screen.findByText('Remote Orders');
     fireEvent.contextMenu(serverNode.closest('div')!);
     expect(screen.getByRole('menuitem', { name: /Monitor/i })).not.toHaveAttribute('data-disabled');
+  });
+
+  describe('Settings → Behavior: expand collections when a database is opened', () => {
+    const openDatabase = async () => {
+      mockInvoke.mockImplementation((cmd) => {
+        if (cmd === 'list_databases') return Promise.resolve(['analytics']);
+        if (cmd === 'list_collections') {
+          return Promise.resolve([{ name: 'events', type: 'collection' }]);
+        }
+        return Promise.reject(new Error(`Unhandled: ${cmd}`));
+      });
+      render(
+        <Sidebar
+          onSelectCollection={() => {}}
+          onSelectIndex={() => {}}
+          activeCollection={null}
+          activeConnections={[{ id: 'conn-1', name: 'Mock DB', uri: 'mongodb://mock' }]}
+          onOpenConnectionManager={() => {}}
+          onDisconnect={() => {}}
+          onOpenSettings={() => {}}
+        />
+      );
+      fireEvent.click(await screen.findByText('analytics'));
+      await screen.findByText('Collections');
+    };
+
+    it('leaves the Collections folder closed by default', async () => {
+      await openDatabase();
+      await screen.findByText('(1)');
+      expect(screen.queryByText('events')).not.toBeInTheDocument();
+    });
+
+    it('opens the Collections folder for a database opened from its pinned shortcut', async () => {
+      localStorage.setItem('mqlens.behavior', JSON.stringify({ expandCollectionsOnDbOpen: true }));
+      localStorage.setItem(
+        'mqlens_pinned_collections',
+        JSON.stringify([{ kind: 'database', connectionName: 'Mock DB', db: 'analytics' }]),
+      );
+      mockInvoke.mockImplementation((cmd) => {
+        if (cmd === 'list_databases') return Promise.resolve(['analytics']);
+        if (cmd === 'list_collections') return Promise.resolve([{ name: 'events', type: 'collection' }]);
+        return Promise.reject(new Error(`Unhandled: ${cmd}`));
+      });
+      render(
+        <Sidebar
+          onSelectCollection={() => {}}
+          onSelectIndex={() => {}}
+          activeCollection={null}
+          activeConnections={[{ id: 'conn-1', name: 'Mock DB', uri: 'mongodb://mock' }]}
+          onOpenConnectionManager={() => {}}
+          onDisconnect={() => {}}
+          onOpenSettings={() => {}}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: /pinned/i }));
+      fireEvent.click(await screen.findByTestId(/^pinned-item-/));
+      expect(await screen.findByText('events')).toBeInTheDocument();
+    });
+
+    it('opens the Collections folder with the database when enabled', async () => {
+      localStorage.setItem('mqlens.behavior', JSON.stringify({ expandCollectionsOnDbOpen: true }));
+      await openDatabase();
+      expect(await screen.findByText('events')).toBeInTheDocument();
+    });
   });
 });

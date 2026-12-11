@@ -34,7 +34,7 @@ import {
   renameShellSession,
   retargetShellSessionDatabase,
 } from './lib/mongoshSession';
-import { DataGrid, type ViewMode, type ResultsTab } from './components/DataGrid';
+import { DataGrid, type ViewMode, type ResultsTab, type ColumnLayout } from './components/DataGrid';
 import { ConnectionManager } from './components/ConnectionManager';
 import { WatchPanel } from './components/WatchPanel';
 import { SettingsView, type SettingsTabId, MONGO_TOOLS_DIR_KEY } from './components/SettingsModal';
@@ -130,6 +130,9 @@ import { formatBytes } from './lib/format';
 import type { QueryCodeSpec } from './lib/queryCodeGen';
 import type { IndexSuggestion } from './lib/indexSuggestions';
 import { docToShell, shellToEjson } from './lib/shellDoc';
+import { undoBaseline, undoCondition } from './lib/undoEdit';
+import { readDocument, recordWriteHistory, type RestorePlan, type WriteHistoryEntry, type WriteOp } from './lib/writeHistory';
+import { CollectionHistoryDialog, type HistoryTarget } from './components/CollectionHistoryDialog';
 import { recordHistory, loadCollectionQueries, type SavedQueryBody } from './lib/queryStore';
 import { clearNamespaceIndex, loadNamespaceIndex, matchesNamespaceScope } from './lib/paletteIndex';
 import { CHECK_UPDATE_EVENT } from './components/UpdatePrompt';
@@ -143,6 +146,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { FolderCode, KeyRound, Radio, X, ChevronsRight, XSquare, Play, Settings, Terminal, Rocket, Download, Upload, Table2, Eye, HardDrive, Activity, Copy, Users, ListChecks, DatabaseBackup, DatabaseZap, ShieldCheck, ExternalLink, MoveRight, Wand2, Lock, ShieldAlert, ScrollText } from 'lucide-react';
 import logoMark from './assets/logo-mark.svg';
+import { getBehaviorSettings, useBehaviorSettings } from './lib/behaviorSettings';
 import { loadTabColors, saveTabColor, TAB_COLORS, tabColorCss, type TabColorId } from './lib/tabColors';
 
 /** An edit or insert in progress, with everything true of it while it lasts.
@@ -213,6 +217,10 @@ export interface QueryTab {
   // every run (#268). Keyed by column name, which is why this belongs to a tab
   // — a tab is one collection, and its columns are that collection's.
   columnWidths?: Record<string, number>;
+  // The table's column order, hidden columns and sort: kept on the tab for the
+  // same reason as the widths, since a tab that falls out of the keep-alive
+  // budget (#345) unmounts its grid.
+  columnLayout?: ColumnLayout;
   // An in-progress document edit belongs to the tab it was opened from, so it
   // survives a look at another tab and dies with this one (#277).
   documentEdit?: DocumentEdit;
@@ -220,6 +228,10 @@ export interface QueryTab {
   // so the builder can never observe a new revision beside a stale page size —
   // see DocumentViewer's pagerRequest prop.
   pagerRequest?: { limit: number; skip: number; revision: number };
+  // Bumped when App itself decides what the query bar shows (a pinned default
+  // or a saved query loaded on open). Part of the viewer's key, so the bar is
+  // rebuilt from the seeded builder state instead of keeping what it mounted with.
+  builderSeed?: number;
   // Pagination count state.
   totalCount?: number;
   countLoading?: boolean;
@@ -286,21 +298,30 @@ function rowsAreStoredDocuments(tab: {
 }
 
 const EMPTY_COLUMN_WIDTHS: Record<string, number> = {};
+const EMPTY_COLUMN_LAYOUT: ColumnLayout = {};
 
-const DEFAULT_QUERY = { filter: '{}', sort: '{}', projection: '{}', limit: 50, skip: 0 };
+/** The query a collection opens with. A function, not a constant: the page
+ *  size comes from Settings → Behavior and must be read when the tab opens. */
+const defaultQuery = () => ({
+  filter: '{}',
+  sort: '{}',
+  projection: '{}',
+  limit: getBehaviorSettings().pageSize,
+  skip: 0,
+});
 
 /** What "Reopen Closed Tab" keeps of a tab: where it pointed and how it was
  *  queried, never its results, plan or draft (up to 20 of them stay in memory). */
 export type ClosedTabSnapshot = Omit<
   QueryTab,
   | 'results' | 'loading' | 'error' | 'explainResult' | 'documentEdit' | 'pagerRequest'
-  | 'totalCount' | 'countLoading' | 'estimated' | 'initialShellCommand'
+  | 'builderSeed' | 'totalCount' | 'countLoading' | 'estimated' | 'initialShellCommand'
 >;
 
 export function closedTabSnapshot(tab: QueryTab): ClosedTabSnapshot {
   const {
     results, loading, error, explainResult, documentEdit, pagerRequest,
-    totalCount, countLoading, estimated, initialShellCommand, ...snapshot
+    builderSeed, totalCount, countLoading, estimated, initialShellCommand, ...snapshot
   } = tab;
   return snapshot;
 }
@@ -647,6 +668,8 @@ function activeTabHintFor(win: PersistedWindow, allTabs: PersistedTab[], t: TFun
 function Workspace() {
   const { toast, confirm, prompt } = useDialogs();
   const { t } = useTranslation('common');
+  // Settings → Behavior: the view a tab shows until it picks one of its own.
+  const { defaultViewMode } = useBehaviorSettings();
   // Command palette action titles/keywords live in `shell` alongside the
   // rest of the palette's copy (see src/locales/{en,de}/shell.json), not
   // `common` — a second hook since `t` above is bound to `common`.
@@ -668,6 +691,60 @@ function Workspace() {
   // to solve for `handleBuilderStateChange`. Mirrors `tabs` on every change,
   // in a layout effect for the reason given on `activeConnectionsRef` below.
   const tabsRef = useRef<QueryTab[]>(tabs);
+  // Which saved edit's Undo still works: only the latest (see undoEditAction).
+  const latestUndoRef = useRef(0);
+  // The tab of each Undo that is current or could come back (a refused save
+  // gives the one before it back). When a tab goes to another window, its
+  // edits go with it, so all of its Undos here retire for good.
+  // ponytail: one entry per save for the window's lifetime; prune if it matters.
+  const undoTabsRef = useRef(new Map<number, string>());
+  // The document each offered Undo restores (see docKey), so deleting it can
+  // retire that Undo and no other.
+  const undoDocsRef = useRef(new Map<number, string>());
+  const retireUndoForTab = (tabId: string) => {
+    for (const [token, id] of undoTabsRef.current) if (id === tabId) undoTabsRef.current.delete(token);
+  };
+  // The undo write in flight, if any: a save waits for it, so the save lands
+  // last and the undo cannot overwrite it.
+  const undoWriteRef = useRef<Promise<unknown>>(Promise.resolve());
+  // How many undo writes are out. A save made meanwhile was edited from the
+  // row as it was before the undo, so its own Undo would put back the wrong
+  // values: it gets none.
+  const undoInFlightRef = useRef(0);
+  // Each document write, and each Update Many on a collection, takes the next
+  // number in a sequence when it lands on the server, failed or not (a failed
+  // bulk update may have written part of it), and counts as out from when it
+  // is sent until the grid is refreshed after it. Each tab keeps the number
+  // current when its rows were last requested and arrived; each document
+  // dialog, the number when it opened. A row written after that, or while a
+  // write to it is out, may be from before that write, and an Undo made from
+  // it would put back stale values or erase the other write: the save gets
+  // none. Neither does one from a tab whose rows have not loaded since, or a
+  // dialog with no number here (from another window, or open across a rename).
+  // ponytail: entries for the window's lifetime; prune if it matters.
+  const writeSeqRef = useRef(0);
+  const lastWriteRef = useRef(new Map<string, number>());
+  const pendingWritesRef = useRef(new Map<string, number>());
+  const rowsLoadedAtRef = useRef(new Map<string, number>());
+  const writesAtOpenRef = useRef(new Map<string, number | null>());
+  const bulkKey = (tab: QueryTab) => `${tab.connectionId}\u0000${tab.db}\u0000${tab.collection}`;
+  const docKey = (tab: QueryTab, target: Record<string, any> | null | undefined) =>
+    `${bulkKey(tab)}\u0000${JSON.stringify(target?._id)}`;
+  const bump = (counts: Map<string, number>, key: string, by: number) => counts.set(key, (counts.get(key) ?? 0) + by);
+  const beginWrite = (key: string) => bump(pendingWritesRef.current, key, 1);
+  const writeLanded = (key: string) => lastWriteRef.current.set(key, ++writeSeqRef.current);
+  const endWrite = (key: string) => bump(pendingWritesRef.current, key, -1);
+  /** Whether `target` may have been written since `since`, or is being written. */
+  const writtenSince = (tab: QueryTab, target: Record<string, any> | null | undefined, since: number | null | undefined) =>
+    since == null ||
+    [docKey(tab, target), bulkKey(tab)].some(
+      (key) => (pendingWritesRef.current.get(key) ?? 0) > 0 || (lastWriteRef.current.get(key) ?? 0) > since
+    );
+  /** Taken as a tab's rows are requested; call what it returns once they arrive. */
+  const rowsRequested = (tabId: string) => {
+    const at = writeSeqRef.current;
+    return () => rowsLoadedAtRef.current.set(tabId, at);
+  };
   const documentEditFlushRef = useRef<(() => boolean) | null>(null);
   useLayoutEffect(() => {
     tabsRef.current = tabs;
@@ -834,6 +911,9 @@ function Workspace() {
     },
     []
   );
+  const handleColumnLayoutChange = useCallback((tabId: string, columnLayout: ColumnLayout) => {
+    setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, columnLayout } : t)));
+  }, []);
   const handleChatMessagesChange = useCallback((tabId: string, messages: ChatMessage[]) => {
     const prev = tabChatCache.current.get(tabId);
     tabChatCache.current.set(tabId, { ...prev, messages, isOpen: prev?.isOpen ?? false });
@@ -1593,6 +1673,7 @@ function Workspace() {
     try {
       if (def && def.queryType === 'aggregate') {
         const pipeline = (def.pipeline ?? []) as Record<string, unknown>[];
+        const loaded = rowsRequested(tabId);
         const resultStrs = await invoke<string[]>('execute_aggregate', {
           id: connectionId,
           database: dbName,
@@ -1601,6 +1682,7 @@ function Workspace() {
         });
         const parsedResults = resultStrs.map(s => JSON.parse(s));
         setTabs(prev => prev.map(t => t.id === tabId ? { ...t, results: parsedResults, loading: false, lastAggregate: pipeline } : t));
+        loaded();
         // History is best-effort: never surface an error after a successful run.
         recordHistory(connectionQueryKeyFor(connectionId), dbName, collName, {
           queryType: 'aggregate',
@@ -1612,10 +1694,11 @@ function Workspace() {
               filter: JSON.stringify(def.filter ?? {}),
               sort: JSON.stringify(def.sort ?? {}),
               projection: JSON.stringify(def.projection ?? {}),
-              limit: def.limit ?? 50,
+              limit: def.limit ?? getBehaviorSettings().pageSize,
               skip: def.skip ?? 0,
             }
-          : { filter: '{}', sort: '{}', projection: '{}', limit: 50, skip: 0 };
+          : defaultQuery();
+        const loaded = rowsRequested(tabId);
         const resultStrs = await invoke<string[]>('execute_mql_query', {
           id: connectionId,
           database: dbName,
@@ -1624,6 +1707,7 @@ function Workspace() {
         });
         const parsedResults = resultStrs.map(s => JSON.parse(s));
         setTabs(prev => prev.map(t => t.id === tabId ? { ...t, results: parsedResults, loading: false, lastQuery: q } : t));
+        loaded();
         // History is best-effort: never surface an error after a successful run.
         recordHistory(connectionQueryKeyFor(connectionId), dbName, collName, {
           queryType: 'find',
@@ -1681,7 +1765,7 @@ function Workspace() {
           loading: true,
           error: null,
           explainResult: null,
-          lastQuery: DEFAULT_QUERY,
+          lastQuery: defaultQuery(),
         };
         setTabs(prev => [...prev, newTab as QueryTab]);
       } else {
@@ -1699,6 +1783,33 @@ function Workspace() {
         } catch {
           def = null;
         }
+      }
+      // The viewer mounted with a blank bar before the default was known (it
+      // loads asynchronously). Show the query that is about to run, so the
+      // results on screen never disagree with the fields above them.
+      if (def) {
+        const json = (v: unknown) => JSON.stringify(v ?? {}, null, 2);
+        // An aggregation saved with every stage disabled has an empty
+        // pipeline. It still runs as an aggregation, so it stays one in the
+        // bar: `builderStateFromQueryTab` alone reads "no stages" as a find.
+        // A stored aggregation may lack `pipeline`; it runs as an empty one
+        // (see `loadTabResults`), so it is seeded as one.
+        const pipeline = def.queryType === 'aggregate' ? def.pipeline ?? [] : [];
+        const seeded: BuilderState = def.queryType === 'aggregate'
+          ? {
+              ...builderStateFromQueryTab(undefined, pipeline),
+              queryMode: 'aggregate',
+              ...(pipeline.length === 0 && { stages: [] }),
+            }
+          : builderStateFromQueryTab({
+              filter: json(def.filter),
+              sort: json(def.sort),
+              projection: json(def.projection),
+              limit: def.limit ?? 50,
+              skip: def.skip ?? 0,
+            });
+        handleBuilderStateChange(tabId, seeded);
+        setTabs(prev => prev.map(t => t.id === tabId ? { ...t, builderSeed: (t.builderSeed ?? 0) + 1 } : t));
       }
       await loadTabResults(tabId, connectionId, dbName, collName, def);
     } else {
@@ -1743,7 +1854,7 @@ function Workspace() {
       loading: true,
       error: null,
       explainResult: null,
-      lastQuery: src.lastQuery ?? DEFAULT_QUERY,
+      lastQuery: src.lastQuery ?? defaultQuery(),
       lastAggregate: src.lastAggregate,
     };
     setTabs((prev) => [...prev, newTab]);
@@ -2420,6 +2531,12 @@ function Workspace() {
     oldName: string,
     newName: string
   ) => {
+    // An Undo would write to the old name. The new name has no write counts
+    // yet, so an open dialog's stamp could match again: dialogs lose theirs.
+    // ponytail: retires every Undo and every dialog's stamp, not only those
+    // for this collection.
+    latestUndoRef.current++;
+    writesAtOpenRef.current.clear();
     const renameTab = (tab: QueryTab): QueryTab => {
       if (tab.connectionId !== connectionId || tab.db !== dbName || tab.collection !== oldName) {
         return tab;
@@ -2500,6 +2617,8 @@ function Workspace() {
   };
 
   const handleDatabaseRenamed = (connectionId: string, oldName: string, newName: string) => {
+    latestUndoRef.current++; // as in handleCollectionRenamed
+    writesAtOpenRef.current.clear();
     const renameTab = (tab: QueryTab): QueryTab => {
       if (tab.connectionId !== connectionId || tab.db !== oldName) {
         return tab;
@@ -3151,12 +3270,14 @@ function Workspace() {
   const handleDetachTab = async (tabId: string) => {
     if (!(await readyForWindowChange(tabId))) return;
     lockTabForWindowChange(tabId);
+    retireUndoForTab(tabId);
     detachTabToNewWindow(toProfileSpaceId(tabId, activeConnections));
   };
 
   const handleMoveTab = async (tabId: string, targetWindowId: string) => {
     if (!(await readyForWindowChange(tabId))) return;
     lockTabForWindowChange(tabId);
+    retireUndoForTab(tabId);
     moveTabToWindow(toProfileSpaceId(tabId, activeConnections), targetWindowId);
     // Final whole-branch review, Fix 4(b): the "Move to <window>" list is
     // built from `lastWorkspaceRef` (the last-known cross-window document),
@@ -3583,6 +3704,7 @@ function Workspace() {
     setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, loading: true, error: null, resultsTab: 'results' } : t));
 
     try {
+      const loaded = rowsRequested(tab.id);
       const resultStrs = await invoke<string[]>('execute_mql_query', {
         id: tab.connectionId,
         database: tab.db,
@@ -3596,6 +3718,7 @@ function Workspace() {
 
       const parsedResults = resultStrs.map(s => JSON.parse(s));
       setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, results: parsedResults, loading: false, lastQuery: query, lastAggregate: undefined } : t));
+      loaded();
       // `lastAggregate: null` (not omitted) explicitly clears any
       // previously-mirrored aggregate on the backend tab, matching the
       // local `lastAggregate: undefined` above.
@@ -3695,6 +3818,7 @@ function Workspace() {
     setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, loading: true, error: null, resultsTab: 'results' } : t));
 
     try {
+      const loaded = rowsRequested(tab.id);
       const resultStrs = await invoke<string[]>('execute_aggregate', {
         id: tab.connectionId,
         database: tab.db,
@@ -3705,6 +3829,7 @@ function Workspace() {
 
       const parsedResults = resultStrs.map(s => JSON.parse(s));
       setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, results: parsedResults, loading: false, lastAggregate: pipeline } : t));
+      loaded();
       mirrorUpdateTabState(tab.id, activeConnections, { lastAggregate: pipeline });
       recordHistory(connectionQueryKeyFor(tab.connectionId), tab.db, tab.collection, {
         queryType: 'aggregate',
@@ -3715,11 +3840,27 @@ function Workspace() {
     }
   };
 
+  // A stage preview in the aggregation builder: runs the pipeline and hands the
+  // rows back, leaving the tab's results, history and last query alone. The
+  // builder never previews a $out/$merge stage, and MongoDB refuses one that
+  // is not last, so a preview cannot write.
+  const handlePreviewAggregate = async (tab: QueryTab, pipeline: Record<string, unknown>[]) => {
+    const rows = await invoke<string[]>('execute_aggregate', {
+      id: tab.connectionId,
+      database: tab.db,
+      collection: tab.collection,
+      pipeline: JSON.stringify(pipeline),
+      confirmed: false,
+    });
+    return rows.map(s => JSON.parse(s));
+  };
+
   // Re-run a tab's last query — used to refresh the grid after a document write.
   const refreshTabResults = async (tab: QueryTab) => {
     try {
       // An aggregate view refreshes by re-running its pipeline; otherwise re-run the find.
       if (tab.lastAggregate) {
+        const loaded = rowsRequested(tab.id);
         const resultStrs = await invoke<string[]>('execute_aggregate', {
           id: tab.connectionId,
           database: tab.db,
@@ -3728,9 +3869,11 @@ function Workspace() {
         });
         const parsedResults = resultStrs.map(s => JSON.parse(s));
         setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, results: parsedResults } : t));
+        loaded();
         return;
       }
-      const query = tab.lastQuery || DEFAULT_QUERY;
+      const query = tab.lastQuery || defaultQuery();
+      const loaded = rowsRequested(tab.id);
       const resultStrs = await invoke<string[]>('execute_mql_query', {
         id: tab.connectionId,
         database: tab.db,
@@ -3743,6 +3886,7 @@ function Workspace() {
       });
       const parsedResults = resultStrs.map(s => JSON.parse(s));
       setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, results: parsedResults } : t));
+      loaded();
     } catch (err: any) {
       setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, error: String(err) } : t));
     }
@@ -3942,6 +4086,7 @@ function Workspace() {
               .map((id) => toLiveSpaceId(id, connections))
           );
           leavingIds.forEach((id) => {
+            retireUndoForTab(id);
             tabBuilderStateCache.current.delete(id);
             parkPendingReply(id);
             tabChatCache.current.delete(id);
@@ -4270,6 +4415,10 @@ function Workspace() {
       error: null,
       saving: false,
     };
+    writesAtOpenRef.current.set(
+      opened.id,
+      writtenSince(tab, edit.targetDoc, rowsLoadedAtRef.current.get(tab.id)) ? null : writeSeqRef.current
+    );
     setTabs(prev => prev.map(t => (t.id === tab.id ? { ...t, documentEdit: opened } : t)));
   };
   /** Ends whatever edit this tab has open — the user's own Cancel, where what
@@ -4564,16 +4713,84 @@ function Workspace() {
     )
       return;
     try {
-      await invoke('delete_document', {
+      const before = await readDocument(tab, doc._id).catch(() => null); // as in writeDocumentUpdate
+      const deleted = await invoke<number>('delete_document', {
         id: tab.connectionId,
         database: tab.db,
         collection: tab.collection,
         filter: JSON.stringify({ _id: doc._id }),
       });
+      if (deleted > 0 && before !== null) {
+        await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
+          op: 'delete',
+          id: JSON.stringify(doc._id),
+          doc: before,
+        });
+      }
+      // A document inserted since with the same _id and the saved values would
+      // match that document's Undo: deleting it retires the Undo.
+      if (undoDocsRef.current.get(latestUndoRef.current) === docKey(tab, doc)) latestUndoRef.current++;
       await refreshTabResults(tab);
       toast(t('toast.documentDeletedFrom', { collection: tab.collection }), 'success', { title: t('toast.deletedTitle') });
     } catch (err: any) {
       toast(t('toast.failedToDeleteDocument', { detail: err }), 'error');
+    }
+  };
+
+  /** The key a collection's History is kept under: none for the sample
+   *  connection, which drops every write while reporting some done. */
+  const historyKeyFor = (connectionId: string): string => {
+    const uri = activeConnections.find((c) => c.id === connectionId)?.uri ?? '';
+    return connectionId.startsWith('mock') || uri.startsWith('mongodb://mock') ? '' : connectionQueryKeyFor(connectionId);
+  };
+
+  // A collection's History, opened from its sidebar menu.
+  const [historyTarget, setHistoryTarget] = useState<HistoryTarget | null>(null);
+  const handleOpenHistory = (connectionId: string, db: string, collection: string) =>
+    setHistoryTarget({ connectionId, db, collection, connectionName: historyKeyFor(connectionId) });
+
+  /** History's Restore: confirmed, then written as an Undo is (see
+   *  undoEditAction), guarded by `plan` against the document the diff showed. */
+  const restoreFromHistory = async (ns: HistoryTarget, entry: WriteHistoryEntry, plan: RestorePlan) => {
+    if (plan.kind !== 'insert' && plan.kind !== 'update') return;
+    const confirmed = await confirm({
+      title: t('documents:history.confirm.title'),
+      message: t('documents:history.confirm.body', { id: docToShell(JSON.parse(entry.id)), collection: ns.collection }),
+      confirmLabel: t('documents:history.restore'),
+    });
+    if (!confirmed) return;
+    // An Undo offered before this would write its values over the restored ones.
+    latestUndoRef.current++;
+    // Registered like a save, through the refresh, so the namespace is not
+    // renamed or dropped while the write is out.
+    const editId = `restore:${crypto.randomUUID()}`;
+    setPendingSaves(prev => [...prev, { editId, tabId: '', connectionId: ns.connectionId, db: ns.db, collection: ns.collection }]);
+    // As docKey names this document.
+    const written = `${ns.connectionId}\u0000${ns.db}\u0000${ns.collection}\u0000${entry.id}`;
+    beginWrite(written);
+    try {
+      await undoWriteRef.current;
+      let modified = 1;
+      if (plan.kind === 'insert') {
+        await invoke('insert_document', { id: ns.connectionId, database: ns.db, collection: ns.collection, document: plan.document })
+          .finally(() => writeLanded(written));
+        // A re-insert has no document from before it.
+        await recordWriteHistory(ns.connectionName, ns.db, ns.collection, { op: 'restore', id: entry.id, doc: null });
+      } else {
+        // The _id as the entry names it, as the grid does: the read document
+        // has it in canonical form ({"$numberInt": "7"}), which would track and
+        // record this write under another name.
+        modified = await writeDocumentUpdate(ns, { _id: JSON.parse(entry.id) }, plan.edited, plan.condition, 'restore', plan.original)
+          .finally(() => writeLanded(written));
+      }
+      for (const tab of collectionTabsMatching(tabsRef.current, ns)) await refreshTabResults(tab);
+      if (modified === 0) toast(t('toast.restoreChanged'), 'info');
+      else toast(t('toast.restoredIn', { collection: ns.collection }), 'success', { title: t('toast.restoredTitle') });
+    } catch (err: any) {
+      toast(t('toast.restoreFailed', { detail: err?.message || err }), 'error');
+    } finally {
+      endWrite(written);
+      setPendingSaves(prev => prev.filter(p => p.editId !== editId));
     }
   };
 
@@ -4647,6 +4864,15 @@ function Workspace() {
         filter,
         confirmed,
       });
+      // Listed without its documents: there could be any number of them.
+      await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
+        op: 'deleteMany',
+        id: '',
+        doc: null,
+        filter,
+      });
+      // As in handleDeleteDocument, for any document of this collection.
+      if (undoDocsRef.current.get(latestUndoRef.current)?.startsWith(`${bulkKey(tab)}\u0000`)) latestUndoRef.current++;
       await refreshTabResults(tab);
       toast(t('toast.deletedDocuments', { count: deleted }), 'success', { title: t('toast.deletedTitle') });
     } catch (err: any) {
@@ -4697,16 +4923,35 @@ function Workspace() {
         if (!ok) return;
         confirmed = true;
       }
-      const modified = await invoke<number>('update_many', {
-        id: tab.connectionId,
-        database: tab.db,
-        collection: tab.collection,
-        filter,
-        update,
-        confirmed,
-      });
-      await refreshTabResults(tab);
-      toast(t('toast.modifiedDocuments', { count: modified }), 'success', { title: t('toast.updatedTitle') });
+      // An update can change what an Undo would write back by `_id`, so it
+      // retires the Undo, and lands after an undo still being written.
+      // Not given back if the update fails: a bulk update is not atomic, and
+      // may have written some documents before it stopped.
+      latestUndoRef.current++;
+      const written = bulkKey(tab);
+      beginWrite(written);
+      try {
+        await undoWriteRef.current;
+        const modified = await invoke<number>('update_many', {
+          id: tab.connectionId,
+          database: tab.db,
+          collection: tab.collection,
+          filter,
+          update,
+          confirmed,
+        }).finally(() => writeLanded(written));
+        // As Delete Many is.
+        await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
+          op: 'updateMany',
+          id: '',
+          doc: null,
+          filter,
+        });
+        await refreshTabResults(tab);
+        toast(t('toast.modifiedDocuments', { count: modified }), 'success', { title: t('toast.updatedTitle') });
+      } finally {
+        endWrite(written);
+      }
     } catch (err: any) {
       toast(t('toast.updateFailed', { detail: err?.message || err }), 'error');
     }
@@ -4769,11 +5014,30 @@ function Workspace() {
       return;
     }
 
-    await writeDocumentUpdate(tab, edit.targetDoc, json);
-    const savedIn = tabHoldingEdit(edit.id) ?? tab;
-    closeEditById(edit.id);
-    await refreshTabResults(savedIn);
-    toast(t('toast.documentSavedIn', { collection }), 'success', { title: t('toast.savedTitle') });
+    const undo = beginUndoableSave(tab.id);
+    const writesAtOpen = writesAtOpenRef.current.get(edit.id);
+    const racedUndo = undoInFlightRef.current > 0 || writtenSince(tab, edit.targetDoc, writesAtOpen);
+    await undoWriteRef.current;
+    let savedIn = tab;
+    const written = docKey(tab, edit.targetDoc);
+    beginWrite(written);
+    try {
+      try {
+        await writeDocumentUpdate(tab, edit.targetDoc, json).finally(() => writeLanded(written));
+      } catch (err) {
+        undo.refused();
+        throw err;
+      }
+      savedIn = tabHoldingEdit(edit.id) ?? tab;
+      closeEditById(edit.id);
+      await refreshTabResults(savedIn);
+    } finally {
+      endWrite(written);
+    }
+    toast(t('toast.documentSavedIn', { collection }), 'success', {
+      title: t('toast.savedTitle'),
+      action: racedUndo ? undefined : undoEditAction(undo.token, tab, savedIn.id, edit.targetDoc, json),
+    });
   };
 
   /** Saves one value edited in place in the results grid. Rejects, after a
@@ -4788,21 +5052,129 @@ function Workspace() {
       ...prev,
       { editId, tabId: tab.id, connectionId: tab.connectionId, db: tab.db, collection: tab.collection },
     ]);
+    const undo = beginUndoableSave(tab.id);
+    // Or while another write to it is out: the row shown is from before it.
+    const racedUndo = undoInFlightRef.current > 0 || writtenSince(tab, doc, rowsLoadedAtRef.current.get(tab.id));
+    const written = docKey(tab, doc);
+    beginWrite(written);
     try {
       try {
-        await writeDocumentUpdate(tab, doc, shellToEjson(docToShell(edited)));
+        await undoWriteRef.current;
+        await writeDocumentUpdate(tab, doc, shellToEjson(docToShell(edited))).finally(() => writeLanded(written));
       } catch (err: any) {
+        undo.refused();
         toast(t('toast.updateFailed', { detail: err?.message || err }), 'error');
         throw err;
       }
       await refreshTabResults(tab);
-      toast(t('toast.documentSavedIn', { collection: tab.collection }), 'success', { title: t('toast.savedTitle') });
+      toast(t('toast.documentSavedIn', { collection: tab.collection }), 'success', {
+        title: t('toast.savedTitle'),
+        action: racedUndo ? undefined : undoEditAction(undo.token, tab, tab.id, doc, shellToEjson(docToShell(edited))),
+      });
     } finally {
+      endWrite(written);
       setPendingSaves(prev => prev.filter(s => s.editId !== editId));
     }
   };
 
-  const writeDocumentUpdate = async (tab: QueryTab, target: Record<string, any> | null | undefined, json: string) => {
+  /** The Undo button on a saved edit's toast. It runs the same field-level
+   *  write backwards: what was saved is the original, and the document as it
+   *  was loaded is the edit, so changed fields go back, added ones are removed
+   *  and removed ones return.
+   *
+   *  - The write uses `tab`, the one the save itself was written with, so its
+   *    projection is the one the edit was made under. The refresh uses the tab
+   *    with `liveTabId` as it is now, so a query run since then is the one
+   *    re-run.
+   *  - One step only: `token` is taken when a save starts, so a later save
+   *    retires every earlier Undo as soon as it is sent, before it lands.
+   *    Otherwise an older Undo would write its old values over the newer save.
+   *    The undo's own toast has no Undo. */
+  /** Retires every earlier Undo as the save is sent. A save the server
+   *  refuses changed nothing, so it gives the Undo before it back, unless
+   *  another save has started since. */
+  const beginUndoableSave = (tabId: string) => {
+    const previous = latestUndoRef.current;
+    const token = ++latestUndoRef.current;
+    undoTabsRef.current.set(token, tabId);
+    return {
+      token,
+      refused: () => {
+        if (latestUndoRef.current === token) latestUndoRef.current = previous;
+      },
+    };
+  };
+
+  const undoEditAction = (
+    token: number,
+    tab: QueryTab,
+    liveTabId: string,
+    before: Record<string, any> | null | undefined,
+    savedJson: string
+  ) => {
+    // Only while the saved values are still there: anything else that changed
+    // them since, which this window may not have seen (another window or
+    // client, a delete, a drop), leaves the write matching nothing, rather
+    // than old values written over newer ones. A change a filter cannot guard
+    // gets no Undo.
+    const restored = shellToEjson(docToShell(before));
+    const saved = JSON.parse(savedJson);
+    const condition = undoCondition(saved, JSON.parse(restored));
+    if (condition === null) return undefined;
+    undoDocsRef.current.set(token, docKey(tab, before));
+    return {
+      label: t('toast.undo'),
+      onClick: async () => {
+        if (token !== latestUndoRef.current || !undoTabsRef.current.has(token)) {
+          toast(t('toast.undoSuperseded'), 'info');
+          return;
+        }
+        latestUndoRef.current++;
+        // Registered like a save, through the refresh, so the namespace is
+        // not renamed or dropped while the write is out.
+        const editId = `undo:${crypto.randomUUID()}`;
+        setPendingSaves(prev => [
+          ...prev,
+          { editId, tabId: liveTabId, connectionId: tab.connectionId, db: tab.db, collection: tab.collection },
+        ]);
+        undoInFlightRef.current++;
+        const written = docKey(tab, before);
+        beginWrite(written);
+        try {
+          const write = writeDocumentUpdate(tab, undoBaseline(saved, before ?? {}), restored, condition, 'undo').finally(
+            () => writeLanded(written)
+          );
+          undoWriteRef.current = write.catch(() => {});
+          const modified = await write;
+          const live = tabsRef.current.find((x) => x.id === liveTabId);
+          if (live) await refreshTabResults(live);
+          if (modified === 0) toast(t('toast.undoSuperseded'), 'info');
+          else toast(t('toast.editUndoneIn', { collection: tab.collection }), 'success', { title: t('toast.undoneTitle') });
+        } catch (err: any) {
+          toast(t('toast.undoFailed', { detail: err?.message || err }), 'error');
+        } finally {
+          endWrite(written);
+          undoInFlightRef.current--;
+          setPendingSaves(prev => prev.filter(p => p.editId !== editId));
+        }
+      },
+    };
+  };
+
+  /** Resolves to how many documents changed. `condition` narrows the `_id` filter.
+   *  A write that changed the document goes in its collection's History, as
+   *  `op`, with the whole document as it was just before. */
+  const writeDocumentUpdate = async (
+    tab: Pick<QueryTab, 'connectionId' | 'db' | 'collection' | 'lastQuery' | 'lastAggregate'>,
+    target: Record<string, any> | null | undefined,
+    json: string,
+    condition: Record<string, unknown> = {},
+    op: WriteOp = 'edit',
+    // Restore's: the current document exactly as `read_document` returned it,
+    // the same form as `json`. Converting it would turn an unchanged 2.0 into
+    // 2 on this side only, and the backend would write that field unguarded.
+    originalJson?: string
+  ): Promise<number> => {
     if (!target || target._id === undefined) {
       // A row shown without its `_id` would update by an empty filter. The
       // message is user-facing: the document dialog shows it in its error
@@ -4813,11 +5185,13 @@ function Workspace() {
     // the fields that changed. The grid may be showing a projection, and saving
     // that partial view as a replacement deleted everything else (#275).
     // `docToShell` on both sides means they go through the identical parse path.
-    await invoke('update_document', {
+    // Best effort: a failed read loses the History entry, never the write.
+    const before = await readDocument(tab, target._id).catch(() => null);
+    const modified = await invoke<number>('update_document', {
       id: tab.connectionId,
       database: tab.db,
       collection: tab.collection,
-      filter: JSON.stringify({ _id: target._id }),
+      filter: JSON.stringify({ _id: target._id, ...condition }),
       // Must be EJSON, not shell text: the backend parses both sides with strict
       // `serde_json`, and DocumentEditModal already converts the editor contents
       // with `shellToEjson` before calling onSave — so sending shell here failed
@@ -4825,7 +5199,7 @@ function Workspace() {
       // same docToShell → shellToEjson pipeline also makes an unedited save
       // produce byte-identical sides, so the diff cannot report a change that came
       // from serialization rather than from the user.
-      original: shellToEjson(docToShell(target)),
+      original: originalJson ?? shellToEjson(docToShell(target)),
       edited: json,
       // The projection the row came back under, so the backend knows which parts
       // of `original` are complete: `{"address": 1}` includes the whole
@@ -4840,6 +5214,14 @@ function Workspace() {
         ? (pipelineYieldsWholeDocuments(tab.lastAggregate) ? '{}' : null)
         : (tab.lastQuery?.projection ?? '{}'),
     });
+    if (modified > 0 && before !== null) {
+      await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
+        op,
+        id: JSON.stringify(target._id),
+        doc: before,
+      });
+    }
+    return modified;
   };
 
   const handleExplainQuery = async (tab: QueryTab, filter: string): Promise<string> => {
@@ -4968,7 +5350,7 @@ function Workspace() {
           const connectionUser = activeConnection ? usernameFromUri(activeConnection.uri) : '';
           return (
             <DocumentViewer
-              key={tab.id}
+              key={`${tab.id}:${tab.builderSeed ?? 0}`}
               connectionId={tab.connectionId}
               connectionName={connectionName}
               queryStoreKey={connectionQueryKeyFor(tab.connectionId)}
@@ -4991,6 +5373,7 @@ function Workspace() {
               onAIChatIdChange={(chatId) => handleAIChatIdChange(tab.id, chatId)}
               onExecute={q => handleExecuteQuery(tab, q)}
               onExecuteAggregate={isCommandBlocked(tab.connectionId, 'execute_aggregate') ? undefined : pipeline => handleExecuteAggregate(tab, pipeline)}
+              onPreviewAggregate={isCommandBlocked(tab.connectionId, 'execute_aggregate') ? undefined : pipeline => handlePreviewAggregate(tab, pipeline)}
               aggregateBlocked={isCommandBlocked(tab.connectionId, 'execute_aggregate')}
               onExplain={filter => handleExplainQuery(tab, filter)}
               onExplainAggregate={pipeline => handleExplainAggregate(tab, pipeline)}
@@ -5040,13 +5423,15 @@ function Workspace() {
                     estimated={tab.estimated}
                     countLoading={tab.countLoading}
                     skip={tab.lastQuery?.skip ?? 0}
-                    limit={tab.lastQuery?.limit ?? 50}
-                    viewMode={tab.viewMode ?? 'json'}
+                    limit={tab.lastQuery?.limit ?? getBehaviorSettings().pageSize}
+                    viewMode={tab.viewMode ?? defaultViewMode}
                     onViewModeChange={(mode) => handleViewModeChange(tab.id, mode)}
                     activeTab={tab.resultsTab ?? 'results'}
                     onActiveTabChange={(t) => handleResultsTabChange(tab.id, t)}
                     columnWidths={tab.columnWidths ?? EMPTY_COLUMN_WIDTHS}
                     onColumnWidthsChange={(w) => handleColumnWidthsChange(tab.id, w)}
+                    columnLayout={tab.columnLayout ?? EMPTY_COLUMN_LAYOUT}
+                    onColumnLayoutChange={(l) => handleColumnLayoutChange(tab.id, l)}
                     onCreateSuggestedIndex={s => handleCreateSuggestedIndex(tab, s)}
                     {...(!tab.lastAggregate ? {
                       onPageChange: (newSkip: number) => handlePageChange(tab, newSkip),
@@ -5410,6 +5795,7 @@ function Workspace() {
           onCreateIndex={handleOpenIndexModalForCreate}
           onDeleteIndex={handleDeleteIndex}
           onOpenIndexes={handleOpenIndexesTab}
+          onOpenHistory={handleOpenHistory}
           onOpenShell={handleOpenShell}
           onWatchCollection={handleOpenWatch}
           onOpenMonitoring={handleOpenMonitoringTab}
@@ -5546,6 +5932,14 @@ function Workspace() {
             onClose={() => setUpdateManyTarget(null)}
             onSubmit={runUpdateMany}
           />
+
+          {historyTarget && (
+            <CollectionHistoryDialog
+              target={historyTarget}
+              onClose={() => setHistoryTarget(null)}
+              onRestore={(entry, plan) => restoreFromHistory(historyTarget, entry, plan)}
+            />
+          )}
 
           <UpdatePrompt />
           <WhatsNew version={appVersion} />
