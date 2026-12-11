@@ -626,7 +626,8 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
       // A changed field name an update operator can't address is saved by
       // replacing the document, which the backend does only when it was loaded whole.
       const next = 'replace' in plan ? structuredClone(after) : applyUpdate(found.docs[at], plan.update);
-      if (jsonEqual(next, found.docs[at])) return wrote(0);
+      // findAndModify reports the match, not a change, as the backend does.
+      if (jsonEqual(next, found.docs[at])) return wrote(1, found.docs[at]);
       // MongoDB refuses an update the validator rejects, one its indexes can't key,
       // or one that gives a unique index a key another document has, and changes nothing.
       const refusal =

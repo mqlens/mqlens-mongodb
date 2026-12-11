@@ -312,6 +312,22 @@ test.describe('Collection History', () => {
     expect(recorded.map((e) => [e.op, e.id])).toEqual([['edit', '7'], ['restore', '7']]);
   });
 
+  // The write matches even when another client already wrote the same value
+  // (findAndModify reports a match, not a change), so it is listed.
+  test('lists an edit whose value another client had already written', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await view(page).getByRole('button', { name: 'Table', exact: true }).click();
+    await changeBehind(page, '603d779f4f102e3a105c3121', 'email', 'robert@example.com');
+    await view(page).getByText('bob@example.com', { exact: true }).dblclick();
+    await editor(page).fill('"robert@example.com"');
+    await editor(page).press('Enter');
+    await expect(view(page).getByText('robert@example.com', { exact: true })).toBeVisible();
+
+    await openHistory(page);
+    await expect(entries(page)).toHaveCount(1);
+    await expect(entries(page).first()).toContainText('Edit');
+  });
+
   test('says when a collection has no history yet', async ({ app, page }) => {
     await openCustomers(app, page);
     await openHistory(page);
