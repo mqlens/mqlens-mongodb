@@ -619,6 +619,10 @@ mod tests {
     static KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(random_key);
     static NEW_KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(random_key);
 
+    fn random_password() -> String {
+        random_key().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     // History is read and written under the vault-operation lock, which a
     // password change and a reset hold from start to finish, in any MQLens
     // process: none of its files is written under a key they replace (#625 review).
@@ -629,9 +633,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let meta_path = dir.join("vault.json");
-        let meta = crate::connections::build_vault_meta("pw", crate::vault::KdfParams { m_kib: 8, t: 1, p: 1 }).unwrap();
+        let password = random_password();
+        let meta = crate::connections::build_vault_meta(&password, crate::vault::KdfParams { m_kib: 8, t: 1, p: 1 }).unwrap();
         std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
-        let key = crate::connections::unlock_key(&meta, "pw").unwrap();
+        let key = crate::connections::unlock_key(&meta, &password).unwrap();
 
         let held = crate::connections::lock_vault_for_write(&meta_path).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -653,7 +658,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let meta_path = dir.join("vault.json");
-        let meta = crate::connections::build_vault_meta("new", crate::vault::KdfParams { m_kib: 8, t: 1, p: 1 }).unwrap();
+        let meta = crate::connections::build_vault_meta(&random_password(), crate::vault::KdfParams { m_kib: 8, t: 1, p: 1 }).unwrap();
         std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
         let mut ran = false;
         let stale = with_write_history_key(&meta_path, || Ok(*KEY), |_| {
