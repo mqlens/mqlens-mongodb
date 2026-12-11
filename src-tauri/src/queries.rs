@@ -283,7 +283,9 @@ pub const WRITE_HISTORY_CAP: usize = 500;
 
 /// write_history/<sha256 of the namespace>.json, one file per collection, so
 /// a save rewrites only its own collection's before-images, and any
-/// connection, database or collection name makes a valid file name.
+/// connection, database or collection name makes a valid file name. Each file
+/// holds whole documents, so it is encrypted under the vault key like the
+/// vault's other data: a password change re-encrypts it and a reset removes it.
 // ponytail: a whole file rewrite per write, up to 500 whole documents; move to
 // an append log if large documents make saves slow.
 pub fn write_history_path(
@@ -295,9 +297,54 @@ pub fn write_history_path(
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(format!("{connection_name}\u{0}{db}\u{0}{collection}").as_bytes());
     let name: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    config_dir
-        .join("write_history")
-        .join(format!("{name}.json"))
+    write_history_dir(config_dir).join(format!("{name}.json"))
+}
+
+fn write_history_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("write_history")
+}
+
+/// Every History file, re-encrypted from `old_key` to `new_key`, for the
+/// password change to commit with the vault's other files. One the old key
+/// cannot read is left out: no key reads it, and it must not stop the change.
+pub fn prepare_reencrypt_write_history(
+    old_key: &[u8; 32],
+    new_key: &[u8; 32],
+    config_dir: &Path,
+) -> Result<Vec<(PathBuf, Option<Vec<u8>>)>, String> {
+    let entries = match fs::read_dir(write_history_dir(config_dir)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Failed to read write history folder: {}", e)),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| format!("Failed to read write history folder: {}", e))?.path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            if let Ok(blob) = crate::connections::prepare_reencrypt_file(old_key, new_key, &path) {
+                files.push((path, blob));
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// A vault reset's part: History under a key that no longer exists.
+pub fn remove_write_history(config_dir: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(write_history_dir(config_dir)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("Failed to remove write history: {}", e))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The folder History is kept under, as `app_write_history_path` puts it.
+pub fn app_config_dir(app_handle: &tauri::AppHandle) -> PathBuf {
+    get_queries_path(app_handle)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
 }
 
 fn app_write_history_path(
@@ -306,39 +353,39 @@ fn app_write_history_path(
     db: &str,
     collection: &str,
 ) -> PathBuf {
-    let config_dir = get_queries_path(app_handle)
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
-    write_history_path(&config_dir, connection_name, db, collection)
+    write_history_path(&app_config_dir(app_handle), connection_name, db, collection)
 }
 
-fn write_history_lock() -> std::sync::MutexGuard<'static, ()> {
+/// Held by History's commands from before they read the vault key until their
+/// write lands, and by a password change until the new key is live, so no
+/// History file is written under a key the change has just replaced.
+pub(crate) fn write_history_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
     let lock = LOCK.get_or_init(|| std::sync::Mutex::new(()));
     lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Only a missing file is an empty history: one that cannot be read or parsed
-/// is an error, so nothing is written over it.
-fn read_write_history(path: &Path) -> Result<Vec<WriteHistoryEntry>, String> {
-    match fs::read_to_string(path) {
-        Ok(content) => serde_json::from_str(&content)
-            .map_err(|e| format!("Failed to parse write history: {}", e)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(format!("Failed to read write history: {}", e)),
-    }
+/// Only a missing file is an empty history: one that cannot be read,
+/// decrypted or parsed is an error, so nothing is written over it.
+fn read_write_history(path: &Path, key: &[u8; 32]) -> Result<Vec<WriteHistoryEntry>, String> {
+    let blob = match fs::read(path) {
+        Ok(blob) => blob,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Failed to read write history: {}", e)),
+    };
+    let content = crate::vault::decrypt(key, &blob)
+        .map_err(|_| "Failed to read write history: it does not open with this vault's key".to_string())?;
+    serde_json::from_slice(&content).map_err(|e| format!("Failed to parse write history: {}", e))
 }
 
-pub fn load_write_history_at(path: &Path) -> Result<Vec<WriteHistoryEntry>, String> {
-    let _guard = write_history_lock();
-    read_write_history(path)
+/// Callers hold `write_history_lock`.
+pub fn load_write_history_at(path: &Path, key: &[u8; 32]) -> Result<Vec<WriteHistoryEntry>, String> {
+    read_write_history(path, key)
 }
 
-/// Prepend `entry` and cap the list.
-pub fn record_write_history_at(path: &Path, entry: WriteHistoryEntry) -> Result<(), String> {
-    let _guard = write_history_lock();
-    let mut history = read_write_history(path)?;
+/// Prepend `entry` and cap the list. Callers hold `write_history_lock`.
+pub fn record_write_history_at(path: &Path, key: &[u8; 32], entry: WriteHistoryEntry) -> Result<(), String> {
+    let mut history = read_write_history(path, key)?;
     history.insert(0, entry);
     history.truncate(WRITE_HISTORY_CAP);
     if let Some(dir) = path.parent() {
@@ -347,35 +394,39 @@ pub fn record_write_history_at(path: &Path, entry: WriteHistoryEntry) -> Result<
     }
     let content = serde_json::to_string(&history)
         .map_err(|e| format!("Failed to serialize write history: {}", e))?;
-    crate::durable::write_atomic(path, content.as_bytes())
+    let blob = crate::vault::encrypt(key, content.as_bytes())?;
+    crate::durable::write_atomic(path, &blob)
         .map_err(|e| format!("Failed to write write history: {}", e))
 }
 
 #[tauri::command]
 pub async fn load_write_history(
     app_handle: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
     connection_name: String,
     db: String,
     collection: String,
 ) -> Result<Vec<WriteHistoryEntry>, String> {
-    load_write_history_at(&app_write_history_path(
-        &app_handle,
-        &connection_name,
-        &db,
-        &collection,
-    ))
+    let _guard = write_history_lock();
+    load_write_history_at(
+        &app_write_history_path(&app_handle, &connection_name, &db, &collection),
+        &state.require_key()?,
+    )
 }
 
 #[tauri::command]
 pub async fn record_write_history(
     app_handle: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
     connection_name: String,
     db: String,
     collection: String,
     entry: WriteHistoryEntry,
 ) -> Result<(), String> {
+    let _guard = write_history_lock();
     record_write_history_at(
         &app_write_history_path(&app_handle, &connection_name, &db, &collection),
+        &state.require_key()?,
         entry,
     )
 }
@@ -537,6 +588,64 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    const KEY: [u8; 32] = [7; 32];
+    const NEW_KEY: [u8; 32] = [9; 32];
+
+    // History holds whole documents, so it is kept like the rest of the
+    // vault's data: under its key, unreadable without it (#624 review).
+    #[test]
+    fn write_history_is_encrypted_under_the_vault_key() {
+        let dir =
+            std::env::temp_dir().join(format!("mqlens_write_history_enc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = write_history_path(&dir, "Local", "shop", "people");
+        let mut entry = write("edit", "1", "t1");
+        entry.doc = Some(r#"{"_id":1,"email":"ada@example.com"}"#.into());
+        record_write_history_at(&path, &KEY, entry.clone()).unwrap();
+        let on_disk = std::fs::read(&path).unwrap();
+        assert!(!String::from_utf8_lossy(&on_disk).contains("ada@example.com"));
+        assert_eq!(load_write_history_at(&path, &KEY).unwrap(), vec![entry]);
+        // Another key reads nothing, and writes nothing over it.
+        assert!(load_write_history_at(&path, &NEW_KEY).is_err());
+        assert!(record_write_history_at(&path, &NEW_KEY, write("edit", "2", "t2")).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), on_disk);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn write_history_follows_a_password_change() {
+        let dir =
+            std::env::temp_dir().join(format!("mqlens_write_history_rot_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let orders = write_history_path(&dir, "Local", "shop", "orders");
+        let people = write_history_path(&dir, "Local", "shop", "people");
+        record_write_history_at(&orders, &KEY, write("edit", "1", "t1")).unwrap();
+        record_write_history_at(&people, &KEY, write("delete", "2", "t2")).unwrap();
+        let rotated = prepare_reencrypt_write_history(&KEY, &NEW_KEY, &dir).unwrap();
+        assert_eq!(rotated.len(), 2);
+        for (path, bytes) in rotated {
+            std::fs::write(path, bytes.unwrap()).unwrap();
+        }
+        assert_eq!(load_write_history_at(&orders, &NEW_KEY).unwrap(), vec![write("edit", "1", "t1")]);
+        assert_eq!(load_write_history_at(&people, &NEW_KEY).unwrap(), vec![write("delete", "2", "t2")]);
+        // No History yet is nothing to rotate.
+        assert!(prepare_reencrypt_write_history(&KEY, &NEW_KEY, &dir.join("none")).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn write_history_goes_with_a_vault_reset() {
+        let dir =
+            std::env::temp_dir().join(format!("mqlens_write_history_reset_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = write_history_path(&dir, "Local", "shop", "orders");
+        record_write_history_at(&path, &KEY, write("edit", "1", "t1")).unwrap();
+        remove_write_history(&dir).unwrap();
+        assert!(!path.exists());
+        remove_write_history(&dir).unwrap(); // none left is fine
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn write(op: &str, id: &str, at: &str) -> WriteHistoryEntry {
         WriteHistoryEntry {
             op: op.into(),
@@ -554,9 +663,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = write_history_path(&dir, "Local", "shop", "orders");
         for i in 0..(WRITE_HISTORY_CAP + 3) {
-            record_write_history_at(&path, write("edit", "1", &format!("t{i}"))).unwrap();
+            record_write_history_at(&path, &KEY, write("edit", "1", &format!("t{i}"))).unwrap();
         }
-        let history = load_write_history_at(&path).unwrap();
+        let history = load_write_history_at(&path, &KEY).unwrap();
         assert_eq!(WRITE_HISTORY_CAP, 500);
         assert_eq!(history.len(), WRITE_HISTORY_CAP);
         assert_eq!(history[0].at, format!("t{}", WRITE_HISTORY_CAP + 2));
@@ -574,15 +683,15 @@ mod tests {
         let odd = write_history_path(&dir, "Local:/\\?*", "shop", "a.b/c");
         assert_ne!(orders, odd);
         assert_ne!(orders, write_history_path(&dir, "Local", "shopo", "rders"));
-        record_write_history_at(&orders, write("delete", "1", "t1")).unwrap();
-        record_write_history_at(&odd, write("edit", "2", "t2")).unwrap();
+        record_write_history_at(&orders, &KEY, write("delete", "1", "t1")).unwrap();
+        record_write_history_at(&odd, &KEY, write("edit", "2", "t2")).unwrap();
         assert_eq!(
-            load_write_history_at(&orders).unwrap(),
+            load_write_history_at(&orders, &KEY).unwrap(),
             vec![write("delete", "1", "t1")]
         );
-        assert_eq!(load_write_history_at(&odd).unwrap(), vec![write("edit", "2", "t2")]);
+        assert_eq!(load_write_history_at(&odd, &KEY).unwrap(), vec![write("edit", "2", "t2")]);
         assert!(
-            load_write_history_at(&write_history_path(&dir, "Local", "shop", "none"))
+            load_write_history_at(&write_history_path(&dir, "Local", "shop", "none"), &KEY)
                 .unwrap()
                 .is_empty()
         );
@@ -600,8 +709,8 @@ mod tests {
         let path = write_history_path(&dir, "Local", "shop", "orders");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "not json").unwrap();
-        assert!(load_write_history_at(&path).is_err());
-        assert!(record_write_history_at(&path, write("edit", "1", "t1")).is_err());
+        assert!(load_write_history_at(&path, &KEY).is_err());
+        assert!(record_write_history_at(&path, &KEY, write("edit", "1", "t1")).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
         let _ = std::fs::remove_dir_all(dir);
     }

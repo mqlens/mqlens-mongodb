@@ -4280,7 +4280,11 @@ async fn vault_reset(
             connections::get_settings_enc_path(&app_handle),
         ],
         allow_unrevoked_server_sessions,
-        || audit::reset_store(&app_handle, &state),
+        // History is kept under the key the reset discards, so it goes too.
+        || {
+            audit::reset_store(&app_handle, &state)?;
+            queries::remove_write_history(&queries::app_config_dir(&app_handle))
+        },
     )
     .await?;
     // A reset invalidates the old key; forget any biometric copy too.
@@ -4425,6 +4429,9 @@ async fn vault_change_password(
     // authenticates against neither password. If the lock cannot be taken the
     // whole change aborts here, before any vault file is touched.
     let audit_guard = audit::hold_for_rotation(&app_handle, &state)?;
+    // Until the new key is live: see `queries::write_history_lock`.
+    let write_history_lock = queries::write_history_lock();
+    let config_dir = queries::app_config_dir(&app_handle);
 
     let rotate = || -> Result<(), String> {
         // Prepare every re-encrypted payload before overwriting any vault file:
@@ -4439,8 +4446,11 @@ async fn vault_change_password(
         // together or the new-key log would be checked against an old-key count.
         let new_audit_files =
             connections::prepare_reencrypt_audit_log(&old_key, &new_key, &audit_log_path)?;
+        // One file per collection that has History.
+        let new_write_history =
+            queries::prepare_reencrypt_write_history(&old_key, &new_key, &config_dir)?;
 
-        // Commit all four files together: a partial rotation leaves data under
+        // Commit every file together: a partial rotation leaves data under
         // the new key while the metadata still derives the old one, which no
         // password can then open.
         let mut files = vec![
@@ -4449,6 +4459,7 @@ async fn vault_change_password(
             (server_accounts_path.clone(), new_server_accounts),
         ];
         files.extend(new_audit_files.into_iter().map(|(p, b)| (p, Some(b))));
+        files.extend(new_write_history);
         connections::commit_vault_rotation(files, &meta_path, &new_meta)
     };
 
@@ -4472,6 +4483,7 @@ async fn vault_change_password(
     rotated?;
 
     *state.vault_key.lock_safe()? = Some(new_key);
+    drop(write_history_lock);
     drop(server_accounts_lock);
     // Approach A: a password change derives a new key; keep biometrics working transparently.
     biometric::restore_key_if_enrolled(&app_handle, &new_key);
