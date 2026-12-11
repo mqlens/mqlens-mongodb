@@ -1888,6 +1888,35 @@ describe('App Component', () => {
     });
   });
 
+  it('seeds a pinned query without a limit at the Behavior page size, so Run keeps it', async () => {
+    localStorage.setItem('mqlens.behavior', JSON.stringify({ pageSize: 200 }));
+    try {
+      const calls: any[] = [];
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        calls.push({ cmd, args });
+        if (cmd === 'load_collection_queries') {
+          return Promise.resolve({ saved: [], history: [], default: { queryType: 'find', filter: { vip: true } } });
+        }
+        if (cmd === 'execute_mql_query') return Promise.resolve([JSON.stringify({ _id: '9', name: 'VIP Vic' })]);
+        return Promise.resolve([]);
+      });
+
+      const { fireEvent, waitFor } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      await screen.findByTestId('mock-sidebar');
+      fireEvent.click(screen.getByTestId('select-collection-btn'));
+      expect(await screen.findByText(/"VIP Vic"/)).toBeInTheDocument();
+      const runs = () => calls.filter((c) => c.cmd === 'execute_mql_query');
+      expect(runs()[0].args.limit).toBe(200);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+      await waitFor(() => expect(runs().length).toBeGreaterThan(1));
+      expect(runs().at(-1).args.limit).toBe(200);
+    } finally {
+      localStorage.removeItem('mqlens.behavior');
+    }
+  });
+
   it('keeps a pinned aggregation with no stages an aggregation in the query bar', async () => {
     // Saved with every stage disabled: the pipeline is empty, but what runs is
     // still an aggregation, so the bar must not fall back to a find.
