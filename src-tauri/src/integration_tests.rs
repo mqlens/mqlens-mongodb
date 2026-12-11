@@ -845,6 +845,57 @@ mod integration {
         cleanup(&state, &id, &db).await;
     }
 
+    // Before 7.1, findAndModify on a collection sharded on another field needs
+    // the shard key to reach one shard, where updateOne and deleteOne by `_id`
+    // do not. Edits and deletes by `_id` keep working there, and keep their
+    // History. Runs only when MQLENS_TEST_MONGO_SHARDED_URI is a mongos with
+    // two or more shards.
+    #[tokio::test]
+    async fn it_single_document_writes_by_id_work_on_a_collection_sharded_on_another_field() {
+        use crate::db::documents::{delete_document_with_before_impl, update_document_with_before_impl};
+        let Some(uri) = std::env::var("MQLENS_TEST_MONGO_SHARDED_URI").ok().filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        let state = AppState::new();
+        let id = connect_db_impl(&state, &uri, None).await.expect("connect to the sharded cluster");
+        let db = format!("mqlens_it_{}", uuid::Uuid::new_v4().simple());
+        let client = client_of(&state, &id);
+        let admin = client.database("admin");
+        let shards = admin.run_command(doc! { "listShards": 1 }).await.unwrap();
+        let shards = shards.get_array("shards").unwrap();
+        assert!(shards.len() >= 2, "needs two shards");
+        let shard = |i: usize| shards[i].as_document().unwrap().get_str("_id").unwrap().to_string();
+        let ns = format!("{db}.c");
+        admin.run_command(doc! { "enableSharding": &db }).await.unwrap();
+        admin.run_command(doc! { "shardCollection": &ns, "key": { "region": 1 } }).await.unwrap();
+        admin.run_command(doc! { "split": &ns, "middle": { "region": "m" } }).await.unwrap();
+        // One chunk on each of two shards, so `_id` alone reaches both.
+        for (region, to) in [("a", shard(0)), ("z", shard(1))] {
+            if let Err(e) = admin.run_command(doc! { "moveChunk": &ns, "find": { "region": region }, "to": &to }).await {
+                assert!(e.to_string().contains("already"), "{e}");
+            }
+        }
+        seed(&state, &id, &db, "c", vec![doc! { "_id": 1, "region": "eu", "v": 1 }, doc! { "_id": 2, "region": "us", "v": 1 }]).await;
+
+        let edit = update_document_with_before_impl(
+            &state, &id, &db, "c", r#"{"_id":1}"#,
+            r#"{"_id":1,"region":"eu","v":1}"#, r#"{"_id":1,"region":"eu","v":2}"#, Some("{}"),
+        )
+        .await
+        .expect("edit by _id");
+        assert_eq!(edit.count, 1);
+        assert!(edit.before.unwrap().contains(r#""v":{"$numberInt":"1"}"#));
+
+        let deleted = delete_document_with_before_impl(&state, &id, &db, "c", r#"{"_id":2}"#)
+            .await
+            .expect("delete by _id");
+        assert_eq!(deleted.count, 1);
+        assert!(deleted.before.unwrap().contains(r#""region":"us""#));
+
+        let _ = client.database(&db).drop().await;
+        let _ = disconnect_db_impl(&state, &id).await;
+    }
+
     // History's before-image comes from the write itself (findAndModify), not
     // a read beside it that another client's write could slip between, and in
     // the form `read_document` gives, which Restore relies on.
