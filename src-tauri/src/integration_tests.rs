@@ -892,6 +892,53 @@ mod integration {
         assert_eq!(deleted.count, 1);
         assert!(deleted.before.unwrap().contains(r#""region":"us""#));
 
+        // Another client already wrote the edit's value: still a match, still History.
+        let coll = client.database(&db).collection::<Document>("c");
+        coll.update_one(doc! { "_id": 1 }, doc! { "$set": { "v": 3 } }).await.unwrap();
+        let unchanged = update_document_with_before_impl(
+            &state, &id, &db, "c", r#"{"_id":1}"#,
+            r#"{"_id":1,"region":"eu","v":2}"#, r#"{"_id":1,"region":"eu","v":3}"#, Some("{}"),
+        )
+        .await
+        .expect("edit to the value already there");
+        assert_eq!(unchanged.count, 1);
+        assert!(unchanged.before.unwrap().contains(r#""v":{"$numberInt":"3"}"#));
+
+        // History keeps the version the write replaced, even when another
+        // client changes the document between the read and the write.
+        let raced = std::sync::atomic::AtomicBool::new(false);
+        let found = crate::db::documents::find_and_modify_pinned(
+            &client.database(&db).collection::<mongodb::bson::RawDocumentBuf>("c"),
+            &doc! { "_id": 1 },
+            |pinned| {
+                let (coll, first) = (coll.clone(), !raced.swap(true, std::sync::atomic::Ordering::SeqCst));
+                let raw = client.database(&db).collection::<mongodb::bson::RawDocumentBuf>("c");
+                async move {
+                    if first {
+                        coll.update_one(doc! { "_id": 1 }, doc! { "$set": { "v": 7 } }).await?;
+                    }
+                    raw.find_one_and_update(pinned, doc! { "$set": { "w": 1 } }).await
+                }
+            },
+        )
+        .await
+        .expect("pinned write");
+        let (count, before) = found.expect("reaches one shard");
+        assert_eq!(count, 1);
+        assert!(before.unwrap().contains(r#""v":{"$numberInt":"7"}"#));
+
+        // Before 7.1 a time-series collection has deleteOne but not findAndModify.
+        client.database(&db).create_collection("ts").timeseries(
+            mongodb::options::TimeseriesOptions::builder().time_field("t".to_string()).build(),
+        ).await.unwrap();
+        client.database(&db).collection::<Document>("ts")
+            .insert_one(doc! { "_id": 5, "t": mongodb::bson::DateTime::now(), "v": 9 }).await.unwrap();
+        let ts = delete_document_with_before_impl(&state, &id, &db, "ts", r#"{"_id":5}"#)
+            .await
+            .expect("delete from a time-series collection");
+        assert_eq!(ts.count, 1);
+        assert!(ts.before.unwrap().contains(r#""v":{"$numberInt":"9"}"#));
+
         let _ = client.database(&db).drop().await;
         let _ = disconnect_db_impl(&state, &id).await;
     }

@@ -6,6 +6,7 @@ use crate::{connection_is_mock, require_real_client, AppState};
 
 use mongodb::bson::Document;
 use std::collections::HashMap;
+use std::future::IntoFuture;
 
 // Convert a parsed JSON value into a BSON Document, interpreting MongoDB Extended
 // JSON (e.g. {"$oid": "..."} -> ObjectId, {"$date": ...} -> DateTime) so that writes
@@ -256,8 +257,15 @@ async fn delete_document_inner(
     // findAndModify returns the document it deleted, which History keeps.
     match coll.find_one_and_delete(filter_doc.clone()).await {
         Ok(deleted) => Ok(DocumentWrite { count: deleted.is_some() as u64, before: before_image(deleted) }),
-        // As in an edit: deleteOne by `_id`, with History read just before.
-        Err(e) if needs_shard_key(&e) => {
+        // As in an edit: on the version just read, or else deleteOne by
+        // `_id` with History read just before.
+        Err(e) if find_and_modify_refused(&e) => {
+            let pinned = find_and_modify_pinned(&coll, &filter_doc, |f| coll.find_one_and_delete(f).into_future())
+                .await
+                .map_err(|e| format!("Failed to delete document: {}", e))?;
+            if let Some((count, before)) = pinned {
+                return Ok(DocumentWrite { count, before });
+            }
             let read = coll
                 .find_one(filter_doc.clone())
                 .await
@@ -1525,14 +1533,37 @@ async fn update_document_inner(
 ;
     let (result, before) = match replaced {
         Ok(raw) => (Ok(raw.is_some() as u64), before_image(raw)),
-        // Before 7.1 a sharded findAndModify must reach one shard, which `_id`
-        // alone may not: updateOne by `_id` may, and History keeps the read
-        // just before it, as it did before findAndModify.
-        Err(e) if needs_shard_key(&e) => {
+        // Before 7.1: findAndModify on the version just read, or else
+        // updateOne with History read just before, as before findAndModify.
+        Err(e) if find_and_modify_refused(&e) => {
+            let pinned = match &plan_again {
+                WritePlan::Update(update) => {
+                    find_and_modify_pinned(&coll, &filter_again, |f| {
+                        coll.find_one_and_update(f, update.clone())
+                            .return_document(mongodb::options::ReturnDocument::Before)
+                            .into_future()
+                    })
+                    .await
+                }
+                WritePlan::Replace => match mongodb::bson::RawDocumentBuf::from_document(&edited_doc) {
+                    Ok(replacement) => {
+                        find_and_modify_pinned(&coll, &filter_again, |f| {
+                            coll.find_one_and_replace(f, replacement.clone())
+                                .return_document(mongodb::options::ReturnDocument::Before)
+                                .into_future()
+                        })
+                        .await
+                    }
+                    Err(_) => Ok(None),
+                },
+            };
+            if let Ok(Some((count, before))) = pinned {
+                return WriteOutcome { attempted, result: Ok(count), before };
+            }
             let coll = coll.clone_with_type::<Document>();
             let written = match plan_again {
-                WritePlan::Update(update) => coll.update_one(filter_again, update).await.map(|r| r.modified_count),
-                WritePlan::Replace => coll.replace_one(filter_again, edited_doc).await.map(|r| r.modified_count),
+                WritePlan::Update(update) => coll.update_one(filter_again, update).await.map(|r| r.matched_count),
+                WritePlan::Replace => coll.replace_one(filter_again, edited_doc).await.map(|r| r.matched_count),
             }
             .map_err(|e| format!("Failed to update document: {}", e));
             (written, read_before.as_ref().and_then(|d| history_json(d).ok()))
@@ -1542,9 +1573,48 @@ async fn update_document_inner(
     WriteOutcome { attempted, result, before }
 }
 
-/// A sharded findAndModify before MongoDB 7.1 whose filter reached more than one shard.
-fn needs_shard_key(e: &mongodb::error::Error) -> bool {
-    matches!(e.kind.as_ref(), mongodb::error::ErrorKind::Command(c) if c.code == 61)
+/// Runs findAndModify `op` where it failed with `find_and_modify_refused`:
+/// on the version of the document just read, every top-level field of which
+/// joins the filter. That includes any shard key, so the write reaches one
+/// shard, and it misses if another client changed the document in between,
+/// when it reads again. `Ok(None)` when findAndModify is refused here too, or
+/// the document keeps changing, for the caller's plain write.
+pub(crate) async fn find_and_modify_pinned<F, Fut>(
+    coll: &mongodb::Collection<mongodb::bson::RawDocumentBuf>,
+    filter: &Document,
+    op: F,
+) -> mongodb::error::Result<Option<(u64, Option<String>)>>
+where
+    F: Fn(Document) -> Fut,
+    Fut: std::future::Future<Output = mongodb::error::Result<Option<mongodb::bson::RawDocumentBuf>>>,
+{
+    for _ in 0..3 {
+        let Some(raw) = coll.find_one(filter.clone()).await? else {
+            return Ok(Some((0, None)));
+        };
+        let Ok(read) = crate::db::stored(raw) else { return Ok(None) };
+        // `$eq` keeps a stored value that looks like an operator literal; a
+        // dotted or `$` name cannot be a query path, and is no shard key.
+        let pins: Document = read
+            .iter()
+            .filter(|(k, _)| !k.contains('.') && !k.starts_with('$'))
+            .map(|(k, v)| (k.clone(), mongodb::bson::Bson::Document(mongodb::bson::doc! { "$eq": v.clone() })))
+            .collect();
+        match op(mongodb::bson::doc! { "$and": [filter.clone(), pins] }).await {
+            Ok(Some(replaced)) => return Ok(Some((1, before_image(Some(replaced))))),
+            Ok(None) => continue,
+            Err(e) if find_and_modify_refused(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+/// findAndModify refused before MongoDB 7.1 where updateOne or deleteOne by
+/// `_id` may work: a sharded filter that reaches more than one shard (61), or
+/// a time-series collection (166).
+fn find_and_modify_refused(e: &mongodb::error::Error) -> bool {
+    matches!(e.kind.as_ref(), mongodb::error::ErrorKind::Command(c) if c.code == 61 || c.code == 166)
 }
 
 #[derive(serde::Serialize)]
