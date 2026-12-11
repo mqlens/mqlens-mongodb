@@ -2537,7 +2537,7 @@ function Workspace() {
     // yet, so an open dialog's stamp could match again: dialogs lose theirs.
     // ponytail: retires every Undo and every dialog's stamp, not only those
     // for this collection.
-    latestUndoRef.current++;
+    undoTokensRef.current.retire();
     writesAtOpenRef.current.clear();
     const renameTab = (tab: QueryTab): QueryTab => {
       if (tab.connectionId !== connectionId || tab.db !== dbName || tab.collection !== oldName) {
@@ -2619,7 +2619,7 @@ function Workspace() {
   };
 
   const handleDatabaseRenamed = (connectionId: string, oldName: string, newName: string) => {
-    latestUndoRef.current++; // as in handleCollectionRenamed
+    undoTokensRef.current.retire(); // as in handleCollectionRenamed
     writesAtOpenRef.current.clear();
     const renameTab = (tab: QueryTab): QueryTab => {
       if (tab.connectionId !== connectionId || tab.db !== oldName) {
@@ -4730,7 +4730,7 @@ function Workspace() {
       }
       // A document inserted since with the same _id and the saved values would
       // match that document's Undo: deleting it retires the Undo.
-      if (undoDocsRef.current.get(latestUndoRef.current) === docKey(tab, doc)) latestUndoRef.current++;
+      if (undoDocsRef.current.get(latestUndoRef.current) === docKey(tab, doc)) undoTokensRef.current.retire();
       await refreshTabResults(tab);
       toast(t('toast.documentDeletedFrom', { collection: tab.collection }), 'success', { title: t('toast.deletedTitle') });
     } catch (err: any) {
@@ -4761,7 +4761,7 @@ function Workspace() {
     });
     if (!confirmed) return;
     // An Undo offered before this would write its values over the restored ones.
-    latestUndoRef.current++;
+    undoTokensRef.current.retire();
     // Registered like a save, through the refresh, so the namespace is not
     // renamed or dropped while the write is out.
     const editId = `restore:${crypto.randomUUID()}`;
@@ -4873,7 +4873,7 @@ function Workspace() {
         filter,
       });
       // As in handleDeleteDocument, for any document of this collection.
-      if (undoDocsRef.current.get(latestUndoRef.current)?.startsWith(`${bulkKey(tab)}\u0000`)) latestUndoRef.current++;
+      if (undoDocsRef.current.get(latestUndoRef.current)?.startsWith(`${bulkKey(tab)}\u0000`)) undoTokensRef.current.retire();
       await refreshTabResults(tab);
       toast(t('toast.deletedDocuments', { count: deleted }), 'success', { title: t('toast.deletedTitle') });
     } catch (err: any) {
@@ -4928,7 +4928,7 @@ function Workspace() {
       // retires the Undo, and lands after an undo still being written.
       // Not given back if the update fails: a bulk update is not atomic, and
       // may have written some documents before it stopped.
-      latestUndoRef.current++;
+      undoTokensRef.current.retire();
       const written = bulkKey(tab);
       beginWrite(written);
       try {
@@ -5124,7 +5124,7 @@ function Workspace() {
           toast(t('toast.undoSuperseded'), 'info');
           return;
         }
-        latestUndoRef.current++;
+        undoTokensRef.current.retire();
         // Registered like a save, through the refresh, so the namespace is
         // not renamed or dropped while the write is out.
         const editId = `undo:${crypto.randomUUID()}`;

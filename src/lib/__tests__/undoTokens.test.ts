@@ -46,12 +46,12 @@ describe('undoTokens', () => {
     expect(latest.current).toBe(b.token);
   });
 
-  it('does not let a refusal carry over to a save that reuses its number', () => {
+  it('does not let a refusal carry over to a later save', () => {
     const latest = { current: 0 };
     const tokens = undoTokens(latest);
     tokens.begin();
     tokens.begin().refused();
-    const d = tokens.begin(); // same number as the refused one
+    const d = tokens.begin();
     const e = tokens.begin();
     e.refused();
     expect(latest.current).toBe(d.token);
@@ -61,7 +61,19 @@ describe('undoTokens', () => {
     const latest = { current: 0 };
     const tokens = undoTokens(latest);
     const a = tokens.begin();
-    latest.current++; // retired, as an Undo click or a rename does
+    tokens.retire(); // as an Undo click or a rename does
+    tokens.begin().refused();
+    expect(latest.current).not.toBe(a.token);
+  });
+
+  it('keeps a retired Undo retired when the retirement follows a refused save', () => {
+    // A ok, B refused (back to A), then a delete or Update Many retires A.
+    // The retirement must not look like B, which a later refusal walks past.
+    const latest = { current: 0 };
+    const tokens = undoTokens(latest);
+    const a = tokens.begin();
+    tokens.begin().refused();
+    tokens.retire();
     tokens.begin().refused();
     expect(latest.current).not.toBe(a.token);
   });
