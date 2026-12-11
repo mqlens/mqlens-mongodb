@@ -1619,11 +1619,12 @@ where
     Ok(None)
 }
 
-/// findAndModify refused before MongoDB 7.1 where updateOne or deleteOne by
-/// `_id` may work: a sharded filter that reaches more than one shard (61), or
-/// a time-series collection (166).
+/// findAndModify refused before it writes, where updateOne or deleteOne by
+/// `_id` may work: before MongoDB 7.1 a sharded filter that reaches more
+/// than one shard (61) or a time-series collection (166), and from 8.0 a
+/// retryable delete on a time-series collection (7308305).
 fn find_and_modify_refused(e: &mongodb::error::Error) -> bool {
-    matches!(e.kind.as_ref(), mongodb::error::ErrorKind::Command(c) if c.code == 61 || c.code == 166)
+    matches!(e.kind.as_ref(), mongodb::error::ErrorKind::Command(c) if matches!(c.code, 61 | 166 | 7308305))
 }
 
 #[derive(serde::Serialize)]

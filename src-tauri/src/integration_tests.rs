@@ -959,6 +959,34 @@ mod integration {
         let _ = disconnect_db_impl(&state, &id).await;
     }
 
+    // With retryable writes (a replica set's default) MongoDB 8.0 refuses
+    // findAndModify on a time-series collection, where deleteOne works.
+    // Runs only when MQLENS_TEST_MONGO_REPLSET_URI is a replica set.
+    #[tokio::test]
+    async fn it_deletes_from_a_time_series_collection_with_retryable_writes() {
+        use crate::db::documents::delete_document_with_before_impl;
+        let Some(uri) = std::env::var("MQLENS_TEST_MONGO_REPLSET_URI").ok().filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        let state = AppState::new();
+        let id = connect_db_impl(&state, &uri, None).await.expect("connect to the replica set");
+        let db = format!("mqlens_it_{}", uuid::Uuid::new_v4().simple());
+        let client = client_of(&state, &id);
+        client.database(&db).create_collection("ts").timeseries(
+            mongodb::options::TimeseriesOptions::builder().time_field("t".to_string()).build(),
+        ).await.unwrap();
+        client.database(&db).collection::<Document>("ts")
+            .insert_one(doc! { "_id": 5, "t": mongodb::bson::DateTime::now(), "v": 9 }).await.unwrap();
+
+        let deleted = delete_document_with_before_impl(&state, &id, &db, "ts", r#"{"_id":5}"#).await;
+
+        let _ = client.database(&db).drop().await;
+        let _ = disconnect_db_impl(&state, &id).await;
+        let deleted = deleted.expect("delete from a time-series collection");
+        assert_eq!(deleted.count, 1);
+        assert!(deleted.before.unwrap().contains(r#""v":{"$numberInt":"9"}"#));
+    }
+
     // History's before-image comes from the write itself (findAndModify), not
     // a read beside it that another client's write could slip between, and in
     // the form `read_document` gives, which Restore relies on.
