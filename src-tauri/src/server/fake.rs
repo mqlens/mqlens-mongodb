@@ -320,6 +320,7 @@ impl FakeState {
             refresh_token,
             expires_at,
             principal: Some(principal()),
+            license: None,
         }
     }
 
@@ -535,6 +536,7 @@ impl Fake {
                     modified_count: 1,
                     deleted_count: 1,
                     upserted_id_json: String::new(),
+                    before_bson: Default::default(),
                 },
                 gridfs_files: Vec::new(),
                 gridfs_content: Vec::new(),

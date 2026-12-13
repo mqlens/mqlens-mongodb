@@ -36,6 +36,13 @@ message LoginResponse {
   string refresh_token = 2;
   int64 expires_at = 3; // unix seconds
   Principal principal = 4;
+  LoginLicense license = 5;
+}
+// Every role receives this, so it names no customer and no counts.
+message LoginLicense {
+  string state = 1; // trial, free, licensed, grace or lapsed
+  int64 expires_at = 2; // the trial's end or the license's expiry; 0 for none
+  bool read_only = 3;
 }
 message RefreshRequest {
   string refresh_token = 1;

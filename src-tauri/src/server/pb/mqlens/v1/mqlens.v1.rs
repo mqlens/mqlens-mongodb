@@ -108,6 +108,13 @@ pub struct SetUserRolesRequest {
     pub roles: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetUserActiveRequest {
+    #[prost(string, tag="1")]
+    pub user_id: ::prost::alloc::string::String,
+    #[prost(bool, tag="2")]
+    pub active: bool,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct AuditEvent {
     #[prost(string, tag="1")]
     pub id: ::prost::alloc::string::String,
@@ -246,6 +253,32 @@ pub struct GetServerSettingsResponse {
     /// How many tasks a user keeps a record of.
     #[prost(uint32, tag="14")]
     pub task_retain: u32,
+    /// This node's raft address, and the nodes it joins through. Empty on a
+    /// single server.
+    #[prost(string, tag="15")]
+    pub cluster_addr: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag="16")]
+    pub cluster_join: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// How long audit events are kept; "0s" is forever.
+    #[prost(string, tag="17")]
+    pub audit_retention: ::prost::alloc::string::String,
+    /// Empty when off. The webhook is left out: its URL and secret are set
+    /// together, so even whether it is on says whether the secret is set.
+    #[prost(string, tag="18")]
+    pub audit_file: ::prost::alloc::string::String,
+    #[prost(string, tag="19")]
+    pub audit_syslog_addr: ::prost::alloc::string::String,
+    /// Empty when none is mounted.
+    #[prost(string, tag="20")]
+    pub license_file: ::prost::alloc::string::String,
+    /// What a lapsed server over its limits does: read-only or seats.
+    #[prost(string, tag="21")]
+    pub license_on_lapse: ::prost::alloc::string::String,
+    /// Without credentials, query or fragment. Empty when it never asks.
+    #[prost(string, tag="22")]
+    pub license_server: ::prost::alloc::string::String,
+    #[prost(string, tag="23")]
+    pub license_check_every: ::prost::alloc::string::String,
 }
 /// Gives role to a user whose claim holds value. An empty claim means the
 /// config's groups claim. role is viewer, operator or admin, never owner.
@@ -354,6 +387,50 @@ pub struct TestOidcDiscoveryResponse {
     #[prost(string, tag="2")]
     pub error: ::prost::alloc::string::String,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetLicenseRequest {
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InstallLicenseRequest {
+    /// the signed license file
+    #[prost(bytes="bytes", tag="1")]
+    pub file: ::prost::bytes::Bytes,
+}
+/// A limit of 0 means no limit. Times are unix seconds, 0 for none.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LicenseInfo {
+    /// trial, free, licensed, grace or lapsed
+    #[prost(string, tag="1")]
+    pub state: ::prost::alloc::string::String,
+    #[prost(string, tag="2")]
+    pub customer: ::prost::alloc::string::String,
+    #[prost(string, tag="3")]
+    pub license_id: ::prost::alloc::string::String,
+    #[prost(int64, tag="4")]
+    pub seats_used: i64,
+    #[prost(int64, tag="5")]
+    pub seats_limit: i64,
+    #[prost(int64, tag="6")]
+    pub tenants_used: i64,
+    #[prost(int64, tag="7")]
+    pub tenants_limit: i64,
+    #[prost(int64, tag="8")]
+    pub issued_at: i64,
+    /// the trial's end, or the license's expiry
+    #[prost(int64, tag="9")]
+    pub expires_at: i64,
+    #[prost(int64, tag="10")]
+    pub grace_ends_at: i64,
+    #[prost(bool, tag="11")]
+    pub read_only: bool,
+    #[prost(bool, tag="12")]
+    pub seat_limited: bool,
+    #[prost(int64, tag="13")]
+    pub last_online_check: i64,
+    /// what is wrong with the installed or mounted file
+    #[prost(string, tag="14")]
+    pub problem: ::prost::alloc::string::String,
+}
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct LinkOidcUserRequest {
     #[prost(string, tag="1")]
@@ -367,6 +444,38 @@ pub struct UnlinkOidcUserRequest {
     pub user_id: ::prost::alloc::string::String,
     #[prost(string, tag="2")]
     pub provider_id: ::prost::alloc::string::String,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListServersRequest {
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListServersResponse {
+    /// By address.
+    #[prost(message, repeated, tag="1")]
+    pub servers: ::prost::alloc::vec::Vec<ServerNode>,
+}
+/// One server. The answering node asks each other member's /readyz.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ServerNode {
+    /// Its raft address; empty on a single server.
+    #[prost(string, tag="1")]
+    pub address: ::prost::alloc::string::String,
+    /// leader, voter, stand-by or spare; single on a single server.
+    #[prost(string, tag="2")]
+    pub role: ::prost::alloc::string::String,
+    /// ready; not ready, when it answers but should get no new work; unreachable;
+    /// or empty when it has never said where it can be reached.
+    #[prost(string, tag="3")]
+    pub status: ::prost::alloc::string::String,
+    /// What it ran when it last started; empty if it never said.
+    #[prost(string, tag="4")]
+    pub version: ::prost::alloc::string::String,
+    /// Unix milliseconds; 0 if it never said.
+    #[prost(int64, tag="5")]
+    pub started_at: i64,
+    /// The node that answered.
+    #[prost(bool, tag="6")]
+    pub this_node: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct LoginRequest {
@@ -417,6 +526,20 @@ pub struct LoginResponse {
     pub expires_at: i64,
     #[prost(message, optional, tag="4")]
     pub principal: ::core::option::Option<Principal>,
+    #[prost(message, optional, tag="5")]
+    pub license: ::core::option::Option<LoginLicense>,
+}
+/// Every role receives this, so it names no customer and no counts.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LoginLicense {
+    /// trial, free, licensed, grace or lapsed
+    #[prost(string, tag="1")]
+    pub state: ::prost::alloc::string::String,
+    /// the trial's end or the license's expiry; 0 for none
+    #[prost(int64, tag="2")]
+    pub expires_at: i64,
+    #[prost(bool, tag="3")]
+    pub read_only: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RefreshRequest {
@@ -1701,6 +1824,13 @@ pub struct WriteResult {
     pub deleted_count: i64,
     #[prost(string, tag="4")]
     pub upserted_id_json: ::prost::alloc::string::String,
+    /// From API 14, UpdateDocument, ReplaceDocument and DeleteDocument: the
+    /// document the write replaced or deleted, as raw BSON, read by the write
+    /// itself; empty when nothing matched. matched_count is then 1 or 0, and
+    /// modified_count is the same: such a write does not say whether it changed
+    /// anything.
+    #[prost(bytes="bytes", tag="5")]
+    pub before_bson: ::prost::bytes::Bytes,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct InsertDocumentRequest {
