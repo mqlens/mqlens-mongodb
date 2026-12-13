@@ -131,7 +131,8 @@ import type { QueryCodeSpec } from './lib/queryCodeGen';
 import type { IndexSuggestion } from './lib/indexSuggestions';
 import { docToShell, shellToEjson } from './lib/shellDoc';
 import { undoBaseline, undoCondition } from './lib/undoEdit';
-import { readDocument, recordWriteHistory, type RestorePlan, type WriteHistoryEntry, type WriteOp } from './lib/writeHistory';
+import { undoTokens } from './lib/undoTokens';
+import { recordWriteHistory, type DocumentWrite, type RestorePlan, type WriteHistoryEntry, type WriteOp } from './lib/writeHistory';
 import { CollectionHistoryDialog, type HistoryTarget } from './components/CollectionHistoryDialog';
 import { recordHistory, loadCollectionQueries, type SavedQueryBody } from './lib/queryStore';
 import { clearNamespaceIndex, loadNamespaceIndex, matchesNamespaceScope } from './lib/paletteIndex';
@@ -693,6 +694,7 @@ function Workspace() {
   const tabsRef = useRef<QueryTab[]>(tabs);
   // Which saved edit's Undo still works: only the latest (see undoEditAction).
   const latestUndoRef = useRef(0);
+  const undoTokensRef = useRef(undoTokens(latestUndoRef));
   // The tab of each Undo that is current or could come back (a refused save
   // gives the one before it back). When a tab goes to another window, its
   // edits go with it, so all of its Undos here retire for good.
@@ -1805,7 +1807,7 @@ function Workspace() {
               filter: json(def.filter),
               sort: json(def.sort),
               projection: json(def.projection),
-              limit: def.limit ?? 50,
+              limit: def.limit ?? getBehaviorSettings().pageSize,
               skip: def.skip ?? 0,
             });
         handleBuilderStateChange(tabId, seeded);
@@ -2535,7 +2537,7 @@ function Workspace() {
     // yet, so an open dialog's stamp could match again: dialogs lose theirs.
     // ponytail: retires every Undo and every dialog's stamp, not only those
     // for this collection.
-    latestUndoRef.current++;
+    undoTokensRef.current.retire();
     writesAtOpenRef.current.clear();
     const renameTab = (tab: QueryTab): QueryTab => {
       if (tab.connectionId !== connectionId || tab.db !== dbName || tab.collection !== oldName) {
@@ -2617,7 +2619,7 @@ function Workspace() {
   };
 
   const handleDatabaseRenamed = (connectionId: string, oldName: string, newName: string) => {
-    latestUndoRef.current++; // as in handleCollectionRenamed
+    undoTokensRef.current.retire(); // as in handleCollectionRenamed
     writesAtOpenRef.current.clear();
     const renameTab = (tab: QueryTab): QueryTab => {
       if (tab.connectionId !== connectionId || tab.db !== oldName) {
@@ -4713,8 +4715,7 @@ function Workspace() {
     )
       return;
     try {
-      const before = await readDocument(tab, doc._id).catch(() => null); // as in writeDocumentUpdate
-      const deleted = await invoke<number>('delete_document', {
+      const { count: deleted, before } = await invoke<DocumentWrite>('delete_document', { // as in writeDocumentUpdate
         id: tab.connectionId,
         database: tab.db,
         collection: tab.collection,
@@ -4729,7 +4730,7 @@ function Workspace() {
       }
       // A document inserted since with the same _id and the saved values would
       // match that document's Undo: deleting it retires the Undo.
-      if (undoDocsRef.current.get(latestUndoRef.current) === docKey(tab, doc)) latestUndoRef.current++;
+      if (undoDocsRef.current.get(latestUndoRef.current) === docKey(tab, doc)) undoTokensRef.current.retire();
       await refreshTabResults(tab);
       toast(t('toast.documentDeletedFrom', { collection: tab.collection }), 'success', { title: t('toast.deletedTitle') });
     } catch (err: any) {
@@ -4760,7 +4761,7 @@ function Workspace() {
     });
     if (!confirmed) return;
     // An Undo offered before this would write its values over the restored ones.
-    latestUndoRef.current++;
+    undoTokensRef.current.retire();
     // Registered like a save, through the refresh, so the namespace is not
     // renamed or dropped while the write is out.
     const editId = `restore:${crypto.randomUUID()}`;
@@ -4872,7 +4873,7 @@ function Workspace() {
         filter,
       });
       // As in handleDeleteDocument, for any document of this collection.
-      if (undoDocsRef.current.get(latestUndoRef.current)?.startsWith(`${bulkKey(tab)}\u0000`)) latestUndoRef.current++;
+      if (undoDocsRef.current.get(latestUndoRef.current)?.startsWith(`${bulkKey(tab)}\u0000`)) undoTokensRef.current.retire();
       await refreshTabResults(tab);
       toast(t('toast.deletedDocuments', { count: deleted }), 'success', { title: t('toast.deletedTitle') });
     } catch (err: any) {
@@ -4927,7 +4928,7 @@ function Workspace() {
       // retires the Undo, and lands after an undo still being written.
       // Not given back if the update fails: a bulk update is not atomic, and
       // may have written some documents before it stopped.
-      latestUndoRef.current++;
+      undoTokensRef.current.retire();
       const written = bulkKey(tab);
       beginWrite(written);
       try {
@@ -5091,18 +5092,12 @@ function Workspace() {
    *    Otherwise an older Undo would write its old values over the newer save.
    *    The undo's own toast has no Undo. */
   /** Retires every earlier Undo as the save is sent. A save the server
-   *  refuses changed nothing, so it gives the Undo before it back, unless
-   *  another save has started since. */
+   *  refuses changed nothing, so it gives the Undo before it back, past any
+   *  other refused save, unless another save has started since. */
   const beginUndoableSave = (tabId: string) => {
-    const previous = latestUndoRef.current;
-    const token = ++latestUndoRef.current;
-    undoTabsRef.current.set(token, tabId);
-    return {
-      token,
-      refused: () => {
-        if (latestUndoRef.current === token) latestUndoRef.current = previous;
-      },
-    };
+    const save = undoTokensRef.current.begin();
+    undoTabsRef.current.set(save.token, tabId);
+    return save;
   };
 
   const undoEditAction = (
@@ -5129,7 +5124,7 @@ function Workspace() {
           toast(t('toast.undoSuperseded'), 'info');
           return;
         }
-        latestUndoRef.current++;
+        undoTokensRef.current.retire();
         // Registered like a save, through the refresh, so the namespace is
         // not renamed or dropped while the write is out.
         const editId = `undo:${crypto.randomUUID()}`;
@@ -5185,9 +5180,9 @@ function Workspace() {
     // the fields that changed. The grid may be showing a projection, and saving
     // that partial view as a replacement deleted everything else (#275).
     // `docToShell` on both sides means they go through the identical parse path.
-    // Best effort: a failed read loses the History entry, never the write.
-    const before = await readDocument(tab, target._id).catch(() => null);
-    const modified = await invoke<number>('update_document', {
+    // The write returns the document it replaced, for History: a read beside it
+    // could see another client's version instead.
+    const { count: modified, before } = await invoke<DocumentWrite>('update_document', {
       id: tab.connectionId,
       database: tab.db,
       collection: tab.collection,

@@ -1006,6 +1006,42 @@ describe('App Component', () => {
     });
   });
 
+  it.each(['edit', 'delete'])(
+    "records a %s in History with the document the write itself replaced, not one read beside it",
+    async (op) => {
+      const calls: any[] = [];
+      const replaced = JSON.stringify({ _id: '1', name: 'Changed by another client' });
+      mockInvoke.mockImplementation((cmd, args) => {
+        calls.push({ cmd, args });
+        if (cmd === 'execute_mql_query') return Promise.resolve([JSON.stringify({ _id: '1', name: 'John Doe' })]);
+        if (cmd === 'read_document') return Promise.resolve(JSON.stringify({ _id: '1', name: 'Stale read' }));
+        if (cmd === 'update_document' || cmd === 'delete_document') return Promise.resolve({ count: 1, before: replaced });
+        return Promise.resolve([]);
+      });
+
+      const { fireEvent, waitFor } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      await screen.findByTestId('mock-sidebar');
+      fireEvent.click(screen.getByTestId('select-collection-btn'));
+      expect(await screen.findByText(/"John Doe"/)).toBeInTheDocument();
+
+      if (op === 'edit') {
+        fireEvent.click(screen.getAllByTestId('edit-doc-btn')[0]);
+        fireEvent.change(await screen.findByTestId('document-json-input'), { target: { value: '{"_id":"1","name":"Ada"}' } });
+        fireEvent.click(screen.getByTestId('document-save-btn'));
+      } else {
+        fireEvent.click(screen.getAllByTestId('delete-doc-btn')[0]);
+        fireEvent.click(await screen.findByTestId('dialog-confirm'));
+      }
+
+      await waitFor(() => {
+        const rec = calls.find((c) => c.cmd === 'record_write_history');
+        expect(rec?.args.entry).toMatchObject({ op, id: '"1"', doc: replaced });
+      });
+      expect(calls.some((c) => c.cmd === 'read_document')).toBe(false);
+    }
+  );
+
   it('deletes many by the current filter after a counted confirm (M7)', async () => {
     const calls: any[] = [];
     mockInvoke.mockImplementation((cmd, args) => {
@@ -1886,6 +1922,35 @@ describe('App Component', () => {
       const filter = screen.getByTestId('query-filter-input') as HTMLTextAreaElement;
       expect(JSON.parse(filter.value)).toEqual({ vip: true });
     });
+  });
+
+  it('seeds a pinned query without a limit at the Behavior page size, so Run keeps it', async () => {
+    localStorage.setItem('mqlens.behavior', JSON.stringify({ pageSize: 200 }));
+    try {
+      const calls: any[] = [];
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        calls.push({ cmd, args });
+        if (cmd === 'load_collection_queries') {
+          return Promise.resolve({ saved: [], history: [], default: { queryType: 'find', filter: { vip: true } } });
+        }
+        if (cmd === 'execute_mql_query') return Promise.resolve([JSON.stringify({ _id: '9', name: 'VIP Vic' })]);
+        return Promise.resolve([]);
+      });
+
+      const { fireEvent, waitFor } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      await screen.findByTestId('mock-sidebar');
+      fireEvent.click(screen.getByTestId('select-collection-btn'));
+      expect(await screen.findByText(/"VIP Vic"/)).toBeInTheDocument();
+      const runs = () => calls.filter((c) => c.cmd === 'execute_mql_query');
+      expect(runs()[0].args.limit).toBe(200);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+      await waitFor(() => expect(runs().length).toBeGreaterThan(1));
+      expect(runs().at(-1).args.limit).toBe(200);
+    } finally {
+      localStorage.removeItem('mqlens.behavior');
+    }
   });
 
   it('keeps a pinned aggregation with no stages an aggregation in the query bar', async () => {
