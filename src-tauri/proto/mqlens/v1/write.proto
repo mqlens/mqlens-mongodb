@@ -19,6 +19,12 @@ message WriteResult {
   int64 modified_count = 2;
   int64 deleted_count = 3;
   string upserted_id_json = 4;
+  // From API 14, UpdateDocument, ReplaceDocument and DeleteDocument: the
+  // document the write replaced or deleted, as raw BSON, read by the write
+  // itself; empty when nothing matched. matched_count is then 1 or 0, and
+  // modified_count is the same: such a write does not say whether it changed
+  // anything.
+  bytes before_bson = 5;
 }
 
 message InsertDocumentRequest {

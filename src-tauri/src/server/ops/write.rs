@@ -19,6 +19,35 @@ fn count(n: i64) -> Result<u64, String> {
     u64::try_from(n).map_err(|_| "MQLens Server reported a negative count".to_string())
 }
 
+/// The API version from which a single-document write returns the document
+/// it replaced, and counts a match.
+pub(crate) const BEFORE_API_VERSION: u32 = 14;
+
+/// A single-document write: how many it matched (from API 14) or changed,
+/// and from API 14 the document it replaced, read by the write itself.
+pub(crate) struct Written {
+    pub count: u64,
+    pub before: Option<Document>,
+}
+
+fn written(conn: &RemoteConn, result: crate::server::pb::mqlens::v1::WriteResult, deletes: bool) -> Result<Written, String> {
+    // Decoded as stored, so History can refuse what it cannot keep; one that
+    // will not decode costs only its History entry, never the write that ran.
+    let before = if result.before_bson.is_empty() {
+        None
+    } else {
+        ejson::doc_from_bson(&result.before_bson).ok()
+    };
+    let n = if deletes {
+        result.deleted_count
+    } else if conn.api_version >= BEFORE_API_VERSION {
+        result.matched_count
+    } else {
+        result.modified_count
+    };
+    Ok(Written { count: count(n)?, before })
+}
+
 /// Inserts `document`; the new id as local mode reports it, in relaxed
 /// Extended JSON.
 pub(crate) async fn insert(
@@ -58,7 +87,7 @@ pub(crate) async fn update_one(
     collection: &str,
     filter: &Document,
     update: &Document,
-) -> Result<u64, String> {
+) -> Result<Written, String> {
     routes::require("update_document", conn)?;
     let request = UpdateDocumentRequest {
         connection_id: conn.remote_id.clone(),
@@ -75,7 +104,7 @@ pub(crate) async fn update_one(
                 .await
         })
         .await?;
-    count(result.modified_count)
+    written(conn, result, false)
 }
 
 /// Replaces the document `filter` matches; how many changed.
@@ -86,7 +115,7 @@ pub(crate) async fn replace_one(
     collection: &str,
     filter: &Document,
     replacement: &Document,
-) -> Result<u64, String> {
+) -> Result<Written, String> {
     routes::require("update_document", conn)?;
     let request = ReplaceDocumentRequest {
         connection_id: conn.remote_id.clone(),
@@ -103,7 +132,7 @@ pub(crate) async fn replace_one(
                 .await
         })
         .await?;
-    count(result.modified_count)
+    written(conn, result, false)
 }
 
 /// Deletes the document `filter` matches; how many went.
@@ -113,7 +142,7 @@ pub(crate) async fn delete_one(
     database: &str,
     collection: &str,
     filter: &Document,
-) -> Result<u64, String> {
+) -> Result<Written, String> {
     routes::require("delete_document", conn)?;
     let request = DeleteDocumentRequest {
         connection_id: conn.remote_id.clone(),
@@ -129,7 +158,7 @@ pub(crate) async fn delete_one(
                 .await
         })
         .await?;
-    count(result.deleted_count)
+    written(conn, result, true)
 }
 
 /// Applies `update` to every document `filter` matches; how many changed.
@@ -415,6 +444,81 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    // From API 14 the server returns the document a single-document write
+    // replaced, read by the write itself: History keeps that, not a read
+    // beside the write that another client could change in between (#624).
+    #[tokio::test]
+    async fn history_takes_the_document_the_server_write_replaced() {
+        use crate::db::documents::{delete_document_with_before_impl, update_document_with_before_impl};
+        let env = Env::new().await;
+        env.fake.with(|s| {
+            s.max_api_version = 14;
+            s.documents = vec![doc! { "_id": 1, "n": 1 }];
+            // Another client wrote n: 5 after the read: the write replaced that.
+            s.write_result.before_bson = mongodb::bson::to_vec(&doc! { "_id": 1, "n": 5 }).unwrap().into();
+            // A write that matched but changed nothing still counts.
+            s.write_result.modified_count = 0;
+        });
+        let (state, id) = connected(&env).await;
+
+        let edit = update_document_with_before_impl(
+            &state, &id, "orders", "customers", r#"{"_id": 1}"#,
+            r#"{"_id": 1, "n": 1}"#, r#"{"_id": 1, "n": 2}"#, Some("{}"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(edit.count, 1);
+        assert!(edit.before.unwrap().contains(r#""n":{"$numberInt":"5"}"#));
+
+        env.fake.with(|s| s.last_find = None);
+        let deleted = delete_document_with_before_impl(&state, &id, "orders", "customers", r#"{"_id": 1}"#)
+            .await
+            .unwrap();
+        assert_eq!(deleted.count, 1);
+        assert!(deleted.before.unwrap().contains(r#""n":{"$numberInt":"5"}"#));
+        assert!(env.fake.with(|s| s.last_find.is_none()), "a delete read beside the write");
+    }
+
+    // A replaced document holding a sub-document whose keys look like a type
+    // wrapper is decoded as stored: History refuses it rather than keep a
+    // changed copy, and the write that already ran still reports success.
+    #[tokio::test]
+    async fn a_wrapper_shaped_replaced_document_is_kept_out_of_history() {
+        use crate::db::documents::delete_document_with_before_impl;
+        for payload in [doc! { "$numberLong": "7", "other": 1 }, doc! { "$numberLong": "x" }] {
+            let env = Env::new().await;
+            env.fake.with(|s| {
+                s.max_api_version = 14;
+                s.write_result.before_bson =
+                    mongodb::bson::to_vec(&doc! { "_id": 1, "payload": payload.clone() }).unwrap().into();
+            });
+            let (state, id) = connected(&env).await;
+            let deleted = delete_document_with_before_impl(&state, &id, "orders", "customers", r#"{"_id": 1}"#)
+                .await
+                .unwrap_or_else(|e| panic!("{payload}: {e}"));
+            assert_eq!(deleted.count, 1);
+            assert_eq!(deleted.before, None, "{payload}");
+        }
+    }
+
+    // A server from before API 14 returns no document: History keeps the read
+    // just before the write, as it did.
+    #[tokio::test]
+    async fn history_reads_before_the_write_on_an_older_server() {
+        use crate::db::documents::delete_document_with_before_impl;
+        let env = Env::new().await;
+        env.fake.with(|s| {
+            s.max_api_version = 13;
+            s.documents = vec![doc! { "_id": 1, "n": 1 }];
+        });
+        let (state, id) = connected(&env).await;
+        let deleted = delete_document_with_before_impl(&state, &id, "orders", "customers", r#"{"_id": 1}"#)
+            .await
+            .unwrap();
+        assert_eq!(deleted.count, 1);
+        assert!(deleted.before.unwrap().contains(r#""n":{"$numberInt":"1"}"#));
     }
 
     // The bulk writes and deletes report the counts local mode reports.

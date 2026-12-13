@@ -35,7 +35,7 @@ pub(crate) struct RemoteConn {
 /// inserts, index specs and collection options, for copies; 8 dumps and
 /// restores the server runs, each deleted once done with; 9 changes a TTL
 /// index's expiry.
-pub(crate) const API_VERSIONS: (u32, u32) = (2, 9);
+pub(crate) const API_VERSIONS: (u32, u32) = (2, 14);
 
 /// The version to speak with a server that serves `server_min` to
 /// `server_max`: the highest both serve, or why there is none.

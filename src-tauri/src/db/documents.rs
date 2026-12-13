@@ -233,7 +233,13 @@ async fn delete_document_inner(
         crate::server::remote::Route::Local(client) => client,
         crate::server::remote::Route::Remote(conn) => {
             use crate::server::ops::{query, write};
-            // No findAndModify on the server API: read just before the write.
+            // From API 14 the delete returns the document it deleted; an
+            // older server has only a read just before the write.
+            if conn.api_version >= write::BEFORE_API_VERSION {
+                let w = write::delete_one(state, &conn, database, collection, &filter_doc).await?;
+                let before = w.before.and_then(|d| history_json(&d).ok());
+                return Ok(DocumentWrite { count: w.count, before });
+            }
             let found = query::Find {
                 database,
                 collection,
@@ -247,7 +253,7 @@ async fn delete_document_inner(
                 .await
                 .ok()
                 .and_then(|docs| docs.first().and_then(|d| history_json(d).ok()));
-            let count = write::delete_one(state, &conn, database, collection, &filter_doc).await?;
+            let count = write::delete_one(state, &conn, database, collection, &filter_doc).await?.count;
             return Ok(DocumentWrite { count, before: before.filter(|_| count > 0) });
         }
     };
@@ -1465,15 +1471,16 @@ async fn update_document_inner(
                 limit: 1,
                 skip: 0,
             };
-            // No findAndModify on the server API: read just before the write.
-            let before = match query::find_documents(state, &conn, stored).await {
+            // From API 14 the write returns the document it replaced; an
+            // older server has only the read just before the write.
+            let read = match query::find_documents(state, &conn, stored).await {
                 Ok(docs) if docs.iter().any(has_type_wrapper_key) => {
                     rejected!(WRAPPER_SHAPED_EDIT.to_string())
                 }
                 Ok(docs) => docs.first().and_then(|d| history_json(d).ok()),
                 Err(e) => rejected!(e),
             };
-            let result = match plan {
+            let written = match plan {
                 WritePlan::Update(update) => {
                     write::update_one(state, &conn, database, collection, &filter_doc, &update)
                         .await
@@ -1483,7 +1490,15 @@ async fn update_document_inner(
                         .await
                 }
             };
-            return WriteOutcome { attempted, result, before };
+            let returned = conn.api_version >= write::BEFORE_API_VERSION;
+            return match written {
+                Ok(w) => WriteOutcome {
+                    attempted,
+                    result: Ok(w.count),
+                    before: if returned { w.before.and_then(|d| history_json(&d).ok()) } else { read },
+                },
+                Err(e) => WriteOutcome { attempted, result: Err(e), before: None },
+            };
         }
         Err(e) => {
             return WriteOutcome {
