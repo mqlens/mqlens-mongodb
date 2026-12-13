@@ -3,6 +3,7 @@ import React, { type ReactElement } from 'react';
 import { render as rtlRender, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { DocumentViewer, DocumentViewerContext, builderStateToQuery } from '../DocumentViewer';
 import { DialogProvider } from '../dialogs/DialogProvider';
+import { pickStageOperator, stageOperatorPicker } from '@/test/pipeline';
 import { recordHistory } from '@/lib/queryStore';
 
 const render = (ui: ReactElement) => rtlRender(<DialogProvider>{ui}</DialogProvider>);
@@ -16,6 +17,11 @@ vi.mock('@tauri-apps/api/core', () => ({
 // (QueryEditor) wraps @monaco-editor/react, so mock it with a plain <textarea>
 // that round-trips value/onChange — this keeps the existing stage tests, which
 // drive `pipeline-stage-N textarea`, working against the real component shape.
+const mockOpenUrl = vi.fn();
+vi.mock('@tauri-apps/plugin-opener', () => ({
+  openUrl: (...args: any[]) => mockOpenUrl(...args),
+}));
+
 vi.mock('@monaco-editor/react', () => ({
   // QueryEditor hands the library only `defaultValue` (it writes later values
   // into the model itself), so show whichever one the editor was given.
@@ -894,7 +900,7 @@ describe('DocumentViewer Component', () => {
     // Stage 1: $count.
     fireEvent.click(screen.getByRole('button', { name: /add stage/i }));
     const stage1 = screen.getByTestId('pipeline-stage-1');
-    fireEvent.change(stage1.querySelector('select')!, { target: { value: '$count' } });
+    pickStageOperator(stage1, '$count');
     fireEvent.change(stage1.querySelector('textarea')!, { target: { value: '"count"' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
@@ -930,7 +936,7 @@ describe('DocumentViewer Component', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /add stage/i }));
     const stage1 = screen.getByTestId('pipeline-stage-1');
-    fireEvent.change(stage1.querySelector('select')!, { target: { value: '$group' } });
+    pickStageOperator(stage1, '$group');
     fireEvent.change(stage1.querySelector('textarea')!, {
       target: { value: '{ "_id": "$category", "n": { "$sum": 1 } }' },
     });
@@ -1038,7 +1044,7 @@ describe('DocumentViewer Component', () => {
     const stage = await screen.findByTestId('pipeline-stage-0');
     expect(stage).toBeInTheDocument();
     // The stage's operator select is set to $group.
-    expect(stage.querySelector('select')).toHaveValue('$group');
+    expect(stageOperatorPicker(stage)).toHaveTextContent('$group');
   });
 
   it('multi-turn: sends prior conversation as history on the second message (C5)', async () => {
@@ -1345,7 +1351,7 @@ describe('Aggregation builder stage controls', () => {
     const { onExecuteAggregate } = renderAgg();
     fireEvent.click(screen.getByRole('button', { name: /add stage/i }));
     const stage1 = screen.getByTestId('pipeline-stage-1');
-    fireEvent.change(stage1.querySelector('select')!, { target: { value: '$limit' } });
+    pickStageOperator(stage1, '$limit');
     fireEvent.change(stage1.querySelector('textarea')!, { target: { value: '5' } });
 
     fireEvent.click(screen.getByLabelText('Disable stage 1'));
@@ -1367,7 +1373,7 @@ describe('Aggregation builder stage controls', () => {
     const { onExecuteAggregate } = renderAgg();
     fireEvent.click(screen.getByRole('button', { name: /add stage/i }));
     const stage1 = screen.getByTestId('pipeline-stage-1');
-    fireEvent.change(stage1.querySelector('select')!, { target: { value: '$limit' } });
+    pickStageOperator(stage1, '$limit');
     fireEvent.change(stage1.querySelector('textarea')!, { target: { value: '5' } });
 
     fireEvent.click(screen.getByLabelText('Run pipeline to stage 1'));
@@ -1395,7 +1401,7 @@ describe('Aggregation stage body templates', () => {
   it('inserts a template body when the operator changes on an untouched stage', () => {
     renderAgg2();
     const stage0 = screen.getByTestId('pipeline-stage-0');
-    fireEvent.change(stage0.querySelector('select')!, { target: { value: '$lookup' } });
+    pickStageOperator(stage0, '$lookup');
     const body = (stage0.querySelector('textarea') as HTMLTextAreaElement).value;
     expect(body).toContain('"from"');
     expect(body).toContain('"localField"');
@@ -1405,16 +1411,103 @@ describe('Aggregation stage body templates', () => {
     renderAgg2();
     const stage0 = screen.getByTestId('pipeline-stage-0');
     fireEvent.change(stage0.querySelector('textarea')!, { target: { value: '{ "region": "EU" }' } });
-    fireEvent.change(stage0.querySelector('select')!, { target: { value: '$lookup' } });
+    pickStageOperator(stage0, '$lookup');
     expect((stage0.querySelector('textarea') as HTMLTextAreaElement).value).toBe('{ "region": "EU" }');
   });
 
   it('replaces a previous untouched template when switching operators again', () => {
     renderAgg2();
     const stage0 = screen.getByTestId('pipeline-stage-0');
-    fireEvent.change(stage0.querySelector('select')!, { target: { value: '$lookup' } });
-    fireEvent.change(stage0.querySelector('select')!, { target: { value: '$limit' } });
+    pickStageOperator(stage0, '$lookup');
+    pickStageOperator(stage0, '$limit');
     expect((stage0.querySelector('textarea') as HTMLTextAreaElement).value).toBe('10');
+  });
+});
+
+describe('Aggregation stage operator picker', () => {
+  const renderStage = () => {
+    render(
+      <DocumentViewer
+        connectionName="test-conn"
+        databaseName="test-db"
+        collectionName="test-coll"
+        onExecute={vi.fn()}
+        onExecuteAggregate={vi.fn()}
+        onExplain={vi.fn()}
+        loading={false}
+      />
+    );
+    fireEvent.click(screen.getByTestId('mode-aggregate-tab'));
+    return screen.getByTestId('pipeline-stage-0');
+  };
+  const search = () => screen.getByPlaceholderText('Search stages…');
+  const body = (stage: HTMLElement) => (stage.querySelector('textarea') as HTMLTextAreaElement).value;
+
+  it('is a combobox named for its stage, showing the current operator', () => {
+    const stage = renderStage();
+    expect(stageOperatorPicker(stage)).toHaveAccessibleName('Stage 1 operator');
+    expect(stageOperatorPicker(stage)).toHaveTextContent('$match');
+  });
+
+  it('filters the stages as you type', () => {
+    const stage = renderStage();
+    fireEvent.click(stageOperatorPicker(stage));
+    fireEvent.change(search(), { target: { value: 'lookup' } });
+
+    expect(screen.getByRole('option', { name: /^\$lookup\b/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /^\$match\b/ })).toBeNull();
+  });
+
+  it('describes each stage in one line', () => {
+    const stage = renderStage();
+    fireEvent.click(stageOperatorPicker(stage));
+
+    expect(screen.getByRole('option', { name: /^\$lookup\b/ })).toHaveTextContent('Joins documents from another collection');
+  });
+
+  it('moves with the arrow keys and picks with Enter, inserting the template', () => {
+    const stage = renderStage();
+    fireEvent.click(stageOperatorPicker(stage));
+    fireEvent.change(search(), { target: { value: '$bucket' } });
+    fireEvent.keyDown(search(), { key: 'ArrowDown' });
+    fireEvent.keyDown(search(), { key: 'Enter' });
+
+    expect(stageOperatorPicker(stage)).toHaveTextContent('$bucketAuto');
+    expect(body(stage)).toContain('"buckets"');
+  });
+
+  // Each name is a prefix of, or shares a prefix with, another stage's.
+  it.each(['$set', '$unset', '$setWindowFields', '$sort', '$sortByCount', '$bucket', '$bucketAuto', '$out', '$match', '$group', '$count'])(
+    'picks %s when its exact name is typed and Enter pressed',
+    (operator) => {
+      const stage = renderStage();
+      fireEvent.click(stageOperatorPicker(stage));
+      fireEvent.change(search(), { target: { value: operator } });
+      fireEvent.keyDown(search(), { key: 'Enter' });
+
+      expect(stageOperatorPicker(stage)).toHaveTextContent(new RegExp(`^\\${operator}$`));
+    }
+  );
+
+  it('marks a stage invalid only when its body does not parse as the shell would run it', () => {
+    const stage = renderStage();
+    const body = stage.querySelector('textarea')!;
+
+    // mongosh syntax: unquoted keys, single quotes, ObjectId(), a bare number.
+    for (const valid of ['{ tier: "Premium" }', "{ name: 'Alice', _id: ObjectId('507f1f77bcf86cd799439011') }", '10']) {
+      fireEvent.change(body, { target: { value: valid } });
+      expect(stage, valid).not.toHaveClass('border-destructive');
+    }
+    fireEvent.change(body, { target: { value: '{ tier }' } });
+    expect(stage).toHaveClass('border-destructive');
+  });
+
+  it('points the docs link at the picked operator', () => {
+    const stage = renderStage();
+    pickStageOperator(stage, '$lookup');
+    fireEvent.click(screen.getByRole('button', { name: '$lookup documentation' }));
+
+    expect(mockOpenUrl).toHaveBeenLastCalledWith('https://www.mongodb.com/docs/manual/reference/operator/aggregation/lookup/');
   });
 });
 
@@ -1478,7 +1571,7 @@ describe('Aggregation builder: collapse, undo/redo, $lookup form (#89)', () => {
   it('shows a $lookup form whose inputs sync into the stage body', () => {
     renderAgg3();
     const stage0 = screen.getByTestId('pipeline-stage-0');
-    fireEvent.change(stage0.querySelector('select')!, { target: { value: '$lookup' } });
+    pickStageOperator(stage0, '$lookup');
 
     // Form reflects the template body.
     const fromInput = screen.getByLabelText('$lookup from') as HTMLInputElement;
@@ -1523,6 +1616,24 @@ describe('page size resync from the pager (#218)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
 
     expect(onExecute).toHaveBeenCalledWith(expect.objectContaining({ limit: 100 }));
+  });
+
+  it('runs from the first page again after the pager moved to a later page', () => {
+    const onExecute = vi.fn();
+    const { rerender } = render(
+      <DocumentViewer {...baseProps} onExecute={onExecute} pagerRequest={{ limit: 50, skip: 0, revision: 0 }} />
+    );
+
+    // User pages forward to page 3.
+    rerender(
+      <DialogProvider>
+        <DocumentViewer {...baseProps} onExecute={onExecute} pagerRequest={{ limit: 50, skip: 100, revision: 1 }} />
+      </DialogProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+
+    expect(onExecute).toHaveBeenCalledWith(expect.objectContaining({ limit: 50, skip: 0 }));
   });
 
   it('leaves the limit alone on a re-render that did not change what was executed', () => {
@@ -1877,5 +1988,384 @@ describe('query favorites on a connection that was never saved (#369 review)', (
     await waitFor(() =>
       expect(localStorage.getItem('mqlens_favorites')).not.toBeNull(),
     );
+  });
+});
+
+describe('Aggregation stage input/output preview', () => {
+  const renderAgg = (onPreviewAggregate = vi.fn().mockResolvedValue([])) => {
+    const onExecuteAggregate = vi.fn();
+    render(
+      <DocumentViewer
+        connectionName="test-conn"
+        databaseName="test-db"
+        collectionName="test-coll"
+        onExecute={vi.fn()}
+        onExecuteAggregate={onExecuteAggregate}
+        onPreviewAggregate={onPreviewAggregate}
+        onExplain={vi.fn()}
+        loading={false}
+      />
+    );
+    fireEvent.click(screen.getByTestId('mode-aggregate-tab'));
+    return { onExecuteAggregate, onPreviewAggregate };
+  };
+  const addStage = (index: number, operator: string, body: string) => {
+    fireEvent.click(screen.getByRole('button', { name: /add stage/i }));
+    const stage = screen.getByTestId(`pipeline-stage-${index}`);
+    pickStageOperator(stage, operator);
+    fireEvent.change(stage.querySelector('textarea')!, { target: { value: body } });
+  };
+
+  it("shows a stage's first 20 inputs next to its first 20 outputs, without touching the results", async () => {
+    const onPreviewAggregate = vi.fn((pipeline: Record<string, unknown>[]) =>
+      Promise.resolve(pipeline.length === 3 ? [{ _id: 'pro', n: 2 }] : [{ name: 'Ada', tier: 'pro' }]),
+    );
+    const { onExecuteAggregate } = renderAgg(onPreviewAggregate);
+    fireEvent.change(screen.getByTestId('pipeline-stage-0').querySelector('textarea')!, { target: { value: '{ tier: "pro" }' } });
+    addStage(1, '$group', '{ _id: "$tier", n: { $sum: 1 } }');
+
+    fireEvent.click(screen.getByLabelText('Preview stage 2'));
+
+    await waitFor(() => expect(screen.getByTestId('stage-preview-output-1')).toHaveTextContent('"n" : 2'));
+    expect(screen.getByTestId('stage-preview-input-1')).toHaveTextContent('"name" : "Ada"');
+    expect(onPreviewAggregate).toHaveBeenCalledWith([{ $match: { tier: 'pro' } }, { $limit: 20 }]);
+    expect(onPreviewAggregate).toHaveBeenCalledWith([
+      { $match: { tier: 'pro' } },
+      { $group: { _id: '$tier', n: { $sum: 1 } } },
+      { $limit: 20 },
+    ]);
+    expect(onExecuteAggregate).not.toHaveBeenCalled();
+
+    // A second click hides it again.
+    fireEvent.click(screen.getByLabelText('Preview stage 2'));
+    expect(screen.queryByTestId('stage-preview-1')).toBeNull();
+  });
+
+  it('takes the collection itself as the first stage input', async () => {
+    const { onPreviewAggregate } = renderAgg();
+    fireEvent.click(screen.getByLabelText('Preview stage 1'));
+    await waitFor(() => expect(onPreviewAggregate).toHaveBeenCalledWith([{ $limit: 20 }]));
+    expect(onPreviewAggregate).toHaveBeenCalledWith([{ $match: {} }, { $limit: 20 }]);
+  });
+
+  it('says why a preview could not run', async () => {
+    renderAgg(vi.fn().mockRejectedValue('unknown group operator $summ'));
+    fireEvent.click(screen.getByLabelText('Preview stage 1'));
+    await waitFor(() => expect(screen.getByTestId('stage-preview-0')).toHaveTextContent('unknown group operator $summ'));
+  });
+
+  it('does not preview a stage that writes', () => {
+    const { onPreviewAggregate } = renderAgg();
+    addStage(1, '$out', '"archive"');
+    expect(screen.getByLabelText('Preview stage 2')).toBeDisabled();
+    expect(onPreviewAggregate).not.toHaveBeenCalled();
+  });
+
+  it('still closes an open preview after its stage is disabled or turned into a write (#578 review)', async () => {
+    renderAgg();
+    const first = screen.getByTestId('pipeline-stage-0');
+
+    fireEvent.click(screen.getByLabelText('Preview stage 1'));
+    await waitFor(() => expect(screen.getByTestId('stage-preview-0')).toBeInTheDocument());
+    fireEvent.click(screen.getByLabelText('Disable stage 1'));
+    fireEvent.click(screen.getByLabelText('Preview stage 1'));
+    expect(screen.queryByTestId('stage-preview-0')).toBeNull();
+    expect(screen.getByLabelText('Preview stage 1')).toBeDisabled();
+
+    fireEvent.click(screen.getByLabelText(/Enable stage 1/));
+    fireEvent.click(screen.getByLabelText('Preview stage 1'));
+    await waitFor(() => expect(screen.getByTestId('stage-preview-0')).toBeInTheDocument());
+    pickStageOperator(first, '$out');
+    fireEvent.click(screen.getByLabelText('Preview stage 1'));
+    expect(screen.queryByTestId('stage-preview-0')).toBeNull();
+  });
+
+  it('warns that the sides are different samples when an earlier stage is $sample (#578 review)', async () => {
+    renderAgg();
+    const first = screen.getByTestId('pipeline-stage-0');
+    pickStageOperator(first, '$sample');
+    fireEvent.change(first.querySelector('textarea')!, { target: { value: '{ size: 10 }' } });
+    addStage(1, '$project', '{ name: 1 }');
+
+    fireEvent.click(screen.getByLabelText('Preview stage 2'));
+    await waitFor(() => expect(screen.getByTestId('stage-preview-1')).toHaveTextContent(
+      'An earlier $sample picks new documents on each run, so input and output come from different samples.',
+    ));
+
+    // The $sample stage's own preview compares fine: its input is the collection.
+    fireEvent.click(screen.getByLabelText('Preview stage 1'));
+    await waitFor(() => expect(screen.getByTestId('stage-preview-0')).toBeInTheDocument());
+    expect(screen.getByTestId('stage-preview-0')).not.toHaveTextContent('$sample');
+  });
+
+  it("links each stage to its operator's documentation", () => {
+    renderAgg();
+    addStage(1, '$group', '{ _id: null }');
+    fireEvent.click(screen.getByLabelText('$group documentation'));
+    expect(mockOpenUrl).toHaveBeenCalledWith('https://www.mongodb.com/docs/manual/reference/operator/aggregation/group/');
+  });
+
+  it("drops the old pipeline's previews when a saved pipeline replaces it (#555 review)", async () => {
+    mockInvoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === 'load_collection_queries'
+        ? {
+            saved: [{ id: 'sq-agg', name: 'By tier', query: { queryType: 'aggregate', pipeline: [{ $match: { tier: 'pro' } }] }, createdAt: '2026-11-01T00:00:00Z' }],
+            history: [],
+            default: null,
+          }
+        : undefined),
+    );
+    // Every preview run waits until the test lets it finish.
+    const pending: Array<(rows: Record<string, unknown>[]) => void> = [];
+    renderAgg(vi.fn(() => new Promise<Record<string, unknown>[]>(resolve => pending.push(resolve))));
+
+    // A preview of the old first stage, still running.
+    fireEvent.click(screen.getByLabelText('Preview stage 1'));
+    await waitFor(() => expect(pending).toHaveLength(2));
+
+    fireEvent.click(screen.getByText('Load query'));
+    fireEvent.click(await screen.findByText('By tier'));
+    await waitFor(() => expect(screen.getByTestId('pipeline-stage-0').querySelector('textarea')!.value).toContain('"tier"'));
+    expect(screen.queryByTestId('stage-preview-0')).toBeNull();
+
+    // The new first stage's own preview is not filled by the old run.
+    fireEvent.click(screen.getByLabelText('Preview stage 1'));
+    await waitFor(() => expect(pending).toHaveLength(4));
+    pending[0]([{ name: 'Old input' }]);
+    pending[1]([{ name: 'Old output' }]);
+    await new Promise(r => setTimeout(r, 0));
+    expect(screen.getByTestId('stage-preview-0')).not.toHaveTextContent('Old');
+    pending[2]([{ name: 'Ada' }]);
+    pending[3]([{ name: 'Ada', tier: 'pro' }]);
+    await waitFor(() => expect(screen.getByTestId('stage-preview-output-0')).toHaveTextContent('"tier" : "pro"'));
+  });
+
+  it("does not show a loaded pipeline's preview under the stage that undo brings back (#578 review)", async () => {
+    mockInvoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === 'load_collection_queries'
+        ? {
+            saved: [{ id: 'sq-agg', name: 'By tier', query: { queryType: 'aggregate', pipeline: [{ $match: { tier: 'pro' } }] }, createdAt: '2026-11-01T00:00:00Z' }],
+            history: [],
+            default: null,
+          }
+        : undefined),
+    );
+    renderAgg(vi.fn().mockResolvedValue([{ name: 'Loaded pipeline doc' }]));
+
+    fireEvent.click(screen.getByText('Load query'));
+    fireEvent.click(await screen.findByText('By tier'));
+    await waitFor(() => expect(screen.getByTestId('pipeline-stage-0').querySelector('textarea')!.value).toContain('"tier"'));
+    fireEvent.click(screen.getByLabelText('Preview stage 1'));
+    await waitFor(() => expect(screen.getByTestId('stage-preview-output-0')).toHaveTextContent('Loaded pipeline doc'));
+
+    fireEvent.click(screen.getByLabelText('Undo pipeline change'));
+    await waitFor(() => expect(screen.getByTestId('pipeline-stage-0').querySelector('textarea')!.value).not.toContain('"tier"'));
+    expect(screen.queryByTestId('stage-preview-0')).toBeNull();
+  });
+});
+
+describe('Visual query builder: date values', () => {
+  const props = {
+    connectionName: 'test-conn',
+    databaseName: 'test-db',
+    collectionName: 'test-coll',
+    onExecute: vi.fn(),
+    onExplain: vi.fn(),
+    loading: false,
+    availableFields: ['_id', 'signupDate', 'name'],
+  };
+  const filterInput = () => screen.getByTestId('query-filter-input') as HTMLInputElement;
+  const openWith = (filter: string) => {
+    const utils = render(<DocumentViewer {...props} />);
+    fireEvent.change(filterInput(), { target: { value: filter } });
+    fireEvent.click(screen.getByTestId('toggle-query-builder'));
+    return utils;
+  };
+  const dateInput = (container: HTMLElement) =>
+    container.querySelector('input[data-testid^="rule-date-"]') as HTMLInputElement | null;
+  const textValue = (container: HTMLElement) => container.querySelector('input[data-testid^="rule-value-"]');
+  // The instant a datetime-local input holds, read as UTC. Browsers shorten its
+  // text (`00:00:00.000` shows as `00:00`), so the text itself is not compared.
+  const shown = (container: HTMLElement) => new Date(`${dateInput(container)?.value}Z`).toISOString();
+
+  it('shows an EJSON date under an operator as a date input, in UTC', () => {
+    const { container } = openWith('{"signupDate": {"$gte": {"$date": "2024-01-01T00:00:00Z"}}}');
+
+    expect((container.querySelector('select[data-testid^="rule-operator-"]') as HTMLSelectElement).value).toBe('$gte');
+    expect(dateInput(container)?.type).toBe('datetime-local');
+    expect(shown(container)).toBe('2024-01-01T00:00:00.000Z');
+    expect(textValue(container)).toBeNull();
+  });
+
+  it('reads a date compared for equality as $eq, not as a "$date" operator', () => {
+    const { container } = openWith('{"signupDate": {"$date": "2024-01-01T10:30:00.250Z"}}');
+
+    expect((container.querySelector('select[data-testid^="rule-operator-"]') as HTMLSelectElement).value).toBe('$eq');
+    expect(shown(container)).toBe('2024-01-01T10:30:00.250Z');
+  });
+
+  it('reads ISODate() from the query bar as a date', () => {
+    const { container } = openWith('{ signupDate: { $lt: ISODate("2024-06-01") } }');
+
+    expect(shown(container)).toBe('2024-06-01T00:00:00.000Z');
+  });
+
+  it('writes a picked date back to the query as an EJSON date', async () => {
+    const { container } = openWith('{"signupDate": {"$gte": {"$date": "2024-01-01T00:00:00Z"}}}');
+
+    fireEvent.change(dateInput(container)!, { target: { value: '2024-02-03T04:05:06.000' } });
+
+    await waitFor(() =>
+      expect(JSON.parse(filterInput().value)).toEqual({ signupDate: { $gte: { $date: '2024-02-03T04:05:06.000Z' } } }),
+    );
+  });
+
+  it('turns a rule\'s value into a date with the calendar toggle, and back', async () => {
+    const { container } = render(<DocumentViewer {...props} />);
+    fireEvent.click(screen.getByTestId('toggle-query-builder'));
+    fireEvent.change(container.querySelector('select[data-testid^="rule-field-"]')!, { target: { value: 'signupDate' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Date value (UTC)' }));
+    fireEvent.change(dateInput(container)!, { target: { value: '2024-05-06T07:08' } });
+    await waitFor(() =>
+      expect(JSON.parse(filterInput().value)).toEqual({ signupDate: { $date: '2024-05-06T07:08:00.000Z' } }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Date value (UTC)' }));
+    expect(dateInput(container)).toBeNull();
+    expect(textValue(container)).not.toBeNull();
+  });
+
+  it('offers a date only for comparisons, and drops it for $in, $nin, $regex and $exists', async () => {
+    const { container } = openWith('{"signupDate": {"$gte": {"$date": "2024-01-01T00:00:00Z"}}}');
+    const operator = () => container.querySelector('select[data-testid^="rule-operator-"]') as HTMLSelectElement;
+
+    for (const op of ['$in', '$nin', '$regex']) {
+      fireEvent.change(operator(), { target: { value: op } });
+      expect(dateInput(container)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Date value (UTC)' })).toBeNull();
+    }
+    fireEvent.change(operator(), { target: { value: '$exists' } });
+    fireEvent.change(operator(), { target: { value: '$eq' } });
+    // Back on a comparison, the value is text again, not a date made of "true".
+    expect(dateInput(container)).toBeNull();
+    await waitFor(() => expect(filterInput().value).not.toContain('$date'));
+  });
+
+  it('keeps a date the date input cannot show, past year 9999, as text', () => {
+    const { container } = openWith('{"signupDate": {"$gte": {"$date": {"$numberLong": "253402300800000"}}}}');
+
+    expect(dateInput(container)).toBeNull();
+    expect((textValue(container) as HTMLInputElement).value).toBe('{"$date":{"$numberLong":"253402300800000"}}');
+  });
+});
+
+describe('DocumentViewer — Settings → Behavior', () => {
+  const mockOnExecute = vi.fn();
+  const mockOnExplain = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
+
+  const HEX = '64f1a2b3c4d5e6f708091a2b';
+  const viewer = () => (
+    <DocumentViewer
+      connectionName="test-conn"
+      databaseName="test-db"
+      collectionName="test-coll"
+      onExecute={mockOnExecute}
+      onExplain={mockOnExplain}
+      loading={false}
+    />
+  );
+
+  it('runs a bare ObjectId as an _id search and rewrites the query field', async () => {
+    render(viewer());
+    const filterInput = screen.getByTestId('query-filter-input') as HTMLTextAreaElement;
+    fireEvent.change(filterInput, { target: { value: HEX } });
+    await waitFor(() => expect(screen.queryByText('Invalid query')).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+
+    expect(mockOnExecute).toHaveBeenCalledWith(
+      expect.objectContaining({ filter: JSON.stringify({ _id: { $oid: HEX } }) }),
+    );
+    await waitFor(() => expect(filterInput.value).toBe(`{ _id: ObjectId("${HEX}") }`));
+  });
+
+  it('pins a bare ObjectId that was never run as the _id search it will run as', async () => {
+    render(viewer());
+    const filterInput = screen.getByTestId('query-filter-input') as HTMLTextAreaElement;
+    // Quoted: read as plain query text this is a string, not a filter.
+    fireEvent.change(filterInput, { target: { value: `"${HEX}"` } });
+    await waitFor(() => expect(screen.queryByText('Invalid query')).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Set default query' }));
+    fireEvent.click(await screen.findByTestId('set-default-item'));
+
+    await waitFor(() => {
+      const call = mockInvoke.mock.calls.find(([cmd]) => cmd === 'set_default_query');
+      expect(call?.[1]).toMatchObject({ default: { queryType: 'find', filter: { _id: { $oid: HEX } } } });
+    });
+    expect(filterInput.value).toBe(`{ _id: ObjectId("${HEX}") }`);
+  });
+
+  it('rejects a bare ObjectId when the _id search setting is off', async () => {
+    localStorage.setItem('mqlens.behavior', JSON.stringify({ defaultIdSearch: false }));
+    render(viewer());
+    fireEvent.change(screen.getByTestId('query-filter-input'), { target: { value: HEX } });
+    await waitFor(() => expect(screen.getByText('Invalid query')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(mockOnExecute).not.toHaveBeenCalled();
+  });
+
+  it('sends a hex string as an ObjectId for a field the schema types as objectId', async () => {
+    mockInvoke.mockImplementation((cmd: string) =>
+      cmd === 'analyze_schema'
+        ? Promise.resolve(
+            JSON.stringify({
+              sampled: 1,
+              fields: [
+                { path: 'ownerId', types: [{ type: 'objectId', count: 1 }] },
+                { path: 'token', types: [{ type: 'string', count: 1 }] },
+              ],
+            }),
+          )
+        : Promise.resolve(undefined),
+    );
+    // A namespace of its own: the sampled schema is cached per collection.
+    render(
+      <DocumentViewer
+        connectionId="conn-oid"
+        connectionName="test-conn"
+        databaseName="test-db"
+        collectionName="oid-coll"
+        onExecute={mockOnExecute}
+        onExplain={mockOnExplain}
+        loading={false}
+      />,
+    );
+    await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith('analyze_schema', expect.anything()));
+    await act(async () => {});
+
+    const filterInput = screen.getByTestId('query-filter-input') as HTMLTextAreaElement;
+    fireEvent.change(filterInput, { target: { value: `{ ownerId: "${HEX}", token: "abc" }` } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+
+    expect(mockOnExecute).toHaveBeenCalledWith(
+      expect.objectContaining({ filter: JSON.stringify({ ownerId: { $oid: HEX }, token: 'abc' }) }),
+    );
+    await waitFor(() => expect(filterInput.value).toBe(`{ ownerId: ObjectId("${HEX}"), token: "abc" }`));
+  });
+
+  it('uses the configured page size when the limit field is empty', () => {
+    localStorage.setItem('mqlens.behavior', JSON.stringify({ pageSize: 200 }));
+    render(viewer());
+    const limit = screen.getByDisplayValue('50');
+    fireEvent.change(limit, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(mockOnExecute).toHaveBeenCalledWith(expect.objectContaining({ limit: 200 }));
   });
 });

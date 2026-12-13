@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
 import type { ProfileSeed } from '../harness/seed';
-import { callFrom, connectStaging, dismissHoverCards, getEditorText, openCollection, setEditorText, view } from '../helpers';
+import { callFrom, connectStaging, dismissHoverCards, getEditorText, openCollection, setEditorText, view, pickStageOperator } from '../helpers';
 
 // Writes to documents past the happy path (#396): the typed-name confirmations
 // a guarded connection asks for, cancelled confirmations, duplicates, and the
@@ -65,7 +65,7 @@ test.describe('Bulk writes', () => {
     await view(page).getByTestId('mode-aggregate-tab').click();
     const editor = view(page).getByTestId('aggregation-pipeline-editor');
     await editor.getByRole('button', { name: 'Add Stage' }).click();
-    await editor.getByTestId('pipeline-stage-1').locator('select').selectOption('$out');
+    await pickStageOperator(page, editor.getByTestId('pipeline-stage-1'), '$out');
     await setEditorText(page, editor.getByTestId('pipeline-stage-1'), '"customers_archive"');
 
     await runButton(page).click();

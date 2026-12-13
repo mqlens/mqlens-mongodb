@@ -75,6 +75,9 @@ on top of what your role allows.
 These are disabled on server connections:
 
 - AI agents over MCP: server connections are never offered to them.
+- Granting a role to a deployment user or revoking one, and custom roles
+  (the Roles view). Creating, editing and dropping users works, and the
+  user editor can still replace a user's whole role set.
 
 ## How it differs from local mode
 

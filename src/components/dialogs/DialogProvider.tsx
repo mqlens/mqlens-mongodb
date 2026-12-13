@@ -27,6 +27,8 @@ export interface PromptOptions {
   multiline?: boolean;
   /** Mask the input, for a password. */
   password?: boolean;
+  /** Return the text as typed, spaces at either end included. */
+  keepWhitespace?: boolean;
 }
 
 export interface ChooseOptions {
@@ -54,6 +56,12 @@ export function useDialogs(): DialogApi {
   return ctx;
 }
 
+/** The dialog API, or null outside a <DialogProvider> — for a component that
+ *  is also mounted on its own and offers less there. */
+export function useDialogsOptional(): DialogApi | null {
+  return useContext(DialogContext);
+}
+
 interface ActiveModal {
   request: ModalRequest;
   resolve: (value: boolean | string | null) => void;
@@ -70,7 +78,7 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const toast = useCallback((message: string, kind: ToastKind = 'info', options?: ToastOptions) => {
     const id = nextId.current++;
-    setToasts((prev) => [...prev, { id, message, kind, title: options?.title }]);
+    setToasts((prev) => [...prev, { id, message, kind, title: options?.title, action: options?.action }]);
   }, []);
 
   const openModal = useCallback(

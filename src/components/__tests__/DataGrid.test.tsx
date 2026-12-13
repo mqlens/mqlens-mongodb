@@ -37,6 +37,7 @@ vi.mock('@/hooks/use-theme', () => ({
 }));
 
 import { DataGrid, getExplainTree } from '../DataGrid';
+import { DialogProvider } from '../dialogs/DialogProvider';
 import { TabVisibleContext } from '../../workspace/tabVisibility';
 import { resetResultsFindShortcutForTests } from '@/lib/resultsFindShortcut';
 
@@ -890,58 +891,68 @@ describe('DataGrid table header/body scroll sync (#219)', () => {
     fireEvent.click(screen.getByRole('button', { name: /table/i }));
 
     const header = screen.getByTestId('table-header');
-    const body = screen.getByTestId('table-body-scroll');
+    // The virtualized List is the box that scrolls; its scroll events don't
+    // bubble, so they reach the header's listener only in capture.
+    const list = screen.getByTestId('table-body-scroll').firstElementChild as HTMLElement;
 
     // jsdom has no layout: fake the overflow that makes a box scrollable, since
     // only a horizontally-scrollable element is allowed to drive the header.
-    const overflowing = (el: HTMLElement) => {
-      Object.defineProperty(el, 'clientWidth', { value: 500, configurable: true });
-      Object.defineProperty(el, 'scrollWidth', { value: 1400, configurable: true });
-    };
-    overflowing(body);
+    Object.defineProperty(list, 'clientWidth', { value: 500, configurable: true });
+    Object.defineProperty(list, 'scrollWidth', { value: 1400, configurable: true });
 
-    body.scrollLeft = 240;
-    fireEvent.scroll(body);
+    list.scrollLeft = 240;
+    fireEvent.scroll(list);
     expect(header.scrollLeft).toBe(240);
 
-    body.scrollLeft = 0;
-    fireEvent.scroll(body);
+    list.scrollLeft = 0;
+    fireEvent.scroll(list);
     expect(header.scrollLeft).toBe(0);
   });
 
-  it('syncs from the virtualized list\'s inner scroller too (scroll does not bubble)', () => {
-    render(<DataGrid documents={mockDocuments} />);
-    fireEvent.click(screen.getByRole('button', { name: /table/i }));
+  it('syncs when the grid opened in table view before any rows had loaded', () => {
+    // A tab that opens straight into table view mounts with no rows, so the
+    // body does not exist yet; the sync must attach once it appears.
+    const { rerender } = render(<DataGrid documents={[]} viewMode="table" onViewModeChange={() => {}} />);
+    rerender(<DataGrid documents={mockDocuments} viewMode="table" onViewModeChange={() => {}} />);
 
     const header = screen.getByTestId('table-header');
-    const body = screen.getByTestId('table-body-scroll');
-    // react-window renders its own overflow:auto element inside the wrapper; a
-    // scroll there must still reach the header, which only works via capture.
-    const inner = body.firstElementChild as HTMLElement;
-    expect(inner).toBeTruthy();
-    Object.defineProperty(inner, 'clientWidth', { value: 500, configurable: true });
-    Object.defineProperty(inner, 'scrollWidth', { value: 1400, configurable: true });
+    const list = screen.getByTestId('table-body-scroll').firstElementChild as HTMLElement;
+    Object.defineProperty(list, 'clientWidth', { value: 500, configurable: true });
+    Object.defineProperty(list, 'scrollWidth', { value: 1400, configurable: true });
 
-    inner.scrollLeft = 310;
-    fireEvent.scroll(inner);
-    expect(header.scrollLeft).toBe(310);
+    list.scrollLeft = 240;
+    fireEvent.scroll(list);
+    expect(header.scrollLeft).toBe(240);
   });
 
-  it('ignores a purely vertical scroller so it cannot reset the header', () => {
+  it('opens a differently shaped result scrolled back to the left', () => {
+    const { rerender } = render(<DataGrid documents={mockDocuments} />);
+    fireEvent.click(screen.getByRole('button', { name: /table/i }));
+
+    // The virtualized list is the box that scrolls, both ways.
+    const list = screen.getByTestId('table-body-scroll').firstElementChild as HTMLElement;
+    list.scrollLeft = 300;
+
+    rerender(<DataGrid documents={[{ _id: 1, other: 'x' }]} />);
+    expect(list.scrollLeft).toBe(0);
+    expect(screen.getByTestId('table-header').scrollLeft).toBe(0);
+  });
+
+  it('ignores a box with no sideways overflow so it cannot reset the header', () => {
     render(<DataGrid documents={mockDocuments} />);
     fireEvent.click(screen.getByRole('button', { name: /table/i }));
 
     const header = screen.getByTestId('table-header');
-    const body = screen.getByTestId('table-body-scroll');
-    Object.defineProperty(body, 'clientWidth', { value: 500, configurable: true });
-    Object.defineProperty(body, 'scrollWidth', { value: 1400, configurable: true });
-    body.scrollLeft = 200;
-    fireEvent.scroll(body);
+    const list = screen.getByTestId('table-body-scroll').firstElementChild as HTMLElement;
+    Object.defineProperty(list, 'clientWidth', { value: 500, configurable: true });
+    Object.defineProperty(list, 'scrollWidth', { value: 1400, configurable: true });
+    list.scrollLeft = 200;
+    fireEvent.scroll(list);
     expect(header.scrollLeft).toBe(200);
 
-    // A sibling box that only scrolls vertically (scrollWidth == clientWidth)
-    // must not drag the header back to 0.
-    const inner = body.firstElementChild as HTMLElement;
+    // A box inside the list that cannot scroll sideways (scrollWidth ==
+    // clientWidth) must not drag the header back to 0.
+    const inner = list.firstElementChild as HTMLElement;
     Object.defineProperty(inner, 'clientWidth', { value: 500, configurable: true });
     Object.defineProperty(inner, 'scrollWidth', { value: 500, configurable: true });
     inner.scrollLeft = 0;
@@ -1300,7 +1311,8 @@ describe('find scrolls the matched table column into view (#280 review)', () => 
 
     // jsdom has no layout, so the overflow the real table has is stubbed: the
     // body is 1000px of content in a 300px viewport.
-    const body = screen.getByTestId('table-body-scroll');
+    // The virtualized List is the box that scrolls.
+    const body = screen.getByTestId('table-body-scroll').firstElementChild as HTMLElement;
     let scrollLeft = 0;
     Object.defineProperty(body, 'scrollWidth', { value: 1000, configurable: true });
     Object.defineProperty(body, 'clientWidth', { value: 300, configurable: true });
@@ -1325,7 +1337,8 @@ describe('find scrolls the matched table column into view (#280 review)', () => 
     render(<DataGrid documents={mockDocuments} />);
     fireEvent.click(screen.getByRole('button', { name: /table/i }));
 
-    const body = screen.getByTestId('table-body-scroll');
+    // The virtualized List is the box that scrolls.
+    const body = screen.getByTestId('table-body-scroll').firstElementChild as HTMLElement;
     let scrollLeft = 0;
     Object.defineProperty(body, 'scrollWidth', { value: 1000, configurable: true });
     Object.defineProperty(body, 'clientWidth', { value: 900, configurable: true });
@@ -2932,3 +2945,373 @@ describe('DataGrid — in-place cell edit', () => {
     expect(screen.queryByTestId('cell-editor')).toBeNull();
   });
 });
+
+describe('DataGrid — tree field rename, add and remove', () => {
+  // Nested field first: jsdom lays out only the first few virtualized rows.
+  const docs = () => [{ address: { city: 'Berlin', zip: '10115' }, _id: 1 }];
+  const arrayDocs = [{ tags: ['a'], _id: 2 }];
+  const renderTree = (props: Partial<React.ComponentProps<typeof DataGrid>> = {}) => {
+    const onEditField = vi.fn().mockResolvedValue(undefined);
+    const input = docs();
+    render(
+      <DialogProvider>
+        <DataGrid documents={input} onEditField={onEditField} {...props} />
+      </DialogProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /tree/i }));
+    return { onEditField, input };
+  };
+  const menuFor = (key: string) => fireEvent.contextMenu(screen.getByText(key, { selector: 'span' }));
+  const item = (name: RegExp) => screen.queryByRole('menuitem', { name });
+  const dialogInput = () => screen.getByTestId('dialog-input') as HTMLInputElement;
+  const type = (value: string) => fireEvent.change(dialogInput(), { target: { value } });
+  const confirm = () => fireEvent.click(screen.getByTestId('dialog-confirm'));
+
+  it('renames a nested field to the name typed', async () => {
+    const { onEditField, input } = renderTree();
+    menuFor('city');
+    fireEvent.click(item(/rename field/i)!);
+    expect(dialogInput().value).toBe('city');
+    type('town');
+    confirm();
+
+    await vi.waitFor(() => expect(onEditField).toHaveBeenCalledTimes(1));
+    const [original, edited] = onEditField.mock.calls[0];
+    expect(original).toBe(input[0]);
+    expect(edited.address).toEqual({ zip: '10115', town: 'Berlin' });
+    expect(input[0].address.city).toBe('Berlin');
+  });
+
+  it('refuses a name a sibling already has, and writes nothing', async () => {
+    const { onEditField } = renderTree();
+    menuFor('city');
+    fireEvent.click(item(/rename field/i)!);
+    type('zip');
+    confirm();
+
+    expect(await screen.findByTestId('dialog-error')).toBeInTheDocument();
+    expect(onEditField).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing when the name is left as it was', async () => {
+    const { onEditField } = renderTree();
+    menuFor('city');
+    fireEvent.click(item(/rename field/i)!);
+    confirm();
+
+    await vi.waitFor(() => expect(screen.queryByTestId('dialog-input')).toBeNull());
+    expect(onEditField).not.toHaveBeenCalled();
+  });
+
+  it('removes a field after the app confirm dialog', async () => {
+    const { onEditField } = renderTree();
+    menuFor('zip');
+    fireEvent.click(item(/remove field/i)!);
+    expect(screen.getByTestId('dialog-title')).toHaveTextContent(/remove field/i);
+    confirm();
+
+    await vi.waitFor(() => expect(onEditField).toHaveBeenCalledTimes(1));
+    expect(onEditField.mock.calls[0][1].address).toEqual({ city: 'Berlin' });
+  });
+
+  it('removes nothing when the confirm is cancelled', async () => {
+    const { onEditField } = renderTree();
+    menuFor('zip');
+    fireEvent.click(item(/remove field/i)!);
+    fireEvent.click(screen.getByTestId('dialog-cancel'));
+
+    await vi.waitFor(() => expect(screen.queryByTestId('dialog-title')).toBeNull());
+    expect(onEditField).not.toHaveBeenCalled();
+  });
+
+  it('adds a typed field inside a sub-document', async () => {
+    const { onEditField } = renderTree();
+    menuFor('address');
+    fireEvent.click(item(/add field/i)!);
+    type('since');
+    confirm();
+    fireEvent.click(await screen.findByTestId('dialog-choice-date'));
+    await vi.waitFor(() => expect(screen.queryByTestId('dialog-choice-date')).toBeNull());
+    await screen.findByTestId('dialog-input');
+    type('2024-01-01T00:00:00Z');
+    confirm();
+
+    await vi.waitFor(() => expect(onEditField).toHaveBeenCalledTimes(1));
+    expect(onEditField.mock.calls[0][1].address).toEqual({
+      city: 'Berlin',
+      zip: '10115',
+      since: { $date: '2024-01-01T00:00:00Z' },
+    });
+  });
+
+  it('adds next to a scalar field, asking no value for null', async () => {
+    const { onEditField } = renderTree();
+    menuFor('city');
+    fireEvent.click(item(/add field/i)!);
+    type('country');
+    confirm();
+    fireEvent.click(await screen.findByTestId('dialog-choice-null'));
+
+    await vi.waitFor(() => expect(onEditField).toHaveBeenCalledTimes(1));
+    expect(onEditField.mock.calls[0][1].address).toEqual({ city: 'Berlin', zip: '10115', country: null });
+  });
+
+  it('keeps the value prompt open on a value that is not of the type', async () => {
+    const { onEditField } = renderTree();
+    menuFor('city');
+    fireEvent.click(item(/add field/i)!);
+    type('count');
+    confirm();
+    fireEvent.click(await screen.findByTestId('dialog-choice-number'));
+    await vi.waitFor(() => expect(screen.queryByTestId('dialog-choice-number')).toBeNull());
+    await screen.findByTestId('dialog-input');
+    type('many');
+    confirm();
+
+    expect(await screen.findByTestId('dialog-error')).toBeInTheDocument();
+    expect(onEditField).not.toHaveBeenCalled();
+  });
+
+  it('offers only Add on a document, and nothing on _id or inside an array', () => {
+    renderTree();
+    menuFor('1');
+    expect(item(/add field/i)).not.toBeNull();
+    expect(item(/rename field/i)).toBeNull();
+    expect(item(/remove field/i)).toBeNull();
+    cleanup();
+
+    renderTree({ documents: arrayDocs });
+    menuFor('0'); // tags[0]
+    expect(item(/(rename|add|remove) field/i)).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    menuFor('_id');
+    expect(item(/rename field/i)).toBeNull();
+    expect(item(/remove field/i)).toBeNull();
+  });
+
+  it('removes a whole array field', async () => {
+    const { onEditField } = renderTree({ documents: arrayDocs });
+    menuFor('tags');
+    fireEvent.click(item(/remove field/i)!);
+    confirm();
+
+    await vi.waitFor(() => expect(onEditField).toHaveBeenCalledTimes(1));
+    expect(onEditField.mock.calls[0][1]).not.toHaveProperty('tags');
+  });
+
+  it('disables the field operations on a read-only grid', () => {
+    renderTree({ connectionMode: 'read_only' });
+    menuFor('city');
+    expect(item(/rename field/i)).toBeDisabled();
+    expect(item(/add field/i)).toBeDisabled();
+    expect(item(/remove field/i)).toBeDisabled();
+  });
+
+  it('offers nothing on a sub-document inside an array (#598 review)', () => {
+    // Renaming items[0] would delete the element: an array has no named fields.
+    renderTree({ documents: [{ items: [{ v: 42 }], _id: 3 }] });
+    menuFor('0');
+    expect(item(/(rename|add|remove) field/i)).toBeNull();
+  });
+
+  it('keeps the spaces of an added string value (#598 review)', async () => {
+    const { onEditField } = renderTree();
+    menuFor('city');
+    fireEvent.click(item(/add field/i)!);
+    type('note');
+    confirm();
+    fireEvent.click(await screen.findByTestId('dialog-choice-string'));
+    await vi.waitFor(() => expect(screen.queryByTestId('dialog-choice-string')).toBeNull());
+    await screen.findByTestId('dialog-input');
+    type('  pro  ');
+    confirm();
+
+    await vi.waitFor(() => expect(onEditField).toHaveBeenCalledTimes(1));
+    expect(onEditField.mock.calls[0][1].address.note).toBe('  pro  ');
+  });
+
+  it('offers no field operations without a field writer', () => {
+    renderTree({ onEditField: undefined });
+    menuFor('city');
+    expect(item(/rename field/i)).toBeNull();
+  });
+
+  it('opens them from a focused row with Shift+F2, Ctrl+K and Delete', async () => {
+    renderTree();
+    const row = screen.getByText('city', { selector: 'span' }).closest('[tabindex]') as HTMLElement;
+    const palette = vi.fn();
+    window.addEventListener('keydown', palette);
+    try {
+      fireEvent.keyDown(row, { key: 'F2', shiftKey: true });
+      expect(await screen.findByTestId('dialog-title')).toHaveTextContent(/rename field/i);
+      fireEvent.click(screen.getByTestId('dialog-cancel'));
+      await vi.waitFor(() => expect(screen.queryByTestId('dialog-title')).toBeNull());
+
+      fireEvent.keyDown(row, { key: 'k', ctrlKey: true });
+      expect(await screen.findByTestId('dialog-title')).toHaveTextContent(/add field/i);
+      // The command palette's Ctrl+K must not open over it.
+      expect(palette).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('dialog-cancel'));
+      await vi.waitFor(() => expect(screen.queryByTestId('dialog-title')).toBeNull());
+
+      fireEvent.keyDown(row, { key: 'Delete' });
+      expect(await screen.findByTestId('dialog-title')).toHaveTextContent(/remove field/i);
+    } finally {
+      window.removeEventListener('keydown', palette);
+    }
+  });
+});
+
+describe('DataGrid — table column sort, hide and reorder', () => {
+  const openTable = () => fireEvent.click(screen.getByRole('button', { name: /table/i }));
+  const headerCells = () =>
+    Array.from(screen.getByTestId('table-header').querySelectorAll('[data-column]')).map(
+      (el) => el.getAttribute('data-column')
+    );
+  // Row order as the body shows it.
+  const rowNames = () => {
+    const text = screen.getByTestId('table-body-scroll').textContent ?? '';
+    return ['Alice Smith', 'Bob Johnson', 'Charlie Brown'].sort((a, b) => text.indexOf(a) - text.indexOf(b));
+  };
+  const headerMenu = (col: string) =>
+    fireEvent.contextMenu(screen.getByRole('button', { name: new RegExp(`^${col}`) }));
+
+  it('sorts the rows by a column when its header is clicked, then reverses, then clears', () => {
+    render(<DataGrid documents={mockDocuments} />);
+    openTable();
+    const price = () => screen.getByRole('button', { name: /^price/ });
+
+    fireEvent.click(price());
+    expect(rowNames()).toEqual(['Bob Johnson', 'Charlie Brown', 'Alice Smith']);
+    expect(price().closest('[aria-sort]')?.getAttribute('aria-sort')).toBe('ascending');
+
+    fireEvent.click(price());
+    expect(rowNames()).toEqual(['Alice Smith', 'Charlie Brown', 'Bob Johnson']);
+    expect(price().closest('[aria-sort]')?.getAttribute('aria-sort')).toBe('descending');
+
+    fireEvent.click(price());
+    expect(rowNames()).toEqual(['Alice Smith', 'Bob Johnson', 'Charlie Brown']);
+  });
+
+  it('opens its own menu on a header right-click and hides a column from it', () => {
+    render(<DataGrid documents={mockDocuments} />);
+    openTable();
+
+    headerMenu('category');
+    fireEvent.click(screen.getByText('Hide column'));
+
+    expect(headerCells()).toEqual(['_id', 'name', 'price']);
+    expect(screen.queryByText('Office')).not.toBeInTheDocument();
+  });
+
+  it('brings hidden columns back with Show all columns', () => {
+    render(<DataGrid documents={mockDocuments} />);
+    openTable();
+    headerMenu('category');
+    fireEvent.click(screen.getByText('Hide column'));
+
+    headerMenu('name');
+    fireEvent.click(screen.getByText(/Show all columns/));
+
+    expect(headerCells()).toEqual(['_id', 'name', 'category', 'price']);
+  });
+
+  it('moves a column left and right from the header menu', () => {
+    render(<DataGrid documents={mockDocuments} />);
+    openTable();
+
+    headerMenu('price');
+    fireEvent.click(screen.getByText('Move left'));
+    expect(headerCells()).toEqual(['_id', 'name', 'price', 'category']);
+
+    headerMenu('_id');
+    fireEvent.click(screen.getByText('Move right'));
+    expect(headerCells()).toEqual(['name', '_id', 'price', 'category']);
+  });
+
+  it('sorts from the header menu too', () => {
+    render(<DataGrid documents={mockDocuments} />);
+    openTable();
+
+    headerMenu('price');
+    fireEvent.click(screen.getByText('Sort descending'));
+
+    expect(rowNames()).toEqual(['Alice Smith', 'Charlie Brown', 'Bob Johnson']);
+  });
+
+  it('reports the layout to a caller that owns it, and renders the one it is given', () => {
+    const onColumnLayoutChange = vi.fn();
+    const { unmount } = render(
+      <DataGrid documents={mockDocuments} columnLayout={{}} onColumnLayoutChange={onColumnLayoutChange} />
+    );
+    openTable();
+    headerMenu('category');
+    fireEvent.click(screen.getByText('Hide column'));
+    expect(onColumnLayoutChange).toHaveBeenLastCalledWith(expect.objectContaining({ hidden: ['category'] }));
+    unmount();
+
+    // A remount (switching tabs) comes back with the layout the caller kept.
+    render(
+      <DataGrid
+        documents={mockDocuments}
+        columnLayout={{ hidden: ['category'], order: ['price'], sort: { column: 'price', direction: 1 } }}
+      />
+    );
+    openTable();
+    expect(headerCells()).toEqual(['price', '_id', 'name']);
+    expect(rowNames()).toEqual(['Bob Johnson', 'Charlie Brown', 'Alice Smith']);
+  });
+
+  it('edits the document of the row clicked, not the one that used to be there', async () => {
+    const onEditField = vi.fn().mockResolvedValue(undefined);
+    render(<DataGrid documents={mockDocuments} onEditField={onEditField} />);
+    openTable();
+    fireEvent.click(screen.getByRole('button', { name: /^price/ }));
+
+    // Bob is now the first row; his category is the first "Electronics" on screen.
+    fireEvent.doubleClick(screen.getAllByText('Electronics')[0]);
+    const editor = screen.getByTestId('cell-editor') as HTMLInputElement;
+    fireEvent.change(editor, { target: { value: '"Toys"' } });
+    fireEvent.keyDown(editor, { key: 'Enter' });
+
+    await vi.waitFor(() => expect(onEditField).toHaveBeenCalledTimes(1));
+    expect(onEditField.mock.calls[0][0]).toBe(mockDocuments[1]);
+  });
+});
+
+describe('DataGrid — table columns, review fixes', () => {
+  it('shows every column rather than none when the page has only hidden ones', () => {
+    // Hidden while other columns showed; this page has nothing else.
+    render(<DataGrid documents={[{ _id: 1 }]} columnLayout={{ hidden: ['_id'] }} />);
+    fireEvent.click(screen.getByRole('button', { name: /table/i }));
+
+    expect(screen.getByRole('columnheader', { name: /_id/ })).toBeInTheDocument();
+  });
+
+  it('marks headers as column headers, so the sort direction is announced', () => {
+    render(<DataGrid documents={mockDocuments} columnLayout={{ sort: { column: 'price', direction: -1 } }} />);
+    fireEvent.click(screen.getByRole('button', { name: /table/i }));
+
+    expect(screen.getByRole('columnheader', { name: /price/ })).toHaveAttribute('aria-sort', 'descending');
+    expect(screen.getByRole('columnheader', { name: /name/ })).toHaveAttribute('aria-sort', 'none');
+  });
+});
+
+describe('DataGrid default view (Settings → Behavior)', () => {
+  it('opens an uncontrolled grid in the configured view', () => {
+    localStorage.setItem('mqlens.behavior', JSON.stringify({ defaultViewMode: 'table' }));
+    try {
+      render(<DataGrid documents={[{ _id: 1, name: 'a' }]} />);
+      expect(screen.queryByTestId('json-view')).not.toBeInTheDocument();
+    } finally {
+      localStorage.removeItem('mqlens.behavior');
+    }
+  });
+
+  it('defaults to JSON', () => {
+    render(<DataGrid documents={[{ _id: 1, name: 'a' }]} />);
+    expect(screen.getByTestId('json-view')).toBeInTheDocument();
+  });
+});
+

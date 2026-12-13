@@ -6,6 +6,7 @@ use crate::{connection_is_mock, require_real_client, AppState};
 
 use mongodb::bson::Document;
 use std::collections::HashMap;
+use std::future::IntoFuture;
 
 // Convert a parsed JSON value into a BSON Document, interpreting MongoDB Extended
 // JSON (e.g. {"$oid": "..."} -> ObjectId, {"$date": ...} -> DateTime) so that writes
@@ -181,6 +182,19 @@ pub async fn delete_document_impl(
     collection: &str,
     filter: &str,
 ) -> Result<u64, String> {
+    delete_document_with_before_impl(state, id, database, collection, filter)
+        .await
+        .map(|w| w.count)
+}
+
+/// Deletes one document and returns it, as [`DocumentWrite`] says.
+pub async fn delete_document_with_before_impl(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    filter: &str,
+) -> Result<DocumentWrite, String> {
     let started = std::time::Instant::now();
     let result = delete_document_inner(state, id, database, collection, filter).await;
     crate::audit::maybe_record_result(
@@ -194,7 +208,7 @@ pub async fn delete_document_impl(
         started,
         &format!("deleteOne {database}.{collection}"),
         Some(filter),
-        &result,
+        &result.as_ref().map(|w| w.count),
     );
     result
 }
@@ -205,31 +219,66 @@ async fn delete_document_inner(
     database: &str,
     collection: &str,
     filter: &str,
-) -> Result<u64, String> {
+) -> Result<DocumentWrite, String> {
     guard_writable(state, id, WriteOp::DeleteOne, false)?;
 
     // Parse/validate up front so bad input fails the same way for mock & real.
     let filter_doc = json_to_bson_document(filter)?;
 
     if connection_is_mock(state, id)? {
-        return Ok(1);
+        return Ok(DocumentWrite { count: 1, before: None });
     }
 
     let client = match crate::server::remote::route(state, id)? {
         crate::server::remote::Route::Local(client) => client,
         crate::server::remote::Route::Remote(conn) => {
-            use crate::server::ops::write;
-            return write::delete_one(state, &conn, database, collection, &filter_doc).await;
+            use crate::server::ops::{query, write};
+            // No findAndModify on the server API: read just before the write.
+            let found = query::Find {
+                database,
+                collection,
+                filter: &filter_doc,
+                sort: None,
+                projection: None,
+                limit: 1,
+                skip: 0,
+            };
+            let before = query::find_documents(state, &conn, found)
+                .await
+                .ok()
+                .and_then(|docs| docs.first().and_then(|d| history_json(d).ok()));
+            let count = write::delete_one(state, &conn, database, collection, &filter_doc).await?;
+            return Ok(DocumentWrite { count, before: before.filter(|_| count > 0) });
         }
     };
     let coll = client
         .database(database)
-        .collection::<mongodb::bson::Document>(collection);
-    let res = coll
-        .delete_one(filter_doc)
-        .await
-        .map_err(|e| format!("Failed to delete document: {}", e))?;
-    Ok(res.deleted_count)
+        .collection::<mongodb::bson::RawDocumentBuf>(collection);
+    // findAndModify returns the document it deleted, which History keeps.
+    match coll.find_one_and_delete(filter_doc.clone()).await {
+        Ok(deleted) => Ok(DocumentWrite { count: deleted.is_some() as u64, before: before_image(deleted) }),
+        // As in an edit: on the version just read, or else deleteOne by
+        // `_id` with History read just before.
+        Err(e) if find_and_modify_refused(&e) => {
+            let pinned = find_and_modify_pinned(&coll, &filter_doc, |f| coll.find_one_and_delete(f).into_future())
+                .await
+                .map_err(|e| format!("Failed to delete document: {}", e))?;
+            if let Some((count, before)) = pinned {
+                return Ok(DocumentWrite { count, before });
+            }
+            let read = coll
+                .find_one(filter_doc.clone())
+                .await
+                .map_err(|e| format!("Failed to delete document: {}", e))?;
+            let count = coll
+                .delete_one(filter_doc)
+                .await
+                .map_err(|e| format!("Failed to delete document: {}", e))?
+                .deleted_count;
+            Ok(DocumentWrite { count, before: if count > 0 { before_image(read) } else { None } })
+        }
+        Err(e) => Err(format!("Failed to delete document: {}", e)),
+    }
 }
 
 pub async fn delete_many_impl(
@@ -328,13 +377,34 @@ async fn update_many_inner(
 ) -> Result<u64, String> {
     guard_writable(state, id, WriteOp::UpdateMany, confirmed)?;
 
+    use mongodb::options::UpdateModifications;
     let filter_doc = json_to_bson_document(filter)?;
-    let update_doc = json_to_bson_document(update)?;
-    // Require an operator-keyed update ({ "$set": … }); reject bare replacements
-    // / empty updates so a bulk op can't silently overwrite whole documents.
-    if update_doc.is_empty() || !update_doc.keys().all(|k| k.starts_with('$')) {
-        return Err("Update must use operators like $set (e.g. { \"$set\": { … } })".to_string());
-    }
+    // A top-level array is an aggregation-pipeline update, as in mongosh: one
+    // operator per stage. Never a replacement.
+    let update_mods: UpdateModifications = if update.trim_start().starts_with('[') {
+        let stages = parse_json_array_docs(update)?;
+        if stages.is_empty()
+            || !stages
+                .iter()
+                .all(|s| s.len() == 1 && s.keys().all(|k| k.starts_with('$')))
+        {
+            return Err(
+                "A pipeline update needs stages that each use one operator, like [{ \"$set\": { … } }]"
+                    .to_string(),
+            );
+        }
+        stages.into()
+    } else {
+        let update_doc = json_to_bson_document(update)?;
+        // Require an operator-keyed update ({ "$set": … }); reject bare replacements
+        // / empty updates so a bulk op can't silently overwrite whole documents.
+        if update_doc.is_empty() || !update_doc.keys().all(|k| k.starts_with('$')) {
+            return Err(
+                "Update must use operators like $set (e.g. { \"$set\": { … } })".to_string(),
+            );
+        }
+        update_doc.into()
+    };
     if connection_is_mock(state, id)? {
         return Ok(0); // mock connections don't persist updates
     }
@@ -342,21 +412,18 @@ async fn update_many_inner(
         crate::server::remote::Route::Local(client) => client,
         crate::server::remote::Route::Remote(conn) => {
             use crate::server::ops::write;
-            return write::update_many(
-                state,
-                &conn,
-                database,
-                collection,
-                &filter_doc,
-                &update_doc,
-            )
-            .await;
+            // MQLens Server parses update_json as a document only.
+            let UpdateModifications::Document(update_doc) = &update_mods else {
+                return Err("Pipeline updates are not supported over MQLens Server yet".to_string());
+            };
+            return write::update_many(state, &conn, database, collection, &filter_doc, update_doc)
+                .await;
         }
     };
     let res = client
         .database(database)
         .collection::<mongodb::bson::Document>(collection)
-        .update_many(filter_doc, update_doc)
+        .update_many(filter_doc, update_mods)
         .await
         .map_err(|e| format!("Failed to update documents: {}", e))?;
     Ok(res.modified_count)
@@ -1105,6 +1172,32 @@ pub async fn update_document_impl(
     edited: &str,
     projection: Option<&str>,
 ) -> Result<u64, String> {
+    update_document_with_before_impl(state, id, database, collection, filter, original, edited, projection)
+        .await
+        .map(|w| w.count)
+}
+
+/// A single-document write: how many documents it changed, and the document as
+/// it was just before, in `read_document`'s form, for History. Locally the
+/// write returns it (findAndModify), so another client's write cannot slip in
+/// between; a server connection reads it just before the write.
+#[derive(serde::Serialize)]
+pub struct DocumentWrite {
+    pub count: u64,
+    pub before: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_document_with_before_impl(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    filter: &str,
+    original: &str,
+    edited: &str,
+    projection: Option<&str>,
+) -> Result<DocumentWrite, String> {
     let _write = crate::namespace_guard::begin_document_write(state, id, database, collection)?;
     let started = std::time::Instant::now();
     let outcome = update_document_inner(
@@ -1126,7 +1219,8 @@ pub async fn update_document_impl(
         Some(&args),
         &outcome.result,
     );
-    outcome.result
+    let count = outcome.result?;
+    Ok(DocumentWrite { count, before: outcome.before.filter(|_| count > 0) })
 }
 
 /// Summary and payload for the audit record.
@@ -1175,6 +1269,14 @@ fn audit_labels(
 struct WriteOutcome {
     attempted: Option<AppliedWrite>,
     result: Result<u64, String>,
+    /// The document the write replaced, as `history_json` writes it.
+    before: Option<String>,
+}
+
+/// History's copy of a document the write replaced. Best effort: one it
+/// cannot hold loses the History entry, never the write.
+fn before_image(raw: Option<mongodb::bson::RawDocumentBuf>) -> Option<String> {
+    history_json(&crate::db::stored(raw?).ok()?).ok()
 }
 
 /// What [`update_document_inner`] sent, for the audit record.
@@ -1229,7 +1331,25 @@ pub(crate) fn has_type_wrapper_key(doc: &Document) -> bool {
         .any(|(k, v)| TYPE_WRAPPER_KEYS.contains(&k.as_str()) || value(v))
 }
 
+/// Refused when History reads a document it could not insert back as it is.
+const WRAPPER_SHAPED_HISTORY: &str = "This document has a sub-document whose field names look like an Extended JSON type ($numberLong, $date, $oid and the like). It would be put back as that type, so History does not keep it. Use the shell to change it.";
+
+/// A document as History keeps it: canonical Extended JSON, which inserts back
+/// as it is stored. Every number carries its type (`{"$numberDouble": "2.0"}`,
+/// `{"$numberInt": "2"}`), so JavaScript can neither round a large Int64 nor
+/// read a whole Double and an integer as one value, and Restore's guard sees
+/// every field the backend's diff will write. A wrapper-shaped sub-document,
+/// which would insert as the type its keys imitate, is refused.
+pub(crate) fn history_json(doc: &Document) -> Result<String, String> {
+    if has_type_wrapper_key(doc) {
+        return Err(WRAPPER_SHAPED_HISTORY.to_string());
+    }
+    serde_json::to_string(&mongodb::bson::Bson::Document(doc.clone()).into_canonical_extjson())
+        .map_err(|e| format!("BSON to JSON error: {}", e))
+}
+
 /// Which Mongo write to issue for an edited document.
+#[derive(Clone)]
 enum WritePlan {
     Update(Document),
     Replace,
@@ -1251,6 +1371,7 @@ async fn update_document_inner(
             return WriteOutcome {
                 attempted: None,
                 result: Err($e),
+                before: None,
             }
         };
     }
@@ -1283,6 +1404,7 @@ async fn update_document_inner(
             return WriteOutcome {
                 attempted: None,
                 result: Ok(0),
+                before: None,
             };
         }
         Ok(update) => WritePlan::Update(update),
@@ -1317,6 +1439,7 @@ async fn update_document_inner(
             return WriteOutcome {
                 attempted,
                 result: Ok(1),
+                before: None,
             }
         }
         Ok(false) => {}
@@ -1324,6 +1447,7 @@ async fn update_document_inner(
             return WriteOutcome {
                 attempted,
                 result: Err(e),
+                before: None,
             }
         }
     }
@@ -1341,13 +1465,14 @@ async fn update_document_inner(
                 limit: 1,
                 skip: 0,
             };
-            match query::find_documents(state, &conn, stored).await {
+            // No findAndModify on the server API: read just before the write.
+            let before = match query::find_documents(state, &conn, stored).await {
                 Ok(docs) if docs.iter().any(has_type_wrapper_key) => {
                     rejected!(WRAPPER_SHAPED_EDIT.to_string())
                 }
-                Ok(_) => {}
+                Ok(docs) => docs.first().and_then(|d| history_json(d).ok()),
                 Err(e) => rejected!(e),
-            }
+            };
             let result = match plan {
                 WritePlan::Update(update) => {
                     write::update_one(state, &conn, database, collection, &filter_doc, &update)
@@ -1358,12 +1483,13 @@ async fn update_document_inner(
                         .await
                 }
             };
-            return WriteOutcome { attempted, result };
+            return WriteOutcome { attempted, result, before };
         }
         Err(e) => {
             return WriteOutcome {
                 attempted,
                 result: Err(e),
+                before: None,
             }
         }
     };
@@ -1372,32 +1498,133 @@ async fn update_document_inner(
         .collection::<mongodb::bson::RawDocumentBuf>(collection)
         .find_one(filter_doc.clone())
         .await;
-    match stored.map(|found| found.map(crate::db::stored).transpose()) {
+    let read_before = match stored.map(|found| found.map(crate::db::stored).transpose()) {
         Ok(Ok(Some(doc))) if has_type_wrapper_key(&doc) => {
             rejected!(WRAPPER_SHAPED_EDIT.to_string())
         }
-        Ok(Ok(_)) => {}
+        Ok(Ok(found)) => found,
         Ok(Err(e)) => rejected!(e),
         Err(e) => rejected!(format!("Failed to read document: {}", e)),
-    }
+    };
     let coll = client
         .database(database)
-        .collection::<Document>(collection);
+        .collection::<mongodb::bson::RawDocumentBuf>(collection);
     // The plan is already decided, so a database rejection keeps `attempted` —
     // a failed mutation is exactly the one the audit trail must describe.
-    let result = match plan {
+    // findAndModify returns the document it replaced, which History keeps: a
+    // read beside the write could see another client's version instead. It
+    // reports a match, so a write that matched but changed nothing counts 1.
+    let (plan_again, filter_again) = (plan.clone(), filter_doc.clone());
+    let replaced = match plan {
         WritePlan::Update(update) => coll
-            .update_one(filter_doc, update)
-            .await
-            .map(|r| r.modified_count)
-            .map_err(|e| format!("Failed to update document: {}", e)),
-        WritePlan::Replace => coll
-            .replace_one(filter_doc, edited_doc)
-            .await
-            .map(|r| r.modified_count)
-            .map_err(|e| format!("Failed to update document: {}", e)),
+            .find_one_and_update(filter_doc, update)
+            .return_document(mongodb::options::ReturnDocument::Before)
+            .await,
+        WritePlan::Replace => match mongodb::bson::RawDocumentBuf::from_document(&edited_doc) {
+            Ok(replacement) => coll
+                .find_one_and_replace(filter_doc, replacement)
+                .return_document(mongodb::options::ReturnDocument::Before)
+                .await,
+            Err(e) => {
+                return WriteOutcome { attempted, result: Err(e.to_string()), before: None }
+            }
+        },
+    }
+;
+    let (result, before) = match replaced {
+        Ok(raw) => (Ok(raw.is_some() as u64), before_image(raw)),
+        // Before 7.1: findAndModify on the version just read, or else
+        // updateOne with History read just before, as before findAndModify.
+        Err(e) if find_and_modify_refused(&e) => {
+            let pinned = match &plan_again {
+                WritePlan::Update(update) => {
+                    find_and_modify_pinned(&coll, &filter_again, |f| {
+                        coll.find_one_and_update(f, update.clone())
+                            .return_document(mongodb::options::ReturnDocument::Before)
+                            .into_future()
+                    })
+                    .await
+                }
+                WritePlan::Replace => match mongodb::bson::RawDocumentBuf::from_document(&edited_doc) {
+                    Ok(replacement) => {
+                        find_and_modify_pinned(&coll, &filter_again, |f| {
+                            coll.find_one_and_replace(f, replacement.clone())
+                                .return_document(mongodb::options::ReturnDocument::Before)
+                                .into_future()
+                        })
+                        .await
+                    }
+                    Err(_) => Ok(None),
+                },
+            };
+            // An error may follow a write that ran: never write again on it.
+            match pinned {
+                Ok(Some((count, before))) => return WriteOutcome { attempted, result: Ok(count), before },
+                Ok(None) => {}
+                Err(e) => {
+                    return WriteOutcome {
+                        attempted,
+                        result: Err(format!("Failed to update document: {}", e)),
+                        before: None,
+                    }
+                }
+            }
+            let coll = coll.clone_with_type::<Document>();
+            let written = match plan_again {
+                WritePlan::Update(update) => coll.update_one(filter_again, update).await.map(|r| r.matched_count),
+                WritePlan::Replace => coll.replace_one(filter_again, edited_doc).await.map(|r| r.matched_count),
+            }
+            .map_err(|e| format!("Failed to update document: {}", e));
+            (written, read_before.as_ref().and_then(|d| history_json(d).ok()))
+        }
+        Err(e) => (Err(format!("Failed to update document: {}", e)), None),
     };
-    WriteOutcome { attempted, result }
+    WriteOutcome { attempted, result, before }
+}
+
+/// Runs findAndModify `op` where it failed with `find_and_modify_refused`:
+/// on the version of the document just read, every top-level field of which
+/// joins the filter. That includes any shard key, so the write reaches one
+/// shard, and it misses if another client changed the document in between,
+/// when it reads again. `Ok(None)` when findAndModify is refused here too, or
+/// the document keeps changing, for the caller's plain write.
+pub(crate) async fn find_and_modify_pinned<F, Fut>(
+    coll: &mongodb::Collection<mongodb::bson::RawDocumentBuf>,
+    filter: &Document,
+    op: F,
+) -> mongodb::error::Result<Option<(u64, Option<String>)>>
+where
+    F: Fn(Document) -> Fut,
+    Fut: std::future::Future<Output = mongodb::error::Result<Option<mongodb::bson::RawDocumentBuf>>>,
+{
+    for _ in 0..3 {
+        let Some(raw) = coll.find_one(filter.clone()).await? else {
+            return Ok(Some((0, None)));
+        };
+        let Ok(read) = crate::db::stored(raw) else { return Ok(None) };
+        // `$eq` keeps a stored value that looks like an operator literal; a
+        // dotted or `$` name cannot be a query path, and is no shard key.
+        let pins: Document = read
+            .iter()
+            .filter(|(k, _)| !k.contains('.') && !k.starts_with('$'))
+            .map(|(k, v)| (k.clone(), mongodb::bson::Bson::Document(mongodb::bson::doc! { "$eq": v.clone() })))
+            .collect();
+        match op(mongodb::bson::doc! { "$and": [filter.clone(), pins] }).await {
+            Ok(Some(replaced)) => return Ok(Some((1, before_image(Some(replaced))))),
+            Ok(None) => continue,
+            Err(e) if find_and_modify_refused(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+/// findAndModify refused before it writes, where updateOne or deleteOne by
+/// `_id` may work: before MongoDB 7.1 a sharded filter that reaches more
+/// than one shard (61) or a time-series collection (166), and from 8.0 a
+/// retryable delete on a time-series collection (7308305).
+fn find_and_modify_refused(e: &mongodb::error::Error) -> bool {
+    matches!(e.kind.as_ref(), mongodb::error::ErrorKind::Command(c) if matches!(c.code, 61 | 166 | 7308305))
 }
 
 #[derive(serde::Serialize)]
@@ -1687,6 +1914,7 @@ mod csv_import_tests {
 
     fn outcome(attempted: Option<&'static str>, result: Result<u64, String>) -> WriteOutcome {
         WriteOutcome {
+            before: None,
             attempted: attempted.map(|op| AppliedWrite {
                 op,
                 payload: r#"{"$set":{"age":35}}"#.into(),
@@ -2423,5 +2651,82 @@ mod csv_import_tests {
         let edited = doc_of(r#"{"_id":"66a1","address":{"city":"Berlin"}}"#);
         let update = build_field_update(&original, &edited, &no_projection()).expect("addressable");
         assert_eq!(update, doc_of(r#"{"$set":{"address":{"city":"Berlin"}}}"#));
+    }
+}
+
+// History re-inserts a deleted document from `read_document`'s string, which
+// is `history_json` output, through the parser `insert_document` uses. Every
+// type comes back as stored.
+#[cfg(test)]
+mod history_reinsert_tests {
+    use super::json_to_bson_document;
+    use mongodb::bson::{doc, spec::BinarySubtype, Binary, DateTime, Decimal128, oid::ObjectId};
+
+    #[test]
+    fn a_document_read_for_history_inserts_again_with_every_type() {
+        let stored = doc! {
+            "_id": ObjectId::parse_str("603d779f4f102e3a105c3120").unwrap(),
+            "int32": 7_i32,
+            "small_long": 7_i64,
+            "long": 5_000_000_000_i64,
+            "whole_double": 2.0_f64,
+            "double": 2.5_f64,
+            "date": DateTime::from_millis(1_700_000_000_000),
+            "decimal": "1.10".parse::<Decimal128>().unwrap(),
+            "bytes": Binary { subtype: BinarySubtype::Generic, bytes: vec![1, 2, 3] },
+            "uuid": Binary { subtype: BinarySubtype::Uuid, bytes: vec![0; 16] },
+            "nested": { "long": 7_i64, "list": [1_i32, 2.0_f64] },
+        };
+        let read = super::history_json(&stored).unwrap();
+        let inserted = json_to_bson_document(&read).unwrap();
+        let changed: Vec<String> = stored
+            .iter()
+            .filter(|(key, value)| inserted.get(*key) != Some(*value))
+            .map(|(key, value)| format!("{key}: {value:?} -> {:?}", inserted.get(key)))
+            .collect();
+        assert_eq!(changed, Vec::<String>::new());
+    }
+
+    // JavaScript reads 2.0 and 2 as the same number, so Restore's guard would
+    // not see a field whose type differs, while the backend's diff writes it
+    // (#618 review). Each number keeps its type in the JSON itself.
+    #[test]
+    fn history_tells_a_whole_double_from_an_integer() {
+        let json = super::history_json(&doc! { "d": 2.0_f64, "i": 2_i32, "l": 2_i64 }).unwrap();
+        assert_eq!(
+            json,
+            r#"{"d":{"$numberDouble":"2.0"},"i":{"$numberInt":"2"},"l":{"$numberLong":"2"}}"#
+        );
+    }
+
+    // JavaScript rounds a bare number past 2^53, so History gets it as
+    // $numberLong, and the document inserts back with every digit (#618 review).
+    #[test]
+    fn history_keeps_every_digit_of_a_large_long() {
+        let stored = doc! { "_id": 1_i32, "n": 9_007_199_254_740_993_i64, "in": { "n": -9_007_199_254_740_993_i64 } };
+        let json = super::history_json(&stored).unwrap();
+        assert!(json.contains(r#"{"$numberLong":"9007199254740993"}"#), "{json}");
+        assert_eq!(json_to_bson_document(&json).unwrap(), stored);
+    }
+
+    // Restore's guard for a number holds its type next to its value; the
+    // parser must take that as a filter, not as a legacy binary wrapper.
+    #[test]
+    fn a_restore_guard_with_a_number_type_parses_as_a_filter() {
+        let filter = json_to_bson_document(
+            r#"{"_id":1,"n":{"$eq":{"$numberInt":"2"},"$not":{"$type":"array"},"$type":"int"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            filter.get_document("n").unwrap(),
+            &doc! { "$eq": 2_i32, "$not": { "$type": "array" }, "$type": "int" }
+        );
+    }
+
+    // A sub-document shaped like a type wrapper would insert back as that type.
+    #[test]
+    fn history_refuses_a_document_with_a_wrapper_shaped_sub_document() {
+        let stored = doc! { "_id": 1_i32, "meta": { "$numberLong": "7" } };
+        assert!(super::history_json(&stored).is_err());
     }
 }

@@ -27,6 +27,8 @@ const failed = (message: string): Output => ({ stdout: [], stderr: [message] });
 export function registerShellHandlers(backend: Backend, state: E2EState): void {
   const sessions = new Map<string, Session>();
   const tabStates = new Map<string, Record<string, unknown>>();
+  /** shell_history.json: per connection name, newest first, one entry per text, at most 500. */
+  const histories = new Map<string, Array<{ text: string }>>();
   let serial = 0;
 
   const databasesOf = (connectionId: string) => {
@@ -58,6 +60,10 @@ export function registerShellHandlers(backend: Backend, state: E2EState): void {
   const evaluate = (session: Session, statement: string): Output | Promise<Output> => {
     const text = statement.trim().replace(/;$/, '');
     if (text === '') return printed();
+    // A value the app wrapped to print in a script (echoValues): mongosh runs
+    // what is inside and prints it.
+    const echoed = text.match(/^\{ const (\w+) = \(([\s\S]*)\); if \(\1 !== undefined\) print\(\1\); \}$/);
+    if (echoed) return evaluate(session, echoed[2]);
     if (/\bsleep\(/.test(text)) return new Promise<Output>((_, reject) => session.pending.push(reject));
 
     const databases = databasesOf(session.connectionId);
@@ -121,6 +127,14 @@ export function registerShellHandlers(backend: Backend, state: E2EState): void {
     },
     await_mongosh_idle: () => null,
     detect_mongosh_binary: () => structuredClone(state.mongosh.detection),
+
+    load_shell_history: ({ connectionName }) => structuredClone(histories.get(String(connectionName)) ?? []),
+    record_shell_history: ({ connectionName, entry }) => {
+      const next = structuredClone(entry as { text: string });
+      const earlier = histories.get(String(connectionName)) ?? [];
+      histories.set(String(connectionName), [next, ...earlier.filter((e) => e.text !== next.text)].slice(0, 500));
+      return null;
+    },
 
     // Per-tab shell state, kept by the backend so a remounted tab reattaches.
     set_shell_tab_state: ({ tabId, value }) => {

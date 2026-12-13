@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useContext } from 'react';
 import { useTranslation, Trans } from 'react-i18next';
 import { DocumentViewerContext } from './DocumentViewer';
 import { List } from 'react-window';
-import { Table, Braces, ChevronRight, ChevronDown, ListFilter, Copy, Check, Edit, Trash2, Plus, Table2, BarChart3, Lightbulb, GitCompareArrows, AlertTriangle } from 'lucide-react';
+import { Table, Braces, ChevronRight, ChevronDown, ListFilter, Copy, Check, Edit, Trash2, Plus, PencilLine, Table2, BarChart3, Lightbulb, GitCompareArrows, AlertTriangle, ArrowUp, ArrowDown, EyeOff, Eye, ArrowLeft, ArrowRight } from 'lucide-react';
 import { ChartView } from './ChartView';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import { DocumentDiffModal } from './DocumentDiffModal';
@@ -14,6 +14,9 @@ import { EJSON } from 'bson';
 import { toPlainJson } from '../lib/plainJson';
 import { copyValueToText } from '../lib/copyValue';
 import { docToShell, parseShellJson } from '../lib/shellDoc';
+import { addField, fieldNameError, fieldValue, removeField, renameField, FIELD_TYPES, FIELD_VALUE_EXAMPLES, VALUELESS_TYPES, type FieldType } from '../lib/fieldOps';
+import { formatShortcutChord } from '../lib/shortcuts';
+import { useDialogsOptional } from './dialogs/DialogProvider';
 import { ResultsFindBar } from './ResultsFindBar';
 import {
   isTextEntryContext,
@@ -21,6 +24,7 @@ import {
   resultsPaneElementForEvent,
 } from '../lib/resultsFindShortcut';
 import { findMatches, isMatchAt, stepMatch, type FindCell } from '../lib/resultsFind';
+import { compareBsonValues } from '../lib/tableSort';
 import {
   bsonCallOf,
   bsonInstanceTypeLabel,
@@ -46,6 +50,7 @@ import { getScaledRowHeight } from '@/lib/themes/ui-scale';
 import { cn } from '@/lib/utils';
 import { useTabVisible } from '@/workspace/tabVisibility';
 import type { SpacingDensity } from '@/lib/themes/schema';
+import { getBehaviorSettings, PAGE_SIZE_OPTIONS } from '@/lib/behaviorSettings';
 
 /** A document's identity for comparing result sets, tolerant of any `_id` shape. */
 function stableDocId(doc: Record<string, any>): string {
@@ -54,6 +59,15 @@ function stableDocId(doc: Record<string, any>): string {
   } catch {
     return '';
   }
+}
+
+/** The table view's column arrangement. `order` lists columns to put first,
+ *  in that order; columns it does not name follow in first-seen order. The sort
+ *  orders the loaded page only. */
+export interface ColumnLayout {
+  order?: string[];
+  hidden?: string[];
+  sort?: { column: string; direction: 1 | -1 };
 }
 
 interface DataGridProps {
@@ -105,6 +119,10 @@ interface DataGridProps {
    *  self-manage. */
   columnWidths?: Record<string, number>;
   onColumnWidthsChange?: (widths: Record<string, number>) => void;
+  /** Table column order, hidden columns and sort, owned by the caller for the
+   *  same reason as the widths. Omit both to self-manage. */
+  columnLayout?: ColumnLayout;
+  onColumnLayoutChange?: (layout: ColumnLayout) => void;
   /**
    * Drop the control bar — the Results/Explain tabs, the view-mode switcher and
    * the row actions — and render the documents alone.
@@ -527,6 +545,8 @@ interface JsonRowExtra {
     doc: Record<string, any> | undefined,
     field?: string,
     value?: any,
+    /** The tree row clicked, for the field operations. */
+    row?: TreeRow,
   ) => void;
   renderContent: (line: JsonLine) => React.ReactNode;
   hasRowActions: boolean;
@@ -791,6 +811,8 @@ const InlineCellEditor = ({
 // Extra (per-render) data handed to the table view's virtualized rows.
 interface TableRowExtra {
   documents: Array<Record<string, any>>;
+  /** Row position -> index into `documents`; differs from identity when sorted. */
+  rowOrder: number[];
   columns: string[];
   colWidth: (col: string) => number;
   findHighlightClass: (rowId: number, columnKey?: string) => string | undefined;
@@ -806,6 +828,8 @@ interface TableRowExtra {
   renderCellEditor: () => React.ReactNode;
   hasRowActions: boolean;
   rowActions: RowActionsContext;
+  /** Every column side by side, so a row's border and hover span them all. */
+  rowWidthPx: number;
 }
 
 // Virtualized row for the table view. Module scope for the same reason as
@@ -814,6 +838,7 @@ const TableRow = ({
   index,
   style,
   documents,
+  rowOrder,
   columns,
   colWidth,
   findHighlightClass,
@@ -826,8 +851,11 @@ const TableRow = ({
   renderCellEditor,
   hasRowActions,
   rowActions,
+  rowWidthPx,
 }: { index: number; style: React.CSSProperties } & TableRowExtra) => {
-  const rawDoc = documents[index];
+  // `index` is the row's place on screen; edits address the document itself.
+  const docIndex = rowOrder[index] ?? index;
+  const rawDoc = documents[docIndex];
   if (!rawDoc) return null;
   // One stored value: a sub-document or an array goes through the document editor.
   const editable = (col: string) => {
@@ -837,7 +865,7 @@ const TableRow = ({
 
   return (
     <div
-      style={style}
+      style={{ ...style, minWidth: `${rowWidthPx}px` }}
       className="flex items-center border-b border-border font-mono text-xs hover:bg-accent"
       onContextMenu={(e) => openCtxMenu(e, rawDoc)}
     >
@@ -856,9 +884,9 @@ const TableRow = ({
           )}
           style={{ width: `${colWidth(col)}px`, flexShrink: 0 }}
           onContextMenu={(e) => openCtxMenu(e, rawDoc, col, cellValue(rawDoc, col))}
-          onDoubleClick={startCellEdit && editable(col) ? () => startCellEdit({ docIndex: index, path: cellPath(col) }) : undefined}
+          onDoubleClick={startCellEdit && editable(col) ? () => startCellEdit({ docIndex, path: cellPath(col) }) : undefined}
         >
-          {isCellEditing(cellEdit, index, cellPath(col)) ? renderCellEditor() : renderCell(cellValue(rawDoc, col))}
+          {isCellEditing(cellEdit, docIndex, cellPath(col)) ? renderCellEditor() : renderCell(cellValue(rawDoc, col))}
         </div>
       ))}
       {hasRowActions && (
@@ -886,6 +914,8 @@ interface TreeRowExtra {
   hasRowActions: boolean;
   rowActions: RowActionsContext;
   t: (key: string) => string;
+  /** Rename, add and remove from a focused row. Undefined when this grid cannot write. */
+  onFieldKey?: (e: React.KeyboardEvent, row: TreeRow) => void;
 }
 
 // Virtualized row for the tree-table view (Key | Value | Type). Module scope
@@ -907,6 +937,7 @@ const TreeRowComponent = ({
   hasRowActions,
   rowActions,
   t,
+  onFieldKey,
 }: { index: number; style: React.CSSProperties } & TreeRowExtra) => {
   const row = rows[index];
   if (!row) return null;
@@ -920,10 +951,13 @@ const TreeRowComponent = ({
         'flex items-center border-b border-border font-mono text-[11.5px] hover:bg-accent',
         row.docIndex % 2 === 0 ? 'bg-background' : 'bg-card',
         row.isDocRoot && row.docIndex > 0 && 'border-t border-border',
-        findHighlightClass(row.num)
+        findHighlightClass(row.num),
+        onFieldKey && 'focus:bg-accent focus:outline-none'
       )}
       data-doc-even={row.docIndex % 2 === 0}
-      onContextMenu={(e) => openCtxMenu(e, documents[row.docIndex], row.kind === 'scalar' ? row.keyName : undefined, row.value)}
+      tabIndex={onFieldKey ? -1 : undefined}
+      onKeyDown={onFieldKey ? (e) => onFieldKey(e, row) : undefined}
+      onContextMenu={(e) => openCtxMenu(e, documents[row.docIndex], row.kind === 'scalar' ? row.keyName : undefined, row.value, row)}
     >
       <div className="flex min-w-0 items-center border-r border-border" style={{ width: keyWidth, paddingLeft: 6 + row.depth * 14 }}>
         {row.foldId !== undefined ? (
@@ -983,6 +1017,8 @@ export const DataGrid: React.FC<DataGridProps> = ({
   onActiveTabChange,
   columnWidths: controlledColWidths,
   onColumnWidthsChange,
+  columnLayout: controlledColumnLayout,
+  onColumnLayoutChange,
   onViewModeChange,
   onCreateSuggestedIndex,
   connectionMode,
@@ -1014,7 +1050,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
   }, [loading]);
 
   const [ctxMenu, setCtxMenu] = useState<
-    { x: number; y: number; doc: Record<string, any>; field?: string; value?: any } | null
+    { x: number; y: number; doc: Record<string, any>; field?: string; value?: any; row?: TreeRow } | null
   >(null);
 
   // Two-step "Compare with…" flow: the first pick is held here as the armed
@@ -1061,11 +1097,12 @@ export const DataGrid: React.FC<DataGridProps> = ({
     doc: Record<string, any> | undefined,
     field?: string,
     value?: any,
+    row?: TreeRow,
   ) => {
     if (!doc) return;
     e.preventDefault();
     e.stopPropagation();
-    setCtxMenu({ x: e.clientX, y: e.clientY, doc, field, value });
+    setCtxMenu({ x: e.clientX, y: e.clientY, doc, field, value, row });
   };
   const buildCtxItems = (m: NonNullable<typeof ctxMenu>): ContextMenuItem[] => {
     const items: ContextMenuItem[] = [];
@@ -1106,11 +1143,24 @@ export const DataGrid: React.FC<DataGridProps> = ({
       items.push({ label: t('dataGrid.actions.copyValue'), icon: <Copy size={13} />, separatorBefore: true, onClick: () => writeClipboard(copyValueToText(m.value)) });
       items.push({ label: t('dataGrid.actions.copyFieldName'), icon: <Copy size={13} />, onClick: () => writeClipboard(m.field!) });
     }
+    const ops = m.row && fieldOps(m.row);
+    if (ops) {
+      const fieldItems: ContextMenuItem[] = [];
+      if (ops.rename) fieldItems.push({ label: t('dataGrid.fieldOps.renameField'), icon: <PencilLine size={13} />, shortcut: formatShortcutChord({ shift: true, key: 'F2' }), onClick: ops.rename });
+      if (ops.add) fieldItems.push({ label: t('dataGrid.fieldOps.addField'), icon: <Plus size={13} />, shortcut: formatShortcutChord({ mod: true, key: 'K' }), onClick: ops.add });
+      if (ops.remove) fieldItems.push({ label: t('dataGrid.fieldOps.removeField'), icon: <Trash2 size={13} />, shortcut: formatShortcutChord({ key: 'Del' }), danger: true, onClick: ops.remove });
+      fieldItems.forEach((it, i) => items.push({
+        ...it,
+        separatorBefore: i === 0,
+        disabled: isReadOnly || cellSaving,
+        title: isReadOnly ? t('dataGrid.tooltips.readOnly') : undefined,
+      }));
+    }
     if (onDeleteDocument) items.push({ label: t('dataGrid.actions.deleteDocument'), icon: <Trash2 size={13} />, danger: true, separatorBefore: true, onClick: () => onDeleteDocument(m.doc), disabled: isReadOnly, title: isReadOnly ? t('dataGrid.tooltips.readOnly') : undefined });
     return items;
   };
   const docViewerContext = useContext(DocumentViewerContext);
-  const [uncontrolledViewMode, setUncontrolledViewMode] = useState<ViewMode>('json');
+  const [uncontrolledViewMode, setUncontrolledViewMode] = useState<ViewMode>(() => getBehaviorSettings().defaultViewMode);
   // Chromeless has no switcher, so JSON is the only mode reachable — and the
   // right one for a single document nobody queried for.
   const viewMode = chromeless ? 'json' : (controlledViewMode ?? uncontrolledViewMode);
@@ -1153,20 +1203,26 @@ export const DataGrid: React.FC<DataGridProps> = ({
   // put and its cells would sit at a different x-offset than the rows, so mirror
   // the body's horizontal scroll onto the header.
   const tableHeaderRef = React.useRef<HTMLDivElement>(null);
-  const tableBodyRef = React.useRef<HTMLDivElement>(null);
+  const tableBodyRef = React.useRef<HTMLDivElement | null>(null);
+  // The body only exists while there are rows to show, so it can appear long
+  // after mount (a tab that opens straight into table view is still loading).
+  // Tracking the element itself re-runs the scroll sync whenever it does.
+  const [tableBodyEl, setTableBodyEl] = useState<HTMLDivElement | null>(null);
+  const attachTableBody = React.useCallback((el: HTMLDivElement | null) => {
+    tableBodyRef.current = el;
+    setTableBodyEl(el);
+  }, []);
   // The JSON view's horizontal scroller is the overflow-auto wrapper around its
   // list, not the list element: the list is widened to `jsonMaxWidthPx`, so the
   // wrapper is what carries scrollLeft.
   const jsonScrollRef = React.useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const body = tableBodyRef.current;
+    const body = tableBodyEl;
     if (!body) return;
     // Scroll events don't bubble, but they DO propagate during the capture
-    // phase — and the virtualized List renders its own overflow:auto scroller,
-    // so the element that actually scrolls sideways may be this wrapper or that
-    // inner div. Listening in capture catches either. Only the box that can
-    // actually scroll horizontally drives the header, so the vertical scroller
-    // doesn't reset it to 0.
+    // phase, so listening here in capture catches the virtualized List, which
+    // is the box that scrolls. Only a box that can actually scroll
+    // horizontally drives the header, so nothing narrower resets it to 0.
     const onScroll = (e: Event) => {
       const target = e.target as HTMLElement | null;
       const header = tableHeaderRef.current;
@@ -1175,7 +1231,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
     };
     body.addEventListener('scroll', onScroll, true);
     return () => body.removeEventListener('scroll', onScroll, true);
-  }, [viewMode]);
+  }, [tableBodyEl]);
   const [treeKeyWidth, setTreeKeyWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('mqlens-treekey-width'));
     return saved >= 140 && saved <= 800 ? saved : 320;
@@ -1419,6 +1475,77 @@ export const DataGrid: React.FC<DataGridProps> = ({
     return paths;
   }, [documents, flattenEmbedded]);
   const columns = useMemo(() => Array.from(columnPaths.keys()), [columnPaths]);
+
+  // Table column order, hidden columns and sort. Lifted like the widths.
+  const [uncontrolledColumnLayout, setUncontrolledColumnLayout] = useState<ColumnLayout>({});
+  const columnLayout = controlledColumnLayout ?? uncontrolledColumnLayout;
+  const setColumnLayout = (next: ColumnLayout) => {
+    setUncontrolledColumnLayout(next);
+    onColumnLayoutChange?.(next);
+  };
+  const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number; col: string } | null>(null);
+  // The columns the table shows, in the order it shows them.
+  const tableColumns = useMemo(() => {
+    const hidden = new Set(columnLayout.hidden);
+    const first = (columnLayout.order ?? []).filter((c) => columnPaths.has(c));
+    const ordered = [...first, ...columns.filter((c) => !first.includes(c))];
+    const visible = ordered.filter((c) => !hidden.has(c));
+    // A page holding only hidden columns shows them all: with no header left,
+    // there would be nothing to right-click to bring them back.
+    return visible.length > 0 ? visible : ordered;
+  }, [columns, columnPaths, columnLayout]);
+  const sortDirectionOf = (col: string) =>
+    columnLayout.sort?.column === col ? columnLayout.sort.direction : undefined;
+  const setSort = (column: string, direction?: 1 | -1) =>
+    setColumnLayout({ ...columnLayout, sort: direction ? { column, direction } : undefined });
+  // Header click: ascending, then descending, then unsorted.
+  const cycleSort = (col: string) => {
+    const dir = sortDirectionOf(col);
+    setSort(col, dir === undefined ? 1 : dir === 1 ? -1 : undefined);
+  };
+  // Swap a column with its visible neighbour. The whole visible order is kept,
+  // so a later column found on another page goes after it.
+  const moveColumn = (col: string, step: -1 | 1) => {
+    const order = [...tableColumns];
+    const i = order.indexOf(col);
+    const j = i + step;
+    if (i < 0 || j < 0 || j >= order.length) return;
+    [order[i], order[j]] = [order[j], order[i]];
+    setColumnLayout({ ...columnLayout, order });
+  };
+  const buildHeaderMenuItems = (col: string): ContextMenuItem[] => {
+    const position = tableColumns.indexOf(col);
+    const hiddenCount = columnLayout.hidden?.filter((c) => columnPaths.has(c)).length ?? 0;
+    return [
+      { label: t('dataGrid.columnMenu.sortAscending'), icon: <ArrowUp size={12} />, onClick: () => setSort(col, 1) },
+      { label: t('dataGrid.columnMenu.sortDescending'), icon: <ArrowDown size={12} />, onClick: () => setSort(col, -1) },
+      ...(sortDirectionOf(col)
+        ? [{ label: t('dataGrid.columnMenu.clearSort'), onClick: () => setSort(col) }]
+        : []),
+      { label: t('dataGrid.columnMenu.moveLeft'), icon: <ArrowLeft size={12} />, separatorBefore: true, disabled: position <= 0, onClick: () => moveColumn(col, -1) },
+      { label: t('dataGrid.columnMenu.moveRight'), icon: <ArrowRight size={12} />, disabled: position >= tableColumns.length - 1, onClick: () => moveColumn(col, 1) },
+      {
+        label: t('dataGrid.columnMenu.hide'),
+        icon: <EyeOff size={12} />,
+        separatorBefore: true,
+        // The last column stays: with none left there is no header to bring them back from.
+        disabled: tableColumns.length <= 1,
+        onClick: () =>
+          setColumnLayout({
+            ...columnLayout,
+            hidden: [...(columnLayout.hidden ?? []), col],
+            sort: sortDirectionOf(col) ? undefined : columnLayout.sort,
+          }),
+      },
+      ...(hiddenCount > 0
+        ? [{
+            label: t('dataGrid.columnMenu.showAll', { count: hiddenCount }),
+            icon: <Eye size={12} />,
+            onClick: () => setColumnLayout({ ...columnLayout, hidden: [] }),
+          }]
+        : []),
+    ];
+  };
   // undefined when the document has no such field, which the table leaves blank.
   // Own fields only: a missing `constructor` is not a stored value. The row is
   // read directly (it is always a document, and checking it would enumerate
@@ -1430,6 +1557,19 @@ export const DataGrid: React.FC<DataGridProps> = ({
     for (const k of rest) v = isEmbeddedDoc(v) && Object.hasOwn(v, k) ? v[k] : undefined;
     return v;
   };
+
+  // The table's rows as indices into `documents`, sorted when a column sort is
+  // set. Compared on the parsed documents so dates, ObjectIds and BSON numbers
+  // sort by value rather than by their EJSON text.
+  const tableSort = viewMode === 'table' ? columnLayout.sort : undefined;
+  const rowOrder = useMemo(() => {
+    const order = documents.map((_, i) => i);
+    if (!tableSort || !columnPaths.has(tableSort.column)) return order;
+    const { column, direction } = tableSort;
+    return order.sort((a, b) => direction * compareBsonValues(cellValue(parsedDocs[a], column), cellValue(parsedDocs[b], column)));
+    // cellValue reads only columnPaths.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [documents, parsedDocs, columnPaths, tableSort?.column, tableSort?.direction]);
 
   // A value the grid gives a constructor call to. Delegates so this list cannot
   // fall behind bsonDisplay's.
@@ -1632,12 +1772,11 @@ export const DataGrid: React.FC<DataGridProps> = ({
     for (const list of [jsonListRef, treeListRef, tableListRef]) {
       if (documents.length > 0) list.current?.scrollToRow({ index: 0, align: 'start' });
     }
-    // The horizontal offset lives on the overflow-auto wrappers, not the List
-    // elements: the JSON list is widened to `jsonMaxWidthPx` and the table body
-    // to its total column width, so those wrappers carry scrollLeft. The table
+    // The JSON list is widened to `jsonMaxWidthPx`, so its overflow-auto wrapper
+    // carries scrollLeft; the table's List scrolls both ways itself. The table
     // header mirrors the body and is reset with it. (The tree view is
     // full-width with no horizontal scroll.)
-    for (const scroller of [jsonScrollRef.current, tableBodyRef.current, tableHeaderRef.current]) {
+    for (const scroller of [jsonScrollRef.current, tableListRef.current?.element, tableHeaderRef.current]) {
       if (scroller) scroller.scrollLeft = 0;
     }
   }, [resultShape]);
@@ -2093,6 +2232,9 @@ export const DataGrid: React.FC<DataGridProps> = ({
         foldId,
         isDocRoot,
         doc: rawDoc,
+        // A sub-document or array that is itself an array element has no name
+        // of its own to rename, add beside or remove.
+        underArray,
       });
 
       const childAncestors = [...ancestors, foldId];
@@ -2157,17 +2299,19 @@ export const DataGrid: React.FC<DataGridProps> = ({
       // The tree view's "Key"/"Value"/"Type" headings are deliberately not
       // indexed: those are fixed chrome, whereas a table heading is a field name
       // from the documents themselves.
-      const headers: FindCell[] = columns.map((col) => ({
+      // Rows in the order the table shows them, so a match's row is the row
+      // on screen after a column sort.
+      const headers: FindCell[] = tableColumns.map((col) => ({
         rowIndex: TABLE_HEADER_ROW_INDEX,
         columnKey: col,
         text: col,
       }));
       return headers.concat(
-        documents.flatMap((doc, index) =>
-          columns.map((col) => ({
+        rowOrder.flatMap((docIndex, index) =>
+          tableColumns.map((col) => ({
             rowIndex: index,
             columnKey: col,
-            text: tableValueText(cellValue(doc, col), bsonDisplayOptions),
+            text: tableValueText(cellValue(documents[docIndex], col), bsonDisplayOptions),
           }))
         )
       );
@@ -2177,7 +2321,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
     // jsonLineText/treeRowText are recreated each render but read only the rows
     // and the translator, both of which are already dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [findOpen, viewMode, jsonLines, treeRows, documents, columns, t, dateTimezone]);
+  }, [findOpen, viewMode, jsonLines, treeRows, documents, tableColumns, rowOrder, t, dateTimezone]);
 
   const findMatchList = useMemo(() => findMatches(findCells, findQuery), [findCells, findQuery]);
 
@@ -2284,28 +2428,125 @@ export const DataGrid: React.FC<DataGridProps> = ({
       />
     );
 
+  // Rename, add and remove one field from the Tree view. Each is written like an
+  // in-place value edit: the document as loaded and as edited go to onEditField,
+  // whose field-level update_document sends only the changed paths ($set and
+  // $unset in one updateOne by _id), so a rename is a $set of the new name and
+  // an $unset of the old one.
+  const dialogs = useDialogsOptional();
+  const writeField = async (doc: Record<string, any>, edited: Record<string, any>) => {
+    setCellSaving(true);
+    try {
+      await onEditField!(doc, edited);
+    } catch {
+      // The caller has already said why the write failed.
+    } finally {
+      setCellSaving(false);
+    }
+  };
+  const fieldNameMessage = (name: string, siblings: Record<string, any>) => {
+    const error = fieldNameError(name, siblings);
+    return error ? t(`dataGrid.fieldOps.nameErrors.${error}`) : null;
+  };
+  const renameFieldAt = async (doc: Record<string, any>, path: string[]) => {
+    const old = path[path.length - 1];
+    const siblings = valueAtPath(doc, path.slice(0, -1));
+    const name = await dialogs!.prompt({
+      title: t('dataGrid.fieldOps.renameTitle', { field: path.join('.') }),
+      defaultValue: old,
+      confirmLabel: t('dataGrid.fieldOps.rename'),
+      validate: (n) => (n === old ? null : fieldNameMessage(n, siblings)),
+    });
+    if (name === null || name === old) return;
+    await writeField(doc, renameField(doc, path, name));
+  };
+  const removeFieldAt = async (doc: Record<string, any>, path: string[]) => {
+    const ok = await dialogs!.confirm({
+      title: t('dataGrid.fieldOps.removeTitle'),
+      message: t('dataGrid.fieldOps.removeMessage', { field: path.join('.') }),
+      confirmLabel: t('dataGrid.fieldOps.remove'),
+      destructive: true,
+    });
+    if (ok) await writeField(doc, removeField(doc, path));
+  };
+  const addFieldAt = async (doc: Record<string, any>, parentPath: string[]) => {
+    const siblings = valueAtPath(doc, parentPath);
+    const name = await dialogs!.prompt({
+      title: t('dataGrid.fieldOps.addTitle'),
+      message: parentPath.length ? t('dataGrid.fieldOps.addIn', { field: parentPath.join('.') }) : undefined,
+      confirmLabel: t('dataGrid.fieldOps.next'),
+      validate: (n) => fieldNameMessage(n, siblings),
+    });
+    if (name === null) return;
+    const type = (await dialogs!.choose({
+      title: t('dataGrid.fieldOps.typeTitle', { field: name }),
+      choices: FIELD_TYPES.map((value) => ({ value, label: t(`dataGrid.fieldOps.types.${value}`) })),
+    })) as FieldType | null;
+    if (!type) return;
+    let text: string | null = '';
+    if (!VALUELESS_TYPES.includes(type)) {
+      const typeLabel = t(`dataGrid.fieldOps.types.${type}`);
+      text = await dialogs!.prompt({
+        title: t('dataGrid.fieldOps.valueTitle', { field: name, type: typeLabel }),
+        placeholder: FIELD_VALUE_EXAMPLES[type],
+        // A string is stored as typed; spaces at either end can be part of it.
+        keepWhitespace: type === 'string',
+        confirmLabel: t('dataGrid.fieldOps.add'),
+        validate: (v) => {
+          try {
+            fieldValue(type, v);
+            return null;
+          } catch {
+            return t('dataGrid.fieldOps.invalidValue', { type: typeLabel });
+          }
+        },
+      });
+      if (text === null) return;
+    }
+    await writeField(doc, addField(doc, parentPath, name, fieldValue(type, text)));
+  };
+  // What a tree row offers. Nothing inside an array, which the backend writes
+  // whole; no rename or remove of a document or its immutable _id.
+  const fieldOps = (row: TreeRow) => {
+    if (!onEditField || !dialogs || row.underArray) return null;
+    const doc = documents[row.docIndex];
+    const named = !row.isDocRoot && isEditablePath(row.path);
+    const parentPath = row.kind === 'object' ? row.path : row.path.slice(0, -1);
+    return {
+      rename: named ? () => void renameFieldAt(doc, row.path) : undefined,
+      remove: named ? () => void removeFieldAt(doc, row.path) : undefined,
+      add: parentPath[0] !== '_id' ? () => void addFieldAt(doc, parentPath) : undefined,
+    };
+  };
+  const onTreeFieldKey = (e: React.KeyboardEvent, row: TreeRow) => {
+    const ops = isReadOnly || cellSaving ? null : fieldOps(row);
+    const op = e.key === 'F2' && e.shiftKey ? ops?.rename
+      : (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' ? ops?.add
+      : e.key === 'Delete' ? ops?.remove
+      : undefined;
+    if (!op) return;
+    // Ctrl+K is also the command palette, which must not open over the dialog.
+    e.preventDefault();
+    e.stopPropagation();
+    op();
+  };
+
   // Bring the matched column into view as well as the matched row. The table
   // scrolls in both directions once resized columns overflow, so a vertical jump
   // alone can leave the highlighted cell off the side of the viewport while the
   // counter says it is active.
-  //
-  // Which box actually scrolls sideways is not fixed — it is this wrapper or the
-  // virtualized List's own scroller, depending on overflow — so the one that can
-  // is found rather than assumed, the same way the header-sync listener does it.
+  // The virtualized List is the one box that scrolls, both ways.
   const scrollTableColumnIntoView = React.useCallback(
     (columnKey: string) => {
-      const wrapper = tableBodyRef.current;
-      if (!wrapper) return;
-      const candidates = [wrapper, ...Array.from(wrapper.querySelectorAll<HTMLElement>('*'))];
-      const scroller = candidates.find((el) => el.scrollWidth > el.clientWidth);
+      const scroller = tableListRef.current?.element;
       if (!scroller) return;
 
-      const columnIndex = columns.indexOf(columnKey);
+      const columnIndex = tableColumns.indexOf(columnKey);
       if (columnIndex < 0) return;
       // The row-number gutter is `w-12`, ahead of the first column.
       const left =
         TABLE_ROW_NUMBER_WIDTH_PX +
-        columns.slice(0, columnIndex).reduce((sum, col) => sum + colWidth(col), 0);
+        tableColumns.slice(0, columnIndex).reduce((sum, col) => sum + colWidth(col), 0);
       const right = left + colWidth(columnKey);
 
       // Only move when the cell is actually outside the visible band, so
@@ -2315,7 +2556,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
         scroller.scrollLeft = right - scroller.clientWidth;
       }
     },
-    [columns, colWidths]
+    [tableColumns, colWidths]
   );
 
   // Scroll after the visible lists recompute, so revealing a fold and jumping to
@@ -2755,6 +2996,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
                   hasRowActions,
                   rowActions,
                   t,
+                  onFieldKey: onEditField && dialogs ? onTreeFieldKey : undefined,
                 }}
                 style={{ height: '100%', width: '100%' }}
               />
@@ -2769,6 +3011,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
               <div
                 ref={tableHeaderRef}
                 data-testid="table-header"
+                role="row"
                 // overflow-hidden makes this a scroll container so its scrollLeft
                 // can be driven by the body; scrollbar-gutter keeps its usable
                 // width equal to the body's, so the two stay aligned at the far
@@ -2782,16 +3025,35 @@ export const DataGrid: React.FC<DataGridProps> = ({
                 >
                   #
                 </div>
-                {columns.map((col) => (
+                {tableColumns.map((col) => (
                   <div
                     key={col}
+                    data-column={col}
+                    role="columnheader"
+                    aria-sort={sortDirectionOf(col) === 1 ? 'ascending' : sortDirectionOf(col) === -1 ? 'descending' : 'none'}
                     className={cn(
                       'px-3 border-r border-border flex items-center truncate relative',
                       findHighlightClass(TABLE_HEADER_ROW_INDEX, col)
                     )}
                     style={{ width: `${colWidth(col)}px`, flexShrink: 0 }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setHeaderMenu({ x: e.clientX, y: e.clientY, col });
+                    }}
                   >
-                    {col}
+                    {/* A button rather than a click on the cell: a resize drag
+                        that ends over the label then cannot read as a click. */}
+                    <button
+                      type="button"
+                      className="flex min-w-0 cursor-pointer items-center gap-1 truncate uppercase hover:text-foreground"
+                      title={t('dataGrid.tooltips.sortColumn')}
+                      onClick={() => cycleSort(col)}
+                    >
+                      <span className="truncate">{col}</span>
+                      {sortDirectionOf(col) === 1 && <ArrowUp size={10} className="shrink-0" aria-hidden />}
+                      {sortDirectionOf(col) === -1 && <ArrowDown size={10} className="shrink-0" aria-hidden />}
+                    </button>
                     {renderColResizer(col, colWidth(col), (w) => setColWidths((p) => ({ ...p, [col]: w })))}
                   </div>
                 ))}
@@ -2803,12 +3065,14 @@ export const DataGrid: React.FC<DataGridProps> = ({
               </div>
             )}
 
-            {/* Virtualized list */}
+            {/* Virtualized list: the List itself is the one box that scrolls,
+                both ways, so its vertical bar sits at the visible right edge.
+                Its stable gutter matches the header's, keeping the two the
+                same usable width. */}
             <div
-              ref={tableBodyRef}
+              ref={attachTableBody}
               data-testid="table-body-scroll"
-              className="min-h-0 flex-1 min-w-0 overflow-auto"
-              style={{ scrollbarGutter: 'stable' }}
+              className="min-h-0 flex-1 min-w-0 overflow-hidden"
             >
               <List<TableRowExtra>
                 rowCount={documents.length}
@@ -2817,7 +3081,8 @@ export const DataGrid: React.FC<DataGridProps> = ({
                 rowComponent={TableRow}
                 rowProps={{
                   documents,
-                  columns,
+                  rowOrder,
+                  columns: tableColumns,
                   colWidth,
                   findHighlightClass,
                   openCtxMenu,
@@ -2829,8 +3094,9 @@ export const DataGrid: React.FC<DataGridProps> = ({
                   renderCellEditor,
                   hasRowActions,
                   rowActions,
+                  rowWidthPx: tableColumns.reduce((s, c) => s + colWidth(c), 0) + TABLE_ROW_NUMBER_WIDTH_PX + (hasRowActions ? 72 : 0),
                 }}
-                style={{ height: '100%', width: '100%', minWidth: viewMode === 'table' ? `${columns.reduce((s, c) => s + colWidth(c), 0) + TABLE_ROW_NUMBER_WIDTH_PX + (hasRowActions ? 72 : 0)}px` : '100%' }}
+                style={{ height: '100%', width: '100%', overflowX: 'auto', scrollbarGutter: 'stable' }}
               />
             </div>
           </div>
@@ -3009,7 +3275,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
                 onChange={(e) => onPageSizeChange(Number(e.target.value))}
                 className="h-7 rounded-md border border-border bg-background px-2 text-[11px] text-foreground"
               >
-                {[25, 50, 100, 200].map((s) => (
+                {PAGE_SIZE_OPTIONS.map((s) => (
                   <option key={s} value={s}>{t('dataGrid.labels.perPageOption', { size: s })}</option>
                 ))}
               </select>
@@ -3029,6 +3295,14 @@ export const DataGrid: React.FC<DataGridProps> = ({
           left={diffPair.a}
           right={diffPair.b}
           onClose={() => setDiffPair(null)}
+        />
+      )}
+      {headerMenu && (
+        <ContextMenu
+          x={headerMenu.x}
+          y={headerMenu.y}
+          items={buildHeaderMenuItems(headerMenu.col)}
+          onClose={() => setHeaderMenu(null)}
         />
       )}
       {ctxMenu && (

@@ -321,6 +321,12 @@
       "title": "Shell 帮助",
       "useDb": "  use <db>                 切换当前数据库"
     },
+    "history": {
+      "empty": "此连接上尚无运行记录",
+      "filter": "筛选历史记录",
+      "insert": "在光标处插入",
+      "noMatch": "没有匹配的运行记录"
+    },
     "notes": {
       "destructiveCancelled": "已取消该破坏性命令。",
       "resultToDataViewer_other": "{{count}} 个文档 -> 数据视图",
@@ -341,6 +347,7 @@
     "toolbar": {
       "aiToggleLabel": "AI",
       "aiToggleTitle": "AI 助手",
+      "history": "Shell 历史记录",
       "openScript": "打开脚本…",
       "restartSession": "重启",
       "restartSessionTitle": "停止当前 mongosh 会话并启动新会话",
@@ -495,6 +502,7 @@
       "checkFailed": "无法连接更新服务器，请稍后再试。",
       "checking": "正在检查更新…",
       "dismiss": "关闭",
+      "installFailed": "无法安装更新，请从发布页面下载新版本。",
       "offline": "你当前处于离线状态。请连接网络后重试。",
       "uptodate": "你已在使用最新版本。"
     },
@@ -537,7 +545,8 @@
     "titles": {
       "setup": "创建主密码",
       "unlock": "解锁 MQLens"
-    }
+    },
+    "resetTitle": "重置保管库？"
   },
   "watch": {
     "actions": {
@@ -659,7 +668,9 @@
     "lockedTitle": "密钥库已锁定",
     "retentionNote": "旧事件会按保留期设置自动移除。完好的日志无法被清除。",
     "statusError": "失败",
-    "statusOk": "成功"
+    "statusOk": "成功",
+    "exportPlaintextTitle": "以未加密形式导出日志？",
+    "discardTitle": "丢弃已损坏的日志？"
   },
   "shellNotOnServer": "MQLens Server 暂不支持 Shell。"
 }

@@ -9,6 +9,7 @@ import {
   openCollection,
   setEditorText,
   view,
+  pickStageOperator,
 } from '../helpers';
 
 const runButton = (page: Page) => view(page).getByRole('button', { name: 'Run', exact: true });
@@ -127,7 +128,7 @@ test.describe('Aggregation builder', () => {
     await setEditorText(page, editor.getByTestId('pipeline-stage-0'), '{ tier: "Premium" }');
     await editor.getByRole('button', { name: 'Add Stage' }).click();
     const second = editor.getByTestId('pipeline-stage-1');
-    await second.locator('select').selectOption('$sort');
+    await pickStageOperator(page, second, '$sort');
     await setEditorText(page, second, '{ name: -1 }');
 
     await editor.getByRole('button', { name: 'Undo pipeline change' }).click();
@@ -141,7 +142,7 @@ test.describe('Aggregation builder', () => {
 
     await editor.getByRole('button', { name: 'Add Stage' }).click();
     const third = editor.getByTestId('pipeline-stage-2');
-    await third.locator('select').selectOption('$lookup');
+    await pickStageOperator(page, third, '$lookup');
     const lookup = editor.getByTestId('lookup-form-2');
     await lookup.getByLabel('$lookup from').fill('transactions');
     await lookup.getByLabel('$lookup localField').fill('name');
@@ -172,7 +173,7 @@ test.describe('Aggregation builder', () => {
     await view(page).getByTestId('mode-aggregate-tab').click();
     const editor = view(page).getByTestId('aggregation-pipeline-editor');
     await editor.getByRole('button', { name: 'Add Stage' }).click();
-    await editor.getByTestId('pipeline-stage-1').locator('select').selectOption('$out');
+    await pickStageOperator(page, editor.getByTestId('pipeline-stage-1'), '$out');
 
     const before = (await app.calls('execute_aggregate')).length;
     await runButton(page).click();

@@ -85,12 +85,12 @@
       "updateMany": {
         "body_other": "将此更新应用到匹配以下条件的 {{count}} 个文档：\n{{filter}}",
         "confirmLabel": "更新",
-        "hint": "此处支持 Shell 语法：不带引号的键、ISODate()、ObjectId()。按 Ctrl+Enter 执行更新。",
-        "promptMessage": "更新内容（使用操作符，例如 {\"$set\": {...}}）：",
+        "hint": "此处支持 Shell 语法：不带引号的键、ISODate()、ObjectId()。用 [ ] 包裹阶段即为管道更新，其中 \"$field\" 读取文档字段。按 Ctrl+Enter 执行更新。",
+        "promptMessage": "更新内容（使用操作符，例如 {\"$set\": {...}}）或管道（[{\"$set\": {...}}]）：",
         "title": "批量更新",
         "validation": {
           "invalidJson": "JSON 无效",
-          "mustBeObject": "更新内容必须是一个 JSON 对象",
+          "mustBeObject": "更新内容必须是一个 JSON 对象或管道数组",
           "mustUseOperators": "更新内容必须使用 $set 等操作符"
         }
       }
@@ -126,6 +126,42 @@
         "ms": "{{n}} 毫秒",
         "returned": "返回 {{n}} 条"
       }
+    },
+    "fieldOps": {
+      "add": "添加",
+      "addField": "添加字段…",
+      "addIn": "位于 {{field}} 内",
+      "addTitle": "添加字段",
+      "invalidValue": "不是有效的 {{type}} 值。",
+      "nameErrors": {
+        "dollar": "字段名不能以 $ 开头。",
+        "dot": "字段名不能包含点号。",
+        "empty": "请输入字段名。",
+        "exists": "此处已有同名字段。",
+        "reserved": "此名称不能用作字段名。"
+      },
+      "next": "下一步",
+      "remove": "删除",
+      "removeField": "删除字段",
+      "removeMessage": "要从此文档中删除字段“{{field}}”吗？",
+      "removeTitle": "删除字段",
+      "rename": "重命名",
+      "renameField": "重命名字段…",
+      "renameTitle": "重命名字段 {{field}}",
+      "typeTitle": "{{field}} 的类型",
+      "types": {
+        "array": "数组",
+        "boolean": "布尔值",
+        "date": "日期",
+        "decimal": "Decimal128",
+        "long": "Int64",
+        "null": "Null",
+        "number": "数字",
+        "object": "对象",
+        "objectId": "ObjectId",
+        "string": "字符串"
+      },
+      "valueTitle": "{{field}} 的{{type}}值"
     },
     "find": {
       "close": "关闭查找（Esc）",
@@ -182,7 +218,8 @@
       "insert": "插入新文档",
       "readOnly": "该连接为只读",
       "resizeColumn": "调整“{{label}}”列宽",
-      "dateTimezone": "切换日期显示时区"
+      "dateTimezone": "切换日期显示时区",
+      "sortColumn": "按此列排序本页（右键查看更多）"
     },
     "viewModes": {
       "chart": "图表",
@@ -191,6 +228,15 @@
       "table": "表格",
       "tree": "树形",
       "visualTree": "可视化树"
+    },
+    "columnMenu": {
+      "sortAscending": "升序排序",
+      "sortDescending": "降序排序",
+      "clearSort": "取消排序",
+      "moveLeft": "左移",
+      "moveRight": "右移",
+      "hide": "隐藏列",
+      "showAll_other": "显示所有列（已隐藏 {{count}} 列）"
     }
   },
   "diffModal": {
@@ -249,6 +295,7 @@
       "clickToAddQueryRules": "+ 点击添加查询规则",
       "clickToAddSort": "+ 点击添加排序条件",
       "customField": "自定义字段…",
+      "dateValue": "日期值（UTC）",
       "descOption": "降序（{{n}}）",
       "excludeOption": "排除（{{n}}）",
       "fieldPathPlaceholder": "field.path",
@@ -297,7 +344,49 @@
       "regexFlagsIgnored": "正则表达式标志 {{flags}} 在 MongoDB 中不起作用，已被忽略。"
     },
     "pipeline": {
+      "noStageMatches": "没有匹配的阶段",
+      "preview": {
+        "caption_other": "阶段输入和输出的前 {{count}} 个文档",
+        "docCount_other": "{{count}} 个文档",
+        "empty": "没有文档",
+        "input": "输入",
+        "output": "输出",
+        "refresh": "刷新预览",
+        "sampled": "前面的 $sample 每次运行都会选取新文档，因此输入和输出来自不同的样本。"
+      },
+      "searchStages": "搜索阶段…",
       "stageCount_other": "{{count}} 个阶段",
+      "stageDescriptions": {
+        "addFields": "为每个文档添加新字段",
+        "bucket": "将文档分到你定义的区间中",
+        "bucketAuto": "将文档分到指定数量的均匀区间中",
+        "count": "以单个字段返回文档数量",
+        "densify": "填补日期或数字序列中的空缺",
+        "documents": "以字面量文档作为管道的起点",
+        "facet": "对同一输入运行多个子管道",
+        "fill": "填充 null 和缺失的字段值",
+        "geoNear": "按与某点的距离排序文档（必须是第一个阶段）",
+        "graphLookup": "在集合中递归追踪引用",
+        "group": "按键分组文档并计算汇总",
+        "limit": "只传递前 N 个文档",
+        "lookup": "从另一个集合连接文档",
+        "match": "按查询条件筛选文档",
+        "merge": "将结果合并到集合中",
+        "out": "将结果写入集合并替换该集合",
+        "project": "重塑文档：包含、排除或计算字段",
+        "redact": "按字段级访问规则裁剪文档内容",
+        "replaceRoot": "用内嵌文档替换每个文档",
+        "replaceWith": "用表达式的结果替换每个文档",
+        "sample": "随机选取 N 个文档",
+        "set": "添加或替换字段（$addFields 的别名）",
+        "setWindowFields": "计算累计值、排名和移动平均值",
+        "skip": "跳过前 N 个文档",
+        "sort": "按一个或多个字段排序文档",
+        "sortByCount": "按值分组计数，数量多的在前",
+        "unionWith": "追加另一个集合中的文档",
+        "unset": "从每个文档中移除字段",
+        "unwind": "为数组的每个元素输出一个文档"
+      },
       "stageGroups": {
         "arraysJoins": "数组与联接",
         "filtering": "筛选与整形",
@@ -306,7 +395,8 @@
         "ordering": "排序与限制",
         "sourcesOutput": "数据源与输出",
         "windows": "窗口与时间序列"
-      }
+      },
+      "stageOperator": "第 {{n}} 个阶段的操作符"
     },
     "tabs": {
       "aggregation": "聚合",
@@ -325,12 +415,15 @@
       "moveStageDown": "将第 {{n}} 个阶段下移",
       "moveStageUp": "将第 {{n}} 个阶段上移",
       "openExportWorkspace": "打开导出工作区",
+      "previewStage": "预览第 {{n}} 个阶段",
+      "previewWriteStage": "写入数据的阶段不提供预览",
       "redoPipelineChange": "重做管道更改",
       "removeFromFavorites": "从收藏中移除",
       "removeRule": "删除规则",
       "removeStage": "删除第 {{n}} 个阶段",
       "runDisabled": "请先修正查询语法再运行",
       "runPipelineToStage": "运行管道至第 {{n}} 个阶段",
+      "stageDocs": "{{operator}} 文档",
       "undoPipelineChange": "撤销管道更改"
     }
   },
@@ -420,6 +513,38 @@
     "tabs": {
       "fieldAnalysis": "字段分析",
       "validationRules": "校验规则"
+    }
+  },
+  "history": {
+    "title": "历史记录：{{collection}}",
+    "close": "关闭",
+    "empty": "MQLens 尚未写入任何内容。",
+    "loadFailed": "无法加载历史记录：{{detail}}",
+    "footer": "MQLens 对此集合最近 500 次文档写入，保存在本机。批量更新和批量删除会列出，但不记录其文档。",
+    "restore": "恢复",
+    "ops": {
+      "edit": "编辑",
+      "undo": "撤销",
+      "restore": "恢复",
+      "delete": "删除",
+      "updateMany": "批量更新",
+      "deleteMany": "批量删除"
+    },
+    "labels": {
+      "current": "当前文档",
+      "currentMissing": "当前文档（不存在）",
+      "version": "此版本"
+    },
+    "notes": {
+      "notRecorded": "此次写入的文档未被记录。",
+      "wasMissing": "此次写入之前该文档不存在。",
+      "same": "此版本与当前文档相同。",
+      "unguarded": "无法安全恢复此版本：字段名包含点或以 $ 开头。",
+      "readFailed": "无法读取当前文档：{{detail}}"
+    },
+    "confirm": {
+      "title": "恢复文档",
+      "body": "将 {{id}} 的此版本恢复到 {{collection}}？当前文档中有而此版本中没有的字段将被删除。"
     }
   }
 }

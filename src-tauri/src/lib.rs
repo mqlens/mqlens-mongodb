@@ -76,8 +76,9 @@ pub use db::stats::{db_stats_impl, coll_stats_impl, index_stats_impl};
 pub use db::query::{count_documents_impl, execute_mql_query_impl, explain_mql_query_impl};
 pub use db::schema::{analyze_schema_impl, infer_schema, FieldStat, SchemaReport, TypeCount};
 pub use db::users::{
-    create_user_impl, drop_user_impl, list_roles_impl, list_users_impl, update_user_impl,
-    MongoUser, RoleInfo, RoleSpec,
+    create_role_impl, create_user_impl, drop_role_impl, drop_user_impl, grant_roles_impl,
+    list_custom_roles_impl, list_roles_impl, list_users_impl, revoke_roles_impl, update_role_impl,
+    update_user_impl, CustomRole, MongoUser, Privilege, RoleInfo, RoleSpec,
 };
 pub use db::version::get_mongodb_version_impl;
 pub use db::copy::{preflight_copy_impl, start_collection_copy_impl, start_database_copy_impl, CopyTargetRef};
@@ -2852,6 +2853,71 @@ async fn list_roles(
 }
 
 #[tauri::command]
+async fn grant_roles(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    database: String,
+    username: String,
+    roles: Vec<RoleSpec>,
+) -> Result<(), String> {
+    grant_roles_impl(&state, &id, &database, &username, &roles).await
+}
+
+#[tauri::command]
+async fn revoke_roles(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    database: String,
+    username: String,
+    roles: Vec<RoleSpec>,
+) -> Result<(), String> {
+    revoke_roles_impl(&state, &id, &database, &username, &roles).await
+}
+
+#[tauri::command]
+async fn list_custom_roles(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    database: String,
+) -> Result<Vec<CustomRole>, String> {
+    list_custom_roles_impl(&state, &id, &database).await
+}
+
+#[tauri::command]
+async fn create_role(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    database: String,
+    role: String,
+    privileges: Vec<Privilege>,
+    roles: Vec<RoleSpec>,
+) -> Result<(), String> {
+    create_role_impl(&state, &id, &database, &role, &privileges, &roles).await
+}
+
+#[tauri::command]
+async fn update_role(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    database: String,
+    role: String,
+    privileges: Vec<Privilege>,
+    roles: Vec<RoleSpec>,
+) -> Result<(), String> {
+    update_role_impl(&state, &id, &database, &role, &privileges, &roles).await
+}
+
+#[tauri::command]
+async fn drop_role(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    database: String,
+    role: String,
+) -> Result<(), String> {
+    drop_role_impl(&state, &id, &database, &role).await
+}
+
+#[tauri::command]
 async fn execute_mql_query(
     state: tauri::State<'_, AppState>,
     id: String,
@@ -2875,6 +2941,20 @@ async fn execute_mql_query(
         skip,
     )
     .await
+}
+
+/// The whole document a filter (an `_id`) matches, whatever projection a tab
+/// shows: the before-image a collection's History keeps of a write. Its own
+/// command so it is never mistaken for the grid's find.
+#[tauri::command]
+async fn read_document(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    database: String,
+    collection: String,
+    filter: String,
+) -> Result<Option<String>, String> {
+    crate::db::query::read_document_impl(&state, &id, &database, &collection, &filter).await
 }
 
 #[tauri::command]
@@ -3325,8 +3405,8 @@ async fn delete_document(
     database: String,
     collection: String,
     filter: String,
-) -> Result<u64, String> {
-    delete_document_impl(&state, &id, &database, &collection, &filter).await
+) -> Result<db::documents::DocumentWrite, String> {
+    db::documents::delete_document_with_before_impl(&state, &id, &database, &collection, &filter).await
 }
 
 #[tauri::command]
@@ -3525,8 +3605,8 @@ async fn update_document(
     // tell those apart. `None` means the shape cannot be known — the rows came
     // from an aggregation — and nothing is then assumed complete.
     projection: Option<String>,
-) -> Result<u64, String> {
-    update_document_impl(
+) -> Result<db::documents::DocumentWrite, String> {
+    db::documents::update_document_with_before_impl(
         &state,
         &id,
         &database,
@@ -4200,7 +4280,11 @@ async fn vault_reset(
             connections::get_settings_enc_path(&app_handle),
         ],
         allow_unrevoked_server_sessions,
-        || audit::reset_store(&app_handle, &state),
+        // History is kept under the key the reset discards, so it goes too.
+        || {
+            audit::reset_store(&app_handle, &state)?;
+            queries::remove_write_history(&queries::app_config_dir(&app_handle))
+        },
     )
     .await?;
     // A reset invalidates the old key; forget any biometric copy too.
@@ -4345,6 +4429,8 @@ async fn vault_change_password(
     // authenticates against neither password. If the lock cannot be taken the
     // whole change aborts here, before any vault file is touched.
     let audit_guard = audit::hold_for_rotation(&app_handle, &state)?;
+    // History is written under `_vault_lock`, held until the new key is live.
+    let config_dir = queries::app_config_dir(&app_handle);
 
     let rotate = || -> Result<(), String> {
         // Prepare every re-encrypted payload before overwriting any vault file:
@@ -4359,8 +4445,11 @@ async fn vault_change_password(
         // together or the new-key log would be checked against an old-key count.
         let new_audit_files =
             connections::prepare_reencrypt_audit_log(&old_key, &new_key, &audit_log_path)?;
+        // One file per collection that has History.
+        let new_write_history =
+            queries::prepare_reencrypt_write_history(&old_key, &new_key, &config_dir)?;
 
-        // Commit all four files together: a partial rotation leaves data under
+        // Commit every file together: a partial rotation leaves data under
         // the new key while the metadata still derives the old one, which no
         // password can then open.
         let mut files = vec![
@@ -4369,6 +4458,7 @@ async fn vault_change_password(
             (server_accounts_path.clone(), new_server_accounts),
         ];
         files.extend(new_audit_files.into_iter().map(|(p, b)| (p, Some(b))));
+        files.extend(new_write_history);
         connections::commit_vault_rotation(files, &meta_path, &new_meta)
     };
 
@@ -4714,6 +4804,7 @@ pub fn run() {
             start_import_task,
             update_document,
             execute_mql_query,
+            read_document,
             execute_aggregate,
             count_documents,
             start_collection_export,
@@ -4804,6 +4895,10 @@ pub fn run() {
             queries::record_history,
             queries::set_default_query,
             queries::list_all_saved_queries,
+            queries::load_shell_history,
+            queries::record_shell_history,
+            queries::load_write_history,
+            queries::record_write_history,
             workspace::workspace_get,
             workspace::workspace_apply,
             windows::workspace_detach_tab,
@@ -4819,6 +4914,12 @@ pub fn run() {
             update_user,
             drop_user,
             list_roles,
+            grant_roles,
+            revoke_roles,
+            list_custom_roles,
+            create_role,
+            update_role,
+            drop_role,
             get_profiling_status,
             set_profiling_level,
             read_profile,

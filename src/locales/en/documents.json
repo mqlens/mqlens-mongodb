@@ -71,6 +71,16 @@
       "updateMany": "Update Many",
       "updateOrDelete": "Update or Delete"
     },
+    "columnMenu": {
+      "clearSort": "Clear sort",
+      "hide": "Hide column",
+      "moveLeft": "Move left",
+      "moveRight": "Move right",
+      "showAll_one": "Show all columns ({{count}} hidden)",
+      "showAll_other": "Show all columns ({{count}} hidden)",
+      "sortAscending": "Sort ascending",
+      "sortDescending": "Sort descending"
+    },
     "dialogs": {
       "bulkAllWarning_one": "\n\n⚠ This affects the only document in the collection.",
       "bulkAllWarning_other": "\n\n⚠ This affects ALL {{count}} documents in the collection.",
@@ -90,12 +100,12 @@
         "body_one": "Apply this update to {{count}} document(s) matching:\n{{filter}}",
         "body_other": "Apply this update to {{count}} document(s) matching:\n{{filter}}",
         "confirmLabel": "Update",
-        "hint": "Shell syntax works here: unquoted keys, ISODate(), ObjectId(). Ctrl+Enter applies the update.",
-        "promptMessage": "Update document (operators, e.g. {\"$set\": {...}}):",
+        "hint": "Shell syntax works here: unquoted keys, ISODate(), ObjectId(). Wrap stages in [ ] for a pipeline update, where \"$field\" reads the document. Ctrl+Enter applies the update.",
+        "promptMessage": "Update document (operators, e.g. {\"$set\": {...}}) or pipeline ([{\"$set\": {...}}]):",
         "title": "Update many",
         "validation": {
           "invalidJson": "Invalid JSON",
-          "mustBeObject": "Update must be a JSON object",
+          "mustBeObject": "Update must be a JSON object or a pipeline array",
           "mustUseOperators": "Update must use operators like $set"
         }
       }
@@ -131,6 +141,42 @@
         "ms": "{{n}} ms",
         "returned": "{{n}} returned"
       }
+    },
+    "fieldOps": {
+      "add": "Add",
+      "addField": "Add field…",
+      "addIn": "Inside {{field}}",
+      "addTitle": "Add field",
+      "invalidValue": "Not a valid {{type}} value.",
+      "nameErrors": {
+        "dollar": "A field name cannot start with $.",
+        "dot": "A field name cannot contain a dot.",
+        "empty": "Enter a field name.",
+        "exists": "A field with this name is already here.",
+        "reserved": "This name cannot be used for a field."
+      },
+      "next": "Next",
+      "remove": "Remove",
+      "removeField": "Remove field",
+      "removeMessage": "Remove the field \"{{field}}\" from this document?",
+      "removeTitle": "Remove field",
+      "rename": "Rename",
+      "renameField": "Rename field…",
+      "renameTitle": "Rename field {{field}}",
+      "types": {
+        "array": "Array",
+        "boolean": "Boolean",
+        "date": "Date",
+        "decimal": "Decimal128",
+        "long": "Int64",
+        "null": "Null",
+        "number": "Number",
+        "object": "Object",
+        "objectId": "ObjectId",
+        "string": "String"
+      },
+      "typeTitle": "Type of {{field}}",
+      "valueTitle": "{{type}} value of {{field}}"
     },
     "find": {
       "close": "Close find (Esc)",
@@ -191,7 +237,8 @@
       "expand": "Expand",
       "insert": "Insert a new document",
       "readOnly": "Connection is read-only",
-      "resizeColumn": "Resize {{label}} column"
+      "resizeColumn": "Resize {{label}} column",
+      "sortColumn": "Sort this page by this column (right-click for more)"
     },
     "viewModes": {
       "chart": "Chart",
@@ -262,6 +309,7 @@
       "clickToAddQueryRules": "+ Click to add query rules",
       "clickToAddSort": "+ Click to add sort criteria",
       "customField": "Custom field...",
+      "dateValue": "Date value (UTC)",
       "descOption": "Desc ({{n}})",
       "excludeOption": "Exclude ({{n}})",
       "fieldPathPlaceholder": "field.path",
@@ -311,8 +359,52 @@
       "regexFlagsIgnored": "Regex flag {{flags}} has no effect in MongoDB and was ignored."
     },
     "pipeline": {
+      "noStageMatches": "No stage matches",
+      "preview": {
+        "caption_one": "First document in and out",
+        "caption_other": "First {{count}} documents in and out",
+        "docCount_one": "{{count}} doc",
+        "docCount_other": "{{count}} docs",
+        "empty": "No documents",
+        "input": "Input",
+        "output": "Output",
+        "refresh": "Refresh preview",
+        "sampled": "An earlier $sample picks new documents on each run, so input and output come from different samples."
+      },
+      "searchStages": "Search stages…",
       "stageCount_one": "{{count}} stage",
       "stageCount_other": "{{count}} stages",
+      "stageDescriptions": {
+        "addFields": "Adds new fields to each document",
+        "bucket": "Groups documents into ranges you define",
+        "bucketAuto": "Groups documents into a set number of even ranges",
+        "count": "Returns the number of documents as one field",
+        "densify": "Fills gaps in a sequence of dates or numbers",
+        "documents": "Starts the pipeline from literal documents",
+        "facet": "Runs several sub-pipelines on the same input",
+        "fill": "Fills null and missing field values",
+        "geoNear": "Sorts documents by distance from a point (must come first)",
+        "graphLookup": "Follows references recursively across a collection",
+        "group": "Groups documents by a key and computes totals",
+        "limit": "Passes on only the first N documents",
+        "lookup": "Joins documents from another collection",
+        "match": "Filters documents to those that pass a query",
+        "merge": "Merges the results into a collection",
+        "out": "Writes the results to a collection, replacing it",
+        "project": "Reshapes documents: include, exclude or compute fields",
+        "redact": "Prunes document content by field-level access rules",
+        "replaceRoot": "Replaces each document with an embedded document",
+        "replaceWith": "Replaces each document with an expression's result",
+        "sample": "Picks N documents at random",
+        "set": "Adds or replaces fields (alias of $addFields)",
+        "setWindowFields": "Computes running totals, ranks and moving averages",
+        "skip": "Skips the first N documents",
+        "sort": "Orders documents by one or more fields",
+        "sortByCount": "Groups by a value and counts each, largest first",
+        "unionWith": "Appends documents from another collection",
+        "unset": "Removes fields from each document",
+        "unwind": "Outputs one document per array element"
+      },
       "stageGroups": {
         "arraysJoins": "Arrays & joins",
         "filtering": "Filtering & shaping",
@@ -321,7 +413,8 @@
         "ordering": "Ordering & limiting",
         "sourcesOutput": "Sources & output",
         "windows": "Windows & time series"
-      }
+      },
+      "stageOperator": "Stage {{n}} operator"
     },
     "tabs": {
       "aggregation": "Aggregation",
@@ -340,12 +433,15 @@
       "moveStageDown": "Move stage {{n}} down",
       "moveStageUp": "Move stage {{n}} up",
       "openExportWorkspace": "Open export workspace",
+      "previewStage": "Preview stage {{n}}",
+      "previewWriteStage": "A stage that writes is not previewed",
       "redoPipelineChange": "Redo pipeline change",
       "removeFromFavorites": "Remove from favorites",
       "removeRule": "Remove Rule",
       "removeStage": "Remove stage {{n}}",
       "runDisabled": "Fix the query syntax to run",
       "runPipelineToStage": "Run pipeline to stage {{n}}",
+      "stageDocs": "{{operator}} documentation",
       "undoPipelineChange": "Undo pipeline change"
     }
   },
@@ -404,6 +500,38 @@
       "resetSkip": "Reset Skip",
       "showOptions": "Show projection, sort, skip and limit"
     }
+  },
+  "history": {
+    "close": "Close",
+    "confirm": {
+      "body": "Put this version of {{id}} back in {{collection}}? Fields the current document has and this version lacks are removed.",
+      "title": "Restore document"
+    },
+    "empty": "No writes from MQLens yet.",
+    "footer": "The last 500 document writes MQLens made to this collection, kept on this computer. Update Many and Delete Many are listed, but their documents are not recorded.",
+    "labels": {
+      "current": "Current document",
+      "currentMissing": "Current document (not there)",
+      "version": "This version"
+    },
+    "loadFailed": "Could not load the history: {{detail}}",
+    "notes": {
+      "notRecorded": "The documents of this write were not recorded.",
+      "readFailed": "Could not read the current document: {{detail}}",
+      "same": "This version matches the current document.",
+      "unguarded": "This version cannot be restored safely: a field name holds a dot or starts with $.",
+      "wasMissing": "The document did not exist before this write."
+    },
+    "ops": {
+      "delete": "Delete",
+      "deleteMany": "Delete Many",
+      "edit": "Edit",
+      "restore": "Restore",
+      "undo": "Undo",
+      "updateMany": "Update Many"
+    },
+    "restore": "Restore",
+    "title": "History: {{collection}}"
   },
   "schemaView": {
     "empty": {

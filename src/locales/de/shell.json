@@ -324,6 +324,12 @@
       "title": "Shell-Befehle",
       "useDb": "  use <db>                 aktuelle Datenbank wechseln"
     },
+    "history": {
+      "empty": "Noch keine Ausführungen auf dieser Verbindung",
+      "filter": "Verlauf filtern",
+      "insert": "An der Cursorposition einfügen",
+      "noMatch": "Keine passenden Ausführungen"
+    },
     "notes": {
       "destructiveCancelled": "Destruktiver Befehl abgebrochen.",
       "resultToDataViewer_one": "{{count}} Dokument -> Datenansicht",
@@ -345,6 +351,7 @@
     "toolbar": {
       "aiToggleLabel": "KI",
       "aiToggleTitle": "KI-Assistent",
+      "history": "Shell-Verlauf",
       "openScript": "Skript öffnen…",
       "restartSession": "Neu starten",
       "restartSessionTitle": "Diese mongosh-Sitzung beenden und eine neue starten",
@@ -505,6 +512,7 @@
       "checkFailed": "Update-Server nicht erreichbar. Versuche es später erneut.",
       "checking": "Suche nach Updates…",
       "dismiss": "Verwerfen",
+      "installFailed": "Das Update konnte nicht installiert werden. Lade die neue Version von der Release-Seite herunter.",
       "offline": "Du bist offline. Verbinde dich mit dem Internet und versuche es erneut.",
       "uptodate": "Du bist auf der neuesten Version."
     },
@@ -547,7 +555,8 @@
     "titles": {
       "setup": "Master-Passwort erstellen",
       "unlock": "MQLens entsperren"
-    }
+    },
+    "resetTitle": "Tresor zurücksetzen?"
   },
   "watch": {
     "actions": {
@@ -675,7 +684,9 @@
     "lockedTitle": "Tresor ist gesperrt",
     "retentionNote": "Alte Ereignisse werden automatisch durch die Aufbewahrungseinstellung entfernt. Ein intaktes Protokoll kann nicht gelöscht werden.",
     "statusError": "Fehlgeschlagen",
-    "statusOk": "Erfolgreich"
+    "statusOk": "Erfolgreich",
+    "exportPlaintextTitle": "Protokoll unverschlüsselt exportieren?",
+    "discardTitle": "Beschädigtes Protokoll verwerfen?"
   },
   "shellNotOnServer": "Die Shell ist auf MQLens Server noch nicht verfügbar."
 }

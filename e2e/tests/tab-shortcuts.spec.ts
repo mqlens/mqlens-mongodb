@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
 import { SAMPLE_SERVER } from '../harness/seed';
-import { callFrom, connectStaging, loadSample, openCollection, openInNewTab, setEditorText, STAGING_URI, view } from '../helpers';
+import { callFrom, connectStaging, loadSample, openCollection, openInNewTab, setEditorText, STAGING_URI, view, pickStageOperator } from '../helpers';
 
 const strip = (page: Page) => page.getByTestId('workspace-tab-strip');
 // What the macOS app menu sends; the keydown path skips these chords there.
@@ -73,6 +73,15 @@ test.describe('Tab shortcuts', () => {
     await expect(view(page)).toHaveAttribute('data-testid', /transactions/);
   });
 
+  test('closes a tab on middle-click without switching to it', async ({ app, page }) => {
+    await openThreeTabs(app, page);
+
+    await strip(page).getByText('customers').click({ button: 'middle' });
+    await expect(strip(page).getByText('customers')).toHaveCount(0);
+    await expect(strip(page).getByText('products')).toHaveCount(1);
+    await expect(view(page)).toHaveAttribute('data-testid', /transactions/);
+  });
+
   test('closes a tab and brings it back with its query', async ({ app, page }) => {
     await openThreeTabs(app, page);
 
@@ -96,7 +105,7 @@ test.describe('Tab shortcuts', () => {
     await view(page).getByTestId('mode-aggregate-tab').click();
     const editor = view(page).getByTestId('aggregation-pipeline-editor');
     await editor.getByRole('button', { name: 'Add Stage' }).click();
-    await editor.getByTestId('pipeline-stage-1').locator('select').selectOption('$out');
+    await pickStageOperator(page, editor.getByTestId('pipeline-stage-1'), '$out');
     await setEditorText(page, editor.getByTestId('pipeline-stage-1'), '"products_archive"');
     await callFrom(app, 'execute_aggregate', () => view(page).getByRole('button', { name: 'Run', exact: true }).click());
     expect((await app.calls('execute_aggregate'))[0].error).toBeUndefined();
@@ -105,7 +114,7 @@ test.describe('Tab shortcuts', () => {
     await expect(strip(page).getByText('products')).toHaveCount(0);
     await menu(app, 'reopen-closed-tab');
     await expect(view(page)).toHaveAttribute('data-testid', /products/);
-    await expect(view(page).getByTestId('pipeline-stage-1').locator('select')).toHaveValue('$out');
+    await expect(view(page).getByTestId('pipeline-stage-1').getByRole('combobox', { name: /operator/i })).toHaveText('$out');
     await expect(view(page).getByRole('button', { name: 'Run', exact: true })).toBeEnabled();
     expect(await app.calls('execute_aggregate')).toHaveLength(1);
   });

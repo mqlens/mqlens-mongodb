@@ -13,6 +13,7 @@ import {
   ChevronRight,
   ScrollText,
   ShieldCheck,
+  KeyRound,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -44,11 +45,17 @@ import {
   updateUser,
   dropUser,
   listRoles,
+  grantRoles,
+  revokeRoles,
   type MongoUser,
+  type RoleInfo,
   type RoleSpec,
 } from '../lib/usersApi';
+import { RolesView } from './RolesView';
 
 const ALL_DBS = '__all__';
+const ALL_ROLES = '__all__';
+const roleKey = (r: RoleSpec) => `${r.role}@${r.db}`;
 
 interface UserManagementViewProps {
   connectionId: string;
@@ -312,6 +319,139 @@ const UserEditorModal: React.FC<UserEditorModalProps> = ({
   );
 };
 
+interface GrantRoleDialogProps {
+  connectionId: string;
+  user: MongoUser;
+  databases: string[];
+  onClose: () => void;
+  onGranted: () => void;
+}
+
+/** Add one role to a user: a built-in or custom role of the chosen database. */
+const GrantRoleDialog: React.FC<GrantRoleDialogProps> = ({ connectionId, user, databases, onClose, onGranted }) => {
+  const { toast } = useDialogs();
+  const { t } = useTranslation('admin');
+  const [roleDb, setRoleDb] = useState(user.db);
+  const [role, setRole] = useState('');
+  /** The roles of `roleDb`; null while they load or when they could not be read. */
+  const [options, setOptions] = useState<RoleInfo[] | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEscapeClose(true, onClose);
+
+  useEffect(() => {
+    let cancelled = false;
+    setOptions(null);
+    setLookupError(null);
+    listRoles(connectionId, roleDb)
+      .then((rs) => {
+        if (!cancelled) setOptions(rs);
+      })
+      .catch((err: any) => {
+        if (!cancelled) setLookupError(String(err?.message || err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [connectionId, roleDb]);
+
+  const grant = async () => {
+    setError(null);
+    if (!role) {
+      setError(t('userManagementView.grant.roleRequired'));
+      return;
+    }
+    setSaving(true);
+    try {
+      await grantRoles(connectionId, user.db, user.user, [{ role, db: roleDb }]);
+      toast(t('userManagementView.toast.granted', { role: roleKey({ role, db: roleDb }), user: user.user }), 'success');
+      onGranted();
+    } catch (err: any) {
+      setError(String(err?.message || err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={() => {}}>
+      <DraggableDialogContent
+        resetKey={user}
+        defaultWidth={420}
+        defaultHeight={300}
+        minWidth={360}
+        minHeight={260}
+        hideClose
+        className="flex min-h-0 flex-col gap-0 p-0"
+        data-testid="grant-role-dialog"
+        onPointerDownOutside={(e) => e.preventDefault()}
+        onInteractOutside={(e) => e.preventDefault()}
+      >
+        <DialogHeader data-dialog-drag-handle className="flex cursor-grab flex-row items-center border-b border-border px-4 py-3 active:cursor-grabbing">
+          <DialogTitle className="flex items-center gap-2 text-sm">
+            <KeyRound size={14} className="text-primary" />
+            {t('userManagementView.grant.title', { user: user.user })}
+          </DialogTitle>
+        </DialogHeader>
+        <div className="flex flex-1 flex-col gap-3 p-4">
+          <div className="flex flex-col gap-1.5">
+            <Label>{t('userManagementView.grant.database')}</Label>
+            <Select
+              value={roleDb}
+              onValueChange={(db) => {
+                setRoleDb(db);
+                setRole('');
+                setError(null);
+              }}
+            >
+              <SelectTrigger data-testid="grant-role-db-select">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {withValue(databases, roleDb).map((d) => (
+                  <SelectItem key={d} value={d}>
+                    {d}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label>{t('userManagementView.grant.role')}</Label>
+            <Select value={role || '__none__'} onValueChange={setRole} disabled={!options}>
+              <SelectTrigger data-testid="grant-role-select">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__none__" disabled>
+                  {t('userManagementView.editor.placeholders.selectRole')}
+                </SelectItem>
+                {(options ?? []).map((r) => (
+                  <SelectItem key={r.role} value={r.role}>
+                    {r.isBuiltin ? r.role : t('userManagementView.grant.custom', { role: r.role })}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        <DialogFooter className="border-t border-border px-4 py-3 sm:justify-between">
+          <span className="min-w-0 text-[11px] text-destructive">{error ?? lookupError}</span>
+          <div className="flex gap-2">
+            <Button type="button" variant="outline" onClick={onClose} data-testid="grant-role-cancel">
+              {t('userManagementView.editor.actions.cancel')}
+            </Button>
+            <Button type="button" onClick={grant} disabled={saving} data-testid="grant-role-confirm">
+              {t('userManagementView.grant.confirm')}
+            </Button>
+          </div>
+        </DialogFooter>
+      </DraggableDialogContent>
+    </Dialog>
+  );
+};
+
 export const UserManagementView: React.FC<UserManagementViewProps> = ({ connectionId, database, blockedCommands }) => {
   const blocked = (command: string) => blockedCommands?.includes(command) ?? false;
   const { toast, confirm } = useDialogs();
@@ -325,6 +465,12 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ connecti
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<{ x: number; y: number; user: MongoUser | null } | null>(null);
+  const [roleFilter, setRoleFilter] = useState(ALL_ROLES);
+  const [granting, setGranting] = useState<MongoUser | null>(null);
+  const [view, setView] = useState<'users' | 'roles'>('users');
+
+  const heldRoles = [...new Set(users.flatMap((u) => u.roles.map(roleKey)))].sort();
+  const shown = roleFilter === ALL_ROLES ? users : users.filter((u) => u.roles.some((r) => roleKey(r) === roleFilter));
 
   const userKey = (u: MongoUser) => `${u.db}.${u.user}`;
 
@@ -396,14 +542,56 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ connecti
     }
   };
 
+  const handleRevoke = async (user: MongoUser, role: RoleSpec) => {
+    const ok = await confirm({
+      title: t('userManagementView.confirm.revokeTitle'),
+      message: t('userManagementView.confirm.revokeMessage', { role: roleKey(role), user: user.user }),
+      confirmLabel: t('userManagementView.confirm.revokeConfirmLabel'),
+    });
+    if (!ok) return;
+    try {
+      await revokeRoles(connectionId, user.db, user.user, [role]);
+      toast(t('userManagementView.toast.revoked', { role: roleKey(role), user: user.user }), 'success');
+      refresh();
+    } catch (err: any) {
+      toast(t('userManagementView.toast.revokeFailed', { detail: err?.message || err }), 'error');
+    }
+  };
+
   return (
     <div className="flex h-full flex-col overflow-hidden" data-testid="user-management-view">
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <Users size={14} className="text-primary" />
           <span>{t('userManagementView.title')}</span>
+          <div className="ml-2 flex rounded-md border border-border p-0.5 text-xs font-normal">
+            {(['users', 'roles'] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                className={cn('rounded px-2 py-0.5', view === v ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground')}
+                onClick={() => setView(v)}
+                data-testid={`user-view-${v}`}
+              >
+                {v === 'users' ? t('userManagementView.labels.viewUsers') : t('userManagementView.labels.viewRoles')}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className={cn('flex items-center gap-2', view === 'roles' && 'hidden')}>
+          <Select value={roleFilter} onValueChange={setRoleFilter}>
+            <SelectTrigger className="h-8 w-[180px] text-xs" data-testid="user-role-filter" title={t('userManagementView.labels.roleFilter')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_ROLES}>{t('userManagementView.labels.allRoles')}</SelectItem>
+              {withValue(heldRoles, roleFilter === ALL_ROLES ? '' : roleFilter).map((r) => (
+                <SelectItem key={r} value={r}>
+                  {r}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <Select value={scope} onValueChange={setScope}>
             <SelectTrigger className="h-8 w-[160px] text-xs" data-testid="user-db-scope" title={t('userManagementView.labels.databaseScope')}>
               <SelectValue />
@@ -427,6 +615,15 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ connecti
         </div>
       </div>
 
+      {view === 'roles' ? (
+        <RolesView
+          connectionId={connectionId}
+          databases={databases}
+          database={scope === ALL_DBS ? undefined : scope}
+          blockedCommands={blockedCommands}
+        />
+      ) : (
+      <>
       {hint && (
         <div className="border-b border-border px-4 py-2 text-[11px] text-warning">{hint}</div>
       )}
@@ -443,7 +640,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ connecti
             <span>{error}</span>
           </div>
         </div>
-      ) : users.length === 0 ? (
+      ) : shown.length === 0 ? (
         <div
           className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground"
           onContextMenu={(e) => {
@@ -452,7 +649,13 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ connecti
           }}
         >
           <ShieldCheck size={24} className="opacity-50" />
-          <span>{scope !== ALL_DBS ? t('userManagementView.empty.noUsersInScope', { scope }) : t('userManagementView.empty.noUsers')}</span>
+          <span>
+            {roleFilter !== ALL_ROLES
+              ? t('userManagementView.empty.noUsersWithRole', { role: roleFilter })
+              : scope !== ALL_DBS
+                ? t('userManagementView.empty.noUsersInScope', { scope })
+                : t('userManagementView.empty.noUsers')}
+          </span>
         </div>
       ) : (
         <ScrollArea className="flex-1" data-testid="users-tree">
@@ -467,7 +670,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ connecti
               <span>{t('userManagementView.labels.columnDatabase')}</span>
               <span>{t('userManagementView.labels.columnAuthMechanism')}</span>
             </div>
-            {users.map((u) => {
+            {shown.map((u) => {
               const key = userKey(u);
               const isOpen = expanded.has(key);
               return (
@@ -497,12 +700,36 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ connecti
                         <div className="py-2 pl-6 text-xs italic text-muted-foreground">{t('userManagementView.labels.noRolesGranted')}</div>
                       ) : (
                         u.roles.map((r, i) => (
-                          <div key={i} className="flex items-center gap-2 py-1.5 pl-6 text-xs text-foreground">
+                          <div key={i} className="group flex items-center gap-2 py-1 pl-6 text-xs text-foreground">
                             <ScrollText size={12} className="flex-shrink-0 text-muted-foreground" />
-                            <span>{`${r.role}@${r.db}`}</span>
+                            <span>{roleKey(r)}</span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-6 w-6 text-destructive hover:text-destructive"
+                              onClick={() => handleRevoke(u, r)}
+                              disabled={blocked('revoke_roles')}
+                              title={t('userManagementView.actions.revokeRole')}
+                              data-testid={`revoke-role-${key}-${i}`}
+                            >
+                              <X size={12} />
+                            </Button>
                           </div>
                         ))
                       )}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="my-1 ml-5 h-7 text-xs"
+                        onClick={() => setGranting(u)}
+                        disabled={blocked('grant_roles')}
+                        data-testid={`grant-role-${key}`}
+                      >
+                        <Plus size={12} />
+                        {t('userManagementView.actions.grantRole')}
+                      </Button>
                     </div>
                   )}
                 </div>
@@ -510,6 +737,8 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ connecti
             })}
           </div>
         </ScrollArea>
+      )}
+      </>
       )}
 
       {menu && (
@@ -546,6 +775,19 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ connecti
               { label: t('userManagementView.actions.refresh'), icon: <RefreshCw size={12} />, onClick: refresh },
             ] as ContextMenuItem[]
           }
+        />
+      )}
+
+      {granting && (
+        <GrantRoleDialog
+          connectionId={connectionId}
+          user={granting}
+          databases={databases}
+          onClose={() => setGranting(null)}
+          onGranted={() => {
+            setGranting(null);
+            refresh();
+          }}
         />
       )}
 

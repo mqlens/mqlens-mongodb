@@ -84,6 +84,7 @@ import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { ClusterHealthCard } from '@/components/ClusterHealthCard';
 import { DbStatsCard, CollStatsCard, IndexStatsCard } from '@/components/StatsCards';
 import { ThemePicker } from '@/components/theme/ThemePicker';
+import { getBehaviorSettings } from '@/lib/behaviorSettings';
 import {
   Database,
   Folder,
@@ -123,6 +124,8 @@ import {
   DatabaseZap,
   ShieldCheck,
   Wand2,
+  ChartColumn,
+  History,
 } from 'lucide-react';
 
 const REPO_URL = 'https://github.com/mqlens/mqlens-mongodb';
@@ -210,6 +213,8 @@ interface SidebarProps {
   onDeleteIndex?: (connectionId: string, dbName: string, collName: string, indexName: string) => void;
   /** Open the collection's consolidated Indexes view (#512). */
   onOpenIndexes?: (connectionId: string, dbName: string, collName: string) => void;
+  /** Open the collection's History: the document writes MQLens made to it. */
+  onOpenHistory?: (connectionId: string, dbName: string, collName: string) => void;
   onOpenShell?: (connectionId: string, dbName: string, collName?: string, initialCommand?: string) => void;
   /** Open a live change-stream tail (#190). Omit the collection to watch a
    *  whole database, and the database too to watch the deployment. */
@@ -354,6 +359,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCreateIndex,
   onDeleteIndex,
   onOpenIndexes,
+  onOpenHistory,
   onOpenShell,
   onWatchCollection,
   onOpenMonitoring,
@@ -453,7 +459,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     statsOpenTimer.current = null;
     statsCloseTimer.current = null;
   };
+  // A card opened from a menu stays until dismissed: hovering neither
+  // replaces nor closes it.
+  const statsPinnedRef = React.useRef(false);
   const scheduleStatsOpen = (target: StatsPopoverTarget) => {
+    if (statsPinnedRef.current) return;
     cancelStatsTimers();
     // Moving to a different row: close the previous popover immediately
     // instead of letting it linger for the open delay.
@@ -461,6 +471,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     statsOpenTimer.current = setTimeout(() => setStatsPopover(target), clusterHoverDelayMs);
   };
   const scheduleStatsClose = () => {
+    if (statsPinnedRef.current) return;
     if (statsOpenTimer.current) clearTimeout(statsOpenTimer.current);
     statsCloseTimer.current = setTimeout(() => setStatsPopover(null), 150);
   };
@@ -733,6 +744,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const ensureDbExpanded = async (connId: string, dbName: string) => {
     const key = `${connId}/${dbName}`;
+    // Settings → Behavior applies to a database opened from a pinned or
+    // favorite shortcut too, not only to a click on its row.
+    if (!expandedDbs[key] && getBehaviorSettings().expandCollectionsOnDbOpen) {
+      setExpandedCollectionsFolders((prev) => ({ ...prev, [`${key}/collections`]: true }));
+    }
     setExpandedDbs((prev) => ({ ...prev, [key]: true }));
     if (!collections[key]) await loadCollectionsInto(connId, dbName);
   };
@@ -963,6 +979,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const key = `${connectionId}/${dbName}`;
     const isExpanding = !expandedDbs[key];
     setExpandedDbs((prev) => ({ ...prev, [key]: !prev[key] }));
+    // Settings → Behavior: opening a database goes straight to its collections.
+    if (isExpanding && getBehaviorSettings().expandCollectionsOnDbOpen) {
+      setExpandedCollectionsFolders((prev) => ({ ...prev, [`${key}/collections`]: true }));
+    }
 
     if (isExpanding && !collections[key]) await loadCollectionsInto(connectionId, dbName);
   };
@@ -1742,6 +1762,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <ContextMenuItem className={ctxItemClass} onClick={() => onAnalyzeSchema?.(connId, dbName, collName)} {...gate(connId, 'analyze_schema')}>
               <Table2 />
               <span>{t('ctx.analyzeSchema')}</span>
+            </ContextMenuItem>
+            {onOpenIndexes && (
+              <ContextMenuItem className={ctxItemClass} onClick={() => onOpenIndexes(connId, dbName, collName)}>
+                <KeyRound />
+                <span>{t('ctx.indexes')}</span>
+              </ContextMenuItem>
+            )}
+            {onOpenHistory && (
+              <ContextMenuItem className={ctxItemClass} onClick={() => onOpenHistory(connId, dbName, collName)}>
+                <History />
+                <span>{t('ctx.history')}</span>
+              </ContextMenuItem>
+            )}
+            {/* The same card the row shows on hover, opened where the row was
+                last pointed at, and kept up until dismissed. */}
+            <ContextMenuItem
+              className={ctxItemClass}
+              onClick={() => {
+                cancelStatsTimers();
+                statsPinnedRef.current = true;
+                setStatsPopover({ kind: 'collection', connId, db: dbName, coll: collName });
+              }}
+            >
+              <ChartColumn />
+              <span>{t('ctx.statistics')}</span>
             </ContextMenuItem>
             {collType !== 'view' && collType !== 'timeseries' && !collName.startsWith('system.') && !/\.(files|chunks)$/.test(collName) && (
               <ContextMenuItem className={ctxItemClass} onClick={() => onEditValidation?.(connId, dbName, collName)} {...gate(connId, 'set_validator')}>
@@ -2951,6 +2996,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         open={statsPopover !== null}
         onOpenChange={(open) => {
           if (!open) {
+            statsPinnedRef.current = false;
             cancelStatsTimers();
             setStatsPopover(null);
           }
