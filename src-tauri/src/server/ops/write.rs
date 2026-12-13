@@ -31,13 +31,12 @@ pub(crate) struct Written {
 }
 
 fn written(conn: &RemoteConn, result: crate::server::pb::mqlens::v1::WriteResult, deletes: bool) -> Result<Written, String> {
+    // Decoded as stored, so History can refuse what it cannot keep; one that
+    // will not decode costs only its History entry, never the write that ran.
     let before = if result.before_bson.is_empty() {
         None
     } else {
-        Some(
-            Document::from_reader(&result.before_bson[..])
-                .map_err(|e| format!("MQLens Server returned a document that is not BSON: {e}"))?,
-        )
+        ejson::doc_from_bson(&result.before_bson).ok()
     };
     let n = if deletes {
         result.deleted_count
@@ -480,6 +479,28 @@ mod tests {
         assert_eq!(deleted.count, 1);
         assert!(deleted.before.unwrap().contains(r#""n":{"$numberInt":"5"}"#));
         assert!(env.fake.with(|s| s.last_find.is_none()), "a delete read beside the write");
+    }
+
+    // A replaced document holding a sub-document whose keys look like a type
+    // wrapper is decoded as stored: History refuses it rather than keep a
+    // changed copy, and the write that already ran still reports success.
+    #[tokio::test]
+    async fn a_wrapper_shaped_replaced_document_is_kept_out_of_history() {
+        use crate::db::documents::delete_document_with_before_impl;
+        for payload in [doc! { "$numberLong": "7", "other": 1 }, doc! { "$numberLong": "x" }] {
+            let env = Env::new().await;
+            env.fake.with(|s| {
+                s.max_api_version = 14;
+                s.write_result.before_bson =
+                    mongodb::bson::to_vec(&doc! { "_id": 1, "payload": payload.clone() }).unwrap().into();
+            });
+            let (state, id) = connected(&env).await;
+            let deleted = delete_document_with_before_impl(&state, &id, "orders", "customers", r#"{"_id": 1}"#)
+                .await
+                .unwrap_or_else(|e| panic!("{payload}: {e}"));
+            assert_eq!(deleted.count, 1);
+            assert_eq!(deleted.before, None, "{payload}");
+        }
     }
 
     // A server from before API 14 returns no document: History keeps the read
