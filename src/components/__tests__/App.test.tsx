@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, within } from '@testing-library/react';
+import { pickStageOperator, stageOperatorPicker } from '../../test/pipeline';
 import { renderWithProviders } from '../../test/render-with-providers';
 import { resetUpdateTabStateDebounce } from '../../workspace/workspaceStore';
 import App, { closedTabSnapshot, tabLabelFor, tabTooltipFor, type QueryTab } from '../../App';
@@ -1005,6 +1006,42 @@ describe('App Component', () => {
     });
   });
 
+  it.each(['edit', 'delete'])(
+    "records a %s in History with the document the write itself replaced, not one read beside it",
+    async (op) => {
+      const calls: any[] = [];
+      const replaced = JSON.stringify({ _id: '1', name: 'Changed by another client' });
+      mockInvoke.mockImplementation((cmd, args) => {
+        calls.push({ cmd, args });
+        if (cmd === 'execute_mql_query') return Promise.resolve([JSON.stringify({ _id: '1', name: 'John Doe' })]);
+        if (cmd === 'read_document') return Promise.resolve(JSON.stringify({ _id: '1', name: 'Stale read' }));
+        if (cmd === 'update_document' || cmd === 'delete_document') return Promise.resolve({ count: 1, before: replaced });
+        return Promise.resolve([]);
+      });
+
+      const { fireEvent, waitFor } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      await screen.findByTestId('mock-sidebar');
+      fireEvent.click(screen.getByTestId('select-collection-btn'));
+      expect(await screen.findByText(/"John Doe"/)).toBeInTheDocument();
+
+      if (op === 'edit') {
+        fireEvent.click(screen.getAllByTestId('edit-doc-btn')[0]);
+        fireEvent.change(await screen.findByTestId('document-json-input'), { target: { value: '{"_id":"1","name":"Ada"}' } });
+        fireEvent.click(screen.getByTestId('document-save-btn'));
+      } else {
+        fireEvent.click(screen.getAllByTestId('delete-doc-btn')[0]);
+        fireEvent.click(await screen.findByTestId('dialog-confirm'));
+      }
+
+      await waitFor(() => {
+        const rec = calls.find((c) => c.cmd === 'record_write_history');
+        expect(rec?.args.entry).toMatchObject({ op, id: '"1"', doc: replaced });
+      });
+      expect(calls.some((c) => c.cmd === 'read_document')).toBe(false);
+    }
+  );
+
   it('deletes many by the current filter after a counted confirm (M7)', async () => {
     const calls: any[] = [];
     mockInvoke.mockImplementation((cmd, args) => {
@@ -1796,7 +1833,7 @@ describe('App Component', () => {
     // a stage the find-fallback path would silently drop.
     fireEvent.click(screen.getByTestId('mode-aggregate-tab'));
     const stage0 = screen.getByTestId('pipeline-stage-0');
-    fireEvent.change(stage0.querySelector('select')!, { target: { value: '$group' } });
+    pickStageOperator(stage0, '$group');
     fireEvent.change(stage0.querySelector('textarea')!, {
       target: { value: '{"_id":null,"count":{"$sum":1}}' },
     });
@@ -1887,6 +1924,35 @@ describe('App Component', () => {
     });
   });
 
+  it('seeds a pinned query without a limit at the Behavior page size, so Run keeps it', async () => {
+    localStorage.setItem('mqlens.behavior', JSON.stringify({ pageSize: 200 }));
+    try {
+      const calls: any[] = [];
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        calls.push({ cmd, args });
+        if (cmd === 'load_collection_queries') {
+          return Promise.resolve({ saved: [], history: [], default: { queryType: 'find', filter: { vip: true } } });
+        }
+        if (cmd === 'execute_mql_query') return Promise.resolve([JSON.stringify({ _id: '9', name: 'VIP Vic' })]);
+        return Promise.resolve([]);
+      });
+
+      const { fireEvent, waitFor } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      await screen.findByTestId('mock-sidebar');
+      fireEvent.click(screen.getByTestId('select-collection-btn'));
+      expect(await screen.findByText(/"VIP Vic"/)).toBeInTheDocument();
+      const runs = () => calls.filter((c) => c.cmd === 'execute_mql_query');
+      expect(runs()[0].args.limit).toBe(200);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+      await waitFor(() => expect(runs().length).toBeGreaterThan(1));
+      expect(runs().at(-1).args.limit).toBe(200);
+    } finally {
+      localStorage.removeItem('mqlens.behavior');
+    }
+  });
+
   it('keeps a pinned aggregation with no stages an aggregation in the query bar', async () => {
     // Saved with every stage disabled: the pipeline is empty, but what runs is
     // still an aggregation, so the bar must not fall back to a find.
@@ -1908,6 +1974,40 @@ describe('App Component', () => {
     fireEvent.click(screen.getByTestId('select-collection-btn'));
 
     await waitFor(() => expect(calls.some((c) => c.cmd === 'execute_aggregate')).toBe(true));
+    expect(await screen.findByText(/"Agg Ada"/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByTestId('query-filter-input')).not.toBeInTheDocument();
+      expect(screen.getByTestId('mode-aggregate-tab')).toHaveClass('border-primary');
+    });
+    expect(screen.queryByTestId('pipeline-stage-0')).not.toBeInTheDocument();
+  });
+
+  it('opens a pinned aggregation stored without a pipeline as an empty aggregation', async () => {
+    // A stored default can lack `pipeline` (hand-edited or older files). It
+    // runs as an empty aggregation, and the bar must show that instead of
+    // the collection failing to open.
+    const calls: any[] = [];
+    mockInvoke.mockImplementation((cmd: string, args: any) => {
+      calls.push({ cmd, args });
+      if (cmd === 'load_collection_queries') {
+        return Promise.resolve({ saved: [], history: [], default: { queryType: 'aggregate' } });
+      }
+      if (cmd === 'execute_aggregate') {
+        return Promise.resolve([JSON.stringify({ _id: '9', name: 'Agg Ada' })]);
+      }
+      return Promise.resolve([]);
+    });
+
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+
+    await waitFor(() => {
+      const run = calls.find((c) => c.cmd === 'execute_aggregate');
+      expect(run).toBeTruthy();
+      expect(run.args.pipeline).toBe('[]');
+    });
     expect(await screen.findByText(/"Agg Ada"/)).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByTestId('query-filter-input')).not.toBeInTheDocument();
@@ -5875,7 +5975,7 @@ describe('App Component', () => {
         fireEvent.pointerDown(screen.getByTestId('bulk-write-menu-btn'), { button: 0, pointerType: 'mouse' });
         fireEvent.click(screen.getByTestId('update-many-btn'));
         expect(
-          await screen.findByText('Dokument aktualisieren (Operatoren, z. B. {"$set": {...}}):'),
+          await screen.findByText('Dokument aktualisieren (Operatoren, z. B. {"$set": {...}}) oder Pipeline ([{"$set": {...}}]):'),
         ).toBeInTheDocument();
         expect(screen.getByTestId('update-many-submit')).toHaveTextContent('Aktualisieren');
       } finally {
@@ -6223,8 +6323,8 @@ describe('tab shortcuts', () => {
       fireEvent.keyDown(window, { key: 'T', code: 'KeyT', ctrlKey: true, shiftKey: true });
 
       const content = await screen.findByTestId('tab-content-new-conn-1.sales_db.orders');
-      const lastStageOp = within(content).getByTestId('pipeline-stage-1').querySelector('select')!;
-      expect(lastStageOp).toHaveValue(Object.keys(lastStage)[0]);
+      const lastStageOp = stageOperatorPicker(within(content).getByTestId('pipeline-stage-1'));
+      expect(lastStageOp).toHaveTextContent(Object.keys(lastStage)[0]);
       const ordersRun = (cmd: string) => () =>
         expect(mockInvoke).toHaveBeenCalledWith(cmd, expect.objectContaining({ collection: 'orders' }));
       await waitFor(ordersRun(reruns ? 'execute_aggregate' : 'execute_mql_query'));

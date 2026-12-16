@@ -389,6 +389,30 @@ test.describe('A server connection', () => {
     for (const command of blocked) expect(await app.calls(command)).toHaveLength(0);
   });
 
+  test('manages users without the role commands the server lacks', async ({ app, page }) => {
+    // The server has no RPC for these yet (routes::USER_ROLES).
+    const blocked = ['grant_roles', 'revoke_roles', 'list_custom_roles', 'create_role', 'update_role', 'drop_role'];
+    await app.open({
+      servers,
+      serverAccounts: [WORK({ signedIn: true, connections: [{ ...ORDERS, blockedCommands: blocked }] })],
+    });
+    await openServerAccounts(page);
+    await button(page, 'Connect to Orders').click();
+
+    await sidebar(page).getByText('sales_db', { exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Manage Users', exact: true }).click();
+    await dismissHoverCards(page);
+    const users = page.getByTestId('user-management-view');
+    await users.getByTestId('user-row-sales_db.app_user').click();
+    await expect(users.getByTestId('grant-role-sales_db.app_user')).toBeDisabled();
+    await expect(users.getByTestId('revoke-role-sales_db.app_user-0')).toBeDisabled();
+
+    await users.getByTestId('user-view-roles').click();
+    await expect(page.getByTestId('roles-view')).toContainText('Custom roles are not available on MQLens Server connections yet.');
+    await expect(page.getByTestId('create-role-btn')).toBeDisabled();
+    for (const command of blocked) expect(await app.calls(command)).toHaveLength(0);
+  });
+
   test('opens a server connection in the mode chosen for it', async ({ app, page }) => {
     await app.open({ servers, serverAccounts: [WORK({ signedIn: true, connections: [ORDERS] })] });
     await openServerAccounts(page);

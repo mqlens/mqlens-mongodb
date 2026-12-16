@@ -36,6 +36,7 @@ pub(crate) const READ_COMMANDS: &[&str] = &[
     "list_gridfs_files",
     "download_gridfs_file",
     "execute_mql_query",
+    "read_document", // one document by _id, for a collection's History
     "count_documents",
     "start_collection_export", // exports read data out, write only to a local file
     "start_filtered_export",
@@ -52,6 +53,7 @@ pub(crate) const READ_COMMANDS: &[&str] = &[
     "repl_set_status",
     "list_users",
     "list_roles",
+    "list_custom_roles",
     "get_profiling_status",
     "read_profile",
 ];
@@ -188,6 +190,10 @@ const LOCAL_COMMANDS: &[&str] = &[
     "record_history",
     "set_default_query",
     "list_all_saved_queries",
+    "load_shell_history",
+    "record_shell_history",
+    "load_write_history",
+    "record_write_history",
     "workspace_get",
     "workspace_apply",
     "workspace_detach_tab",
@@ -248,6 +254,11 @@ pub(crate) const GUARDED_WRITE_COMMANDS: &[&str] = &[
     "create_user",
     "update_user",
     "drop_user",
+    "grant_roles",
+    "revoke_roles",
+    "create_role",
+    "update_role",
+    "drop_role",
     "set_profiling_level",
 ];
 

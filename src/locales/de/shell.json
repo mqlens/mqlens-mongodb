@@ -324,6 +324,12 @@
       "title": "Shell-Befehle",
       "useDb": "  use <db>                 aktuelle Datenbank wechseln"
     },
+    "history": {
+      "empty": "Noch keine Ausführungen auf dieser Verbindung",
+      "filter": "Verlauf filtern",
+      "insert": "An der Cursorposition einfügen",
+      "noMatch": "Keine passenden Ausführungen"
+    },
     "notes": {
       "destructiveCancelled": "Destruktiver Befehl abgebrochen.",
       "resultToDataViewer_one": "{{count}} Dokument -> Datenansicht",
@@ -345,6 +351,7 @@
     "toolbar": {
       "aiToggleLabel": "KI",
       "aiToggleTitle": "KI-Assistent",
+      "history": "Shell-Verlauf",
       "openScript": "Skript öffnen…",
       "restartSession": "Neu starten",
       "restartSessionTitle": "Diese mongosh-Sitzung beenden und eine neue starten",

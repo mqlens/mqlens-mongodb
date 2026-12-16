@@ -1,13 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
-import Editor from '@monaco-editor/react';
+import Editor, { type OnMount } from '@monaco-editor/react';
 import { invoke } from '@tauri-apps/api/core';
 import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { AlertCircle, Braces, CornerDownLeft, Eraser, FolderOpen, Play, RotateCcw, Save, Sparkles, Square, Terminal } from 'lucide-react';
+import { AlertCircle, Braces, CornerDownLeft, Eraser, FolderOpen, History, Play, RotateCcw, Save, Sparkles, Square, Terminal } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import {
+  loadShellHistory,
+  NO_RECALL,
+  recallStep,
+  recordShellHistory,
+  remapRecall,
+  type ShellHistoryEntry,
+} from '../lib/shellHistory';
 import {
   Dialog,
   DialogContent,
@@ -410,6 +420,43 @@ export const MongoShell: React.FC<MongoShellProps> = ({
     (session?.editorFor ?? '') === openingCommand ? session?.editorText : undefined;
   const [command, setCommand] = useState(savedText(storedSession) ?? defaultCommand);
   const commandEditor = useMonacoValue(command, setCommand);
+  const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
+
+  // What this connection's shells have run (shell_history.json), newest first.
+  // Read again after each run and when the list opens, so other tabs' runs show.
+  const [history, setHistory] = useState<ShellHistoryEntry[]>([]);
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const recallRef = useRef(NO_RECALL);
+  const historyReads = useRef(0);
+  // An unsaved connection can share a saved profile's name: scopeKey tells them apart.
+  const historyKey = scopeKey ?? connectionName;
+  const refreshHistory = useCallback(() => {
+    // Only the latest read lands: an earlier one can resolve after it.
+    const read = ++historyReads.current;
+    loadShellHistory(historyKey).then(
+      (entries) => {
+        if (read !== historyReads.current) return;
+        const list = entries ?? [];
+        // Another shell may have recorded a run in front of the one recalled.
+        recallRef.current = remapRecall(recallRef.current, list.map((entry) => entry.text));
+        setHistory(list);
+      },
+      () => undefined,
+    );
+  }, [historyKey]);
+  useEffect(refreshHistory, [refreshHistory]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState('');
+  const shownHistory = history.filter((entry) => entry.text.toLowerCase().includes(historyFilter.toLowerCase()));
+  const insertFromHistory = (text: string) => {
+    setHistoryOpen(false);
+    const editor = editorRef.current;
+    editor?.executeEdits('shell-history', [{ range: editor.getSelection()!, text, forceMoveMarkers: true }]);
+    editor?.pushUndoStop();
+    editor?.focus();
+  };
+
   const monacoTheme = useMonacoTheme();
   const monacoFontSize = useMonacoFontSize(13);
   const [isAIOpen, setIsAIOpenState] = useState(storedSession?.aiOpen ?? false);
@@ -1349,6 +1396,9 @@ export const MongoShell: React.FC<MongoShellProps> = ({
     const raw = (commandOverride ?? command).trim().replace(/;$/, '');
     if (!raw || running) return;
     appendEntries([{ kind: 'input', db: currentDb, text: raw }]);
+    // Before the first await: the tab can be switched away (and this unmounted) during the run.
+    recallRef.current = NO_RECALL;
+    recordShellHistory(historyKey, raw, currentDb).then(refreshHistory, () => undefined);
     const started: ActiveShellCommand = { since: Date.now(), phase: 'mongosh', stopRequested: false };
     setActive(started);
     try {
@@ -1714,6 +1764,68 @@ export const MongoShell: React.FC<MongoShellProps> = ({
           >
             <Save size={11} />
           </Button>
+          <Popover
+            open={historyOpen}
+            onOpenChange={(open) => {
+              setHistoryOpen(open);
+              if (!open) return;
+              setHistoryFilter('');
+              refreshHistory();
+            }}
+          >
+            <PopoverTrigger asChild>
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="shell-history-toggle"
+                title={t('mongoShell.toolbar.history')}
+                aria-label={t('mongoShell.toolbar.history')}
+              >
+                <History size={11} />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              className="w-[28rem] p-2"
+              data-testid="shell-history-list"
+              // The editor, not the button, keeps focus after an insert.
+              onCloseAutoFocus={(event) => event.preventDefault()}
+            >
+              <Input
+                autoFocus
+                value={historyFilter}
+                onChange={(event) => setHistoryFilter(event.target.value)}
+                placeholder={t('mongoShell.history.filter')}
+                aria-label={t('mongoShell.history.filter')}
+                className="mb-2 h-7 text-xs"
+              />
+              <div className="max-h-80 overflow-y-auto">
+                {shownHistory.length === 0 ? (
+                  <div className="px-2 py-3 text-xs text-muted-foreground">
+                    {t(history.length === 0 ? 'mongoShell.history.empty' : 'mongoShell.history.noMatch')}
+                  </div>
+                ) : (
+                  shownHistory.map((entry) => (
+                    <button
+                      key={entry.text}
+                      type="button"
+                      data-testid="shell-history-entry"
+                      title={t('mongoShell.history.insert')}
+                      onClick={() => insertFromHistory(entry.text)}
+                      className="block w-full rounded px-2 py-1 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                    >
+                      <pre className="line-clamp-3 whitespace-pre-wrap break-all font-mono text-[11px] text-foreground">
+                        {entry.text}
+                      </pre>
+                      <span className="text-[10px] text-muted-foreground">
+                        {entry.db} · {new Date(entry.ranAt).toLocaleString()}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </PopoverContent>
+          </Popover>
         </div>
         <div className="min-h-0 flex-1">
           <Editor
@@ -1745,6 +1857,7 @@ export const MongoShell: React.FC<MongoShellProps> = ({
             }}
             onMount={(editor, monaco) => {
               commandEditor.onMount(editor, monaco);
+              editorRef.current = editor;
               attachMonaco(monaco);
               monaco.editor.setTheme(monacoTheme);
               // Enter accepts an open suggestion, else newline. Ctrl/Cmd+Enter
@@ -1767,6 +1880,45 @@ export const MongoShell: React.FC<MongoShellProps> = ({
                 } else {
                   runRef.current(statementAt(model.getValue(), model.getOffsetAt(position)));
                 }
+              });
+              // Up on the first line and Down on the last recall earlier runs,
+              // as in mongosh; anywhere else they move the cursor as usual.
+              editor.onKeyDown((e) => {
+                const key = e.keyCode === monaco.KeyCode.UpArrow ? 'up' : e.keyCode === monaco.KeyCode.DownArrow ? 'down' : null;
+                const model = editor.getModel();
+                const position = editor.getPosition();
+                if (!key || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || !model || !position) return;
+                if (!editor.getSelection()?.isEmpty()) return;
+                const last = model.getLineCount();
+                if (position.lineNumber !== (key === 'up' ? 1 : last)) return;
+                // Lines wrap: only the edge line's top (or bottom) screen row counts.
+                const rowTop = (at: { lineNumber: number; column: number }) => editor.getScrolledVisiblePosition(at)?.top;
+                const edge = key === 'up' ? { lineNumber: 1, column: 1 } : { lineNumber: last, column: model.getLineMaxColumn(last) };
+                const top = rowTop(position);
+                if (top === undefined || top !== rowTop(edge)) return;
+                // An open suggestion list takes the arrows. Monaco's own arrow
+                // bindings ask `suggestWidgetVisible`, set as the list opens; the
+                // `visible` class only follows 100 ms later.
+                const contextKeys = (editor as unknown as { contextKeyService?: { getContextKeyValue(key: string): unknown } })
+                  .contextKeyService;
+                if (contextKeys?.getContextKeyValue('suggestWidgetVisible') || editor.getDomNode()?.querySelector('.suggest-widget.visible')) {
+                  return;
+                }
+                const next = recallStep(recallRef.current, key, historyRef.current.map((h) => h.text), model.getValue());
+                if (!next) return;
+                e.preventDefault();
+                e.stopPropagation();
+                editor.executeEdits('shell-history', [{ range: model.getFullModelRange(), text: next.shown }]);
+                editor.pushUndoStop();
+                // As the model holds it: its line endings can differ (CRLF on Windows).
+                recallRef.current = { ...next, shown: model.getValue() };
+                // On the edge row the same key leaves from, so pressing it again
+                // goes on, even when the line wraps. The model's own end, since
+                // its CRLF makes it longer than the text.
+                const end = model.getLineCount();
+                editor.setPosition(
+                  key === 'up' ? { lineNumber: 1, column: 1 } : { lineNumber: end, column: model.getLineMaxColumn(end) },
+                );
               });
               editor.focus();
               registerMongoCompletionProvider(monaco);

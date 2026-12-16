@@ -845,6 +845,230 @@ mod integration {
         cleanup(&state, &id, &db).await;
     }
 
+    // Before 7.1, findAndModify on a collection sharded on another field needs
+    // the shard key to reach one shard, where updateOne and deleteOne by `_id`
+    // do not. Edits and deletes by `_id` keep working there, and keep their
+    // History. Runs only when MQLENS_TEST_MONGO_SHARDED_URI is a mongos with
+    // two or more shards.
+    #[tokio::test]
+    async fn it_single_document_writes_by_id_work_on_a_collection_sharded_on_another_field() {
+        use crate::db::documents::{delete_document_with_before_impl, update_document_with_before_impl};
+        let Some(uri) = std::env::var("MQLENS_TEST_MONGO_SHARDED_URI").ok().filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        let state = AppState::new();
+        let id = connect_db_impl(&state, &uri, None).await.expect("connect to the sharded cluster");
+        let db = format!("mqlens_it_{}", uuid::Uuid::new_v4().simple());
+        let client = client_of(&state, &id);
+        let admin = client.database("admin");
+        let shards = admin.run_command(doc! { "listShards": 1 }).await.unwrap();
+        let shards = shards.get_array("shards").unwrap();
+        assert!(shards.len() >= 2, "needs two shards");
+        let shard = |i: usize| shards[i].as_document().unwrap().get_str("_id").unwrap().to_string();
+        let ns = format!("{db}.c");
+        admin.run_command(doc! { "enableSharding": &db }).await.unwrap();
+        admin.run_command(doc! { "shardCollection": &ns, "key": { "region": 1 } }).await.unwrap();
+        admin.run_command(doc! { "split": &ns, "middle": { "region": "m" } }).await.unwrap();
+        // One chunk on each of two shards, so `_id` alone reaches both.
+        for (region, to) in [("a", shard(0)), ("z", shard(1))] {
+            if let Err(e) = admin.run_command(doc! { "moveChunk": &ns, "find": { "region": region }, "to": &to }).await {
+                assert!(e.to_string().contains("already"), "{e}");
+            }
+        }
+        seed(&state, &id, &db, "c", vec![doc! { "_id": 1, "region": "eu", "v": 1 }, doc! { "_id": 2, "region": "us", "v": 1 }]).await;
+
+        let edit = update_document_with_before_impl(
+            &state, &id, &db, "c", r#"{"_id":1}"#,
+            r#"{"_id":1,"region":"eu","v":1}"#, r#"{"_id":1,"region":"eu","v":2}"#, Some("{}"),
+        )
+        .await
+        .expect("edit by _id");
+        assert_eq!(edit.count, 1);
+        assert!(edit.before.unwrap().contains(r#""v":{"$numberInt":"1"}"#));
+
+        let deleted = delete_document_with_before_impl(&state, &id, &db, "c", r#"{"_id":2}"#)
+            .await
+            .expect("delete by _id");
+        assert_eq!(deleted.count, 1);
+        assert!(deleted.before.unwrap().contains(r#""region":"us""#));
+
+        // Another client already wrote the edit's value: still a match, still History.
+        let coll = client.database(&db).collection::<Document>("c");
+        coll.update_one(doc! { "_id": 1 }, doc! { "$set": { "v": 3 } }).await.unwrap();
+        let unchanged = update_document_with_before_impl(
+            &state, &id, &db, "c", r#"{"_id":1}"#,
+            r#"{"_id":1,"region":"eu","v":2}"#, r#"{"_id":1,"region":"eu","v":3}"#, Some("{}"),
+        )
+        .await
+        .expect("edit to the value already there");
+        assert_eq!(unchanged.count, 1);
+        assert!(unchanged.before.unwrap().contains(r#""v":{"$numberInt":"3"}"#));
+
+        // History keeps the version the write replaced, even when another
+        // client changes the document between the read and the write.
+        let raced = std::sync::atomic::AtomicBool::new(false);
+        let found = crate::db::documents::find_and_modify_pinned(
+            &client.database(&db).collection::<mongodb::bson::RawDocumentBuf>("c"),
+            &doc! { "_id": 1 },
+            |pinned| {
+                let (coll, first) = (coll.clone(), !raced.swap(true, std::sync::atomic::Ordering::SeqCst));
+                let raw = client.database(&db).collection::<mongodb::bson::RawDocumentBuf>("c");
+                async move {
+                    if first {
+                        coll.update_one(doc! { "_id": 1 }, doc! { "$set": { "v": 7 } }).await?;
+                    }
+                    raw.find_one_and_update(pinned, doc! { "$set": { "w": 1 } }).await
+                }
+            },
+        )
+        .await
+        .expect("pinned write");
+        let (count, before) = found.expect("reaches one shard");
+        assert_eq!(count, 1);
+        assert!(before.unwrap().contains(r#""v":{"$numberInt":"7"}"#));
+
+        // A pinned write that ran but lost its reply is not sent again as a
+        // plain write, which could overwrite another client's change. Needs
+        // a mongos started with enableTestCommands.
+        let fail = |mode: Bson| doc! {
+            "configureFailPoint": "failCommand", "mode": mode,
+            "data": { "failCommands": ["findAndModify"], "writeConcernError": { "code": 64, "errmsg": "reply lost" } },
+        };
+        admin.run_command(fail(Bson::String("alwaysOn".into()))).await.unwrap();
+        let lost = update_document_with_before_impl(
+            &state, &id, &db, "c", r#"{"_id":1}"#,
+            r#"{"_id":1,"region":"eu","v":7,"w":1}"#, r#"{"_id":1,"region":"eu","v":8,"w":1}"#, Some("{}"),
+        )
+        .await;
+        admin.run_command(fail(Bson::String("off".into()))).await.unwrap();
+        assert!(lost.as_ref().is_err(), "the plain write ran: {:?}", lost.map(|w| w.count));
+
+        // Before 7.1 a time-series collection has deleteOne but not findAndModify.
+        client.database(&db).create_collection("ts").timeseries(
+            mongodb::options::TimeseriesOptions::builder().time_field("t".to_string()).build(),
+        ).await.unwrap();
+        client.database(&db).collection::<Document>("ts")
+            .insert_one(doc! { "_id": 5, "t": mongodb::bson::DateTime::now(), "v": 9 }).await.unwrap();
+        let ts = delete_document_with_before_impl(&state, &id, &db, "ts", r#"{"_id":5}"#)
+            .await
+            .expect("delete from a time-series collection");
+        assert_eq!(ts.count, 1);
+        assert!(ts.before.unwrap().contains(r#""v":{"$numberInt":"9"}"#));
+
+        let _ = client.database(&db).drop().await;
+        let _ = disconnect_db_impl(&state, &id).await;
+    }
+
+    // With retryable writes (a replica set's default) MongoDB 8.0 refuses
+    // findAndModify on a time-series collection, where deleteOne works.
+    // Runs only when MQLENS_TEST_MONGO_REPLSET_URI is a replica set.
+    #[tokio::test]
+    async fn it_deletes_from_a_time_series_collection_with_retryable_writes() {
+        use crate::db::documents::delete_document_with_before_impl;
+        let Some(uri) = std::env::var("MQLENS_TEST_MONGO_REPLSET_URI").ok().filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        let state = AppState::new();
+        let id = connect_db_impl(&state, &uri, None).await.expect("connect to the replica set");
+        let db = format!("mqlens_it_{}", uuid::Uuid::new_v4().simple());
+        let client = client_of(&state, &id);
+        client.database(&db).create_collection("ts").timeseries(
+            mongodb::options::TimeseriesOptions::builder().time_field("t".to_string()).build(),
+        ).await.unwrap();
+        client.database(&db).collection::<Document>("ts")
+            .insert_one(doc! { "_id": 5, "t": mongodb::bson::DateTime::now(), "v": 9 }).await.unwrap();
+
+        let deleted = delete_document_with_before_impl(&state, &id, &db, "ts", r#"{"_id":5}"#).await;
+
+        let _ = client.database(&db).drop().await;
+        let _ = disconnect_db_impl(&state, &id).await;
+        let deleted = deleted.expect("delete from a time-series collection");
+        assert_eq!(deleted.count, 1);
+        assert!(deleted.before.unwrap().contains(r#""v":{"$numberInt":"9"}"#));
+    }
+
+    // History's before-image comes from the write itself (findAndModify), not
+    // a read beside it that another client's write could slip between, and in
+    // the form `read_document` gives, which Restore relies on.
+    #[tokio::test]
+    async fn it_single_document_writes_return_the_document_they_replaced() {
+        use crate::db::documents::{delete_document_with_before_impl, update_document_with_before_impl};
+        use crate::db::query::read_document_impl;
+        let Some((state, id, db)) = connect().await else {
+            return;
+        };
+        seed(&state, &id, &db, "h", vec![doc! { "_id": "h1", "name": "Ada", "n": 2.0 }]).await;
+        let as_read = read_document_impl(&state, &id, &db, "h", r#"{"_id":"h1"}"#).await.unwrap();
+
+        let original = r#"{"_id":"h1","name":"Ada","n":{"$numberDouble":"2.0"}}"#;
+        let edited = r#"{"_id":"h1","name":"Grace","n":{"$numberDouble":"2.0"}}"#;
+        let write = update_document_with_before_impl(&state, &id, &db, "h", r#"{"_id":"h1"}"#, original, edited, Some("{}"))
+            .await
+            .expect("update");
+        assert_eq!(write.count, 1);
+        assert_eq!(write.before, as_read);
+
+        // A guard that no longer holds: nothing written, nothing captured.
+        let missed = update_document_with_before_impl(
+            &state, &id, &db, "h", r#"{"_id":"h1","name":"Ada"}"#, original, edited, Some("{}"),
+        )
+        .await
+        .expect("guarded update");
+        assert_eq!((missed.count, missed.before), (0, None));
+
+        let after_edit = read_document_impl(&state, &id, &db, "h", r#"{"_id":"h1"}"#).await.unwrap();
+        let deleted = delete_document_with_before_impl(&state, &id, &db, "h", r#"{"_id":"h1"}"#)
+            .await
+            .expect("delete");
+        assert_eq!(deleted.count, 1);
+        assert_eq!(deleted.before, after_edit);
+
+        cleanup(&state, &id, &db).await;
+    }
+
+    // A top-level array runs as an aggregation pipeline, so "$a" reads the
+    // document; it is never taken as a replacement.
+    #[tokio::test]
+    async fn it_update_many_pipeline_real() {
+        let Some((state, id, db)) = connect().await else {
+            return;
+        };
+        seed(
+            &state,
+            &id,
+            &db,
+            "sums",
+            vec![
+                doc! { "_id": 1, "a": 1, "b": 2 },
+                doc! { "_id": 2, "a": 3, "b": 4 },
+            ],
+        )
+        .await;
+        let modified = update_many_impl(
+            &state,
+            &id,
+            &db,
+            "sums",
+            "{}",
+            r#"[{"$set":{"total":{"$add":["$a","$b"]}}}]"#,
+            true,
+        )
+        .await
+        .expect("pipeline update_many");
+        assert_eq!(modified, 2);
+        let back = execute_mql_query_impl(
+            &state, &id, &db, "sums", "{}", r#"{"_id":1}"#, "{}", 10, 0,
+        )
+        .await
+        .expect("read back");
+        let back: Vec<serde_json::Value> =
+            back.iter().map(|d| serde_json::from_str(d).unwrap()).collect();
+        assert_eq!(back[0]["a"], 1);
+        assert_eq!(back[0]["total"], 3);
+        assert_eq!(back[1]["total"], 7);
+        cleanup(&state, &id, &db).await;
+    }
+
     #[tokio::test]
     async fn it_import_documents_all_modes_real() {
         let Some((state, id, db)) = connect().await else {
@@ -1891,6 +2115,61 @@ mod integration {
         let stopped = tokio::time::timeout(std::time::Duration::from_secs(20), running).await;
         assert!(stopped.expect("Stop did not end the run").unwrap().is_err());
         assert_eq!(staged(), 0, "the stopped run left its staged script behind");
+        cleanup(&state, &id, &db).await;
+    }
+
+    // Grant and revoke keep the rest of a user's roles; a custom role is
+    // created, listed with its privileges, replaced by an update, and dropped.
+    // A privilege on anyResource only exists on admin, so the role lives
+    // there; the user lives on the test database. Both are dropped at the end.
+    #[tokio::test]
+    async fn it_role_grants_and_custom_roles_real() {
+        use crate::db::users::{
+            create_role_impl, create_user_impl, drop_role_impl, drop_user_impl, grant_roles_impl,
+            list_custom_roles_impl, list_users_impl, revoke_roles_impl, update_role_impl,
+            Privilege, RoleSpec,
+        };
+        let Some((state, id, db)) = connect().await else {
+            return;
+        };
+        let role = format!("{db}_auditor");
+        let spec = |role: &str, db: &str| RoleSpec { role: role.into(), db: db.into() };
+        let roles_of = |users: Vec<crate::MongoUser>| {
+            let mut roles: Vec<String> = users[0].roles.iter().map(|r| format!("{}@{}", r.role, r.db)).collect();
+            roles.sort();
+            roles
+        };
+
+        let privileges = vec![
+            Privilege { resource: serde_json::json!({ "db": db, "collection": "orders" }), actions: vec!["find".into()] },
+            Privilege { resource: serde_json::json!({ "anyResource": true }), actions: vec!["listCollections".into()] },
+        ];
+        create_role_impl(&state, &id, "admin", &role, &privileges, &[spec("read", &db)]).await.unwrap();
+        let listed = list_custom_roles_impl(&state, &id, "admin").await.unwrap();
+        let created = listed.iter().find(|r| r.role == role).expect("the new role is listed");
+        assert_eq!(created.privileges, privileges);
+        assert_eq!(created.roles, vec![spec("read", &db)]);
+
+        // Generated per run: no password is written into the source.
+        let password = uuid::Uuid::new_v4().simple().to_string();
+        create_user_impl(&state, &id, &db, "app", &password, &[spec("read", &db)]).await.unwrap();
+        grant_roles_impl(&state, &id, &db, "app", &[spec(&role, "admin")]).await.unwrap();
+        let users = list_users_impl(&state, &id, Some(&db)).await.unwrap();
+        assert_eq!(roles_of(users), vec![format!("{role}@admin"), format!("read@{db}")]);
+        revoke_roles_impl(&state, &id, &db, "app", &[spec("read", &db)]).await.unwrap();
+        let users = list_users_impl(&state, &id, Some(&db)).await.unwrap();
+        assert_eq!(roles_of(users), vec![format!("{role}@admin")]);
+
+        // An update replaces privileges and inherited roles, the anyResource one included.
+        update_role_impl(&state, &id, "admin", &role, &privileges[1..], &[]).await.unwrap();
+        let listed = list_custom_roles_impl(&state, &id, "admin").await.unwrap();
+        let updated = listed.iter().find(|r| r.role == role).unwrap();
+        assert_eq!(updated.privileges, privileges[1..].to_vec());
+        assert!(updated.roles.is_empty());
+
+        drop_user_impl(&state, &id, &db, "app").await.unwrap();
+        drop_role_impl(&state, &id, "admin", &role).await.unwrap();
+        assert!(list_custom_roles_impl(&state, &id, "admin").await.unwrap().iter().all(|r| r.role != role));
         cleanup(&state, &id, &db).await;
     }
 }

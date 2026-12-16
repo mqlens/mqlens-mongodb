@@ -125,6 +125,7 @@ import {
   ShieldCheck,
   Wand2,
   ChartColumn,
+  History,
 } from 'lucide-react';
 
 const REPO_URL = 'https://github.com/mqlens/mqlens-mongodb';
@@ -212,6 +213,8 @@ interface SidebarProps {
   onDeleteIndex?: (connectionId: string, dbName: string, collName: string, indexName: string) => void;
   /** Open the collection's consolidated Indexes view (#512). */
   onOpenIndexes?: (connectionId: string, dbName: string, collName: string) => void;
+  /** Open the collection's History: the document writes MQLens made to it. */
+  onOpenHistory?: (connectionId: string, dbName: string, collName: string) => void;
   onOpenShell?: (connectionId: string, dbName: string, collName?: string, initialCommand?: string) => void;
   /** Open a live change-stream tail (#190). Omit the collection to watch a
    *  whole database, and the database too to watch the deployment. */
@@ -356,6 +359,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCreateIndex,
   onDeleteIndex,
   onOpenIndexes,
+  onOpenHistory,
   onOpenShell,
   onWatchCollection,
   onOpenMonitoring,
@@ -1763,6 +1767,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <ContextMenuItem className={ctxItemClass} onClick={() => onOpenIndexes(connId, dbName, collName)}>
                 <KeyRound />
                 <span>{t('ctx.indexes')}</span>
+              </ContextMenuItem>
+            )}
+            {onOpenHistory && (
+              <ContextMenuItem className={ctxItemClass} onClick={() => onOpenHistory(connId, dbName, collName)}>
+                <History />
+                <span>{t('ctx.history')}</span>
               </ContextMenuItem>
             )}
             {/* The same card the row shows on hover, opened where the row was

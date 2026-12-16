@@ -41,12 +41,14 @@ const holdsOperatorName = (v: unknown): boolean =>
     : isDocument(v) && Object.entries(v).some(([key, inner]) => key.startsWith('$') || holdsOperatorName(inner));
 
 // The value exactly: not an array holding it, not missing for null, not an
-// array nested in another.
+// array nested in another. `$eq` on an array also matches an array that holds
+// it as an element ([[1]] for [1], same length), which `$elemMatch` rules out:
+// the saved array cannot be one of its own elements.
 const exactly = (v: unknown): unknown =>
   v === null
     ? { $type: 'null', $not: { $type: 'array' } }
     : Array.isArray(v)
-      ? { $eq: v, $size: v.length }
+      ? { $eq: v, $size: v.length, $not: { $elemMatch: { $eq: v } } }
       : { $eq: v, $not: { $type: 'array' } };
 
 // The conditions on the fields of a sub-document, reached by path, plus one on

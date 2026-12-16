@@ -53,6 +53,8 @@ interface QueryEditorProps {
   large?: boolean;
   /** Wrap and grow this field with its content independently of visual size. */
   growWithContent?: boolean;
+  /** Focuses the editor each time it changes to a new non-zero value. */
+  focusToken?: number;
   'data-testid'?: string;
 }
 
@@ -70,6 +72,7 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
   shellSyntax,
   large = false,
   growWithContent = false,
+  focusToken,
   'data-testid': testid,
 }) => {
   const fieldsRef = useRef(fields); fieldsRef.current = fields;
@@ -150,6 +153,10 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
   useEffect(() => {
     followGrowableContent();
   }, [followGrowableContent, growable, singleLineLineHeight, singleLinePadTop, singleLineRowPx]);
+
+  useEffect(() => {
+    if (focusToken) editorRef.current?.focus();
+  }, [focusToken]);
 
   // Callers hand a single-line field pretty-printed JSON (the visual builder, a
   // saved query, a history entry). Flattening it here means the editor never

@@ -38,6 +38,8 @@ export interface PromptRequest {
   multiline?: boolean;
   /** Mask the input, for a password. */
   password?: boolean;
+  /** Return the text as typed, spaces at either end included. */
+  keepWhitespace?: boolean;
 }
 
 export interface ChooseRequest {
@@ -59,6 +61,14 @@ export const DialogModal: React.FC<DialogModalProps> = ({ request, onResolve }) 
   const { t } = useTranslation('common');
   const [value, setValue] = useState(request.type === 'prompt' ? request.defaultValue ?? '' : '');
   const [error, setError] = useState<string | null>(null);
+  // A dialog opened in the same render that closes the one before it reuses
+  // this mount, so a new request starts over rather than keeping what was typed.
+  const [shownRequest, setShownRequest] = useState(request);
+  if (shownRequest !== request) {
+    setShownRequest(request);
+    setValue(request.type === 'prompt' ? request.defaultValue ?? '' : '');
+    setError(null);
+  }
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
 
@@ -76,7 +86,7 @@ export const DialogModal: React.FC<DialogModalProps> = ({ request, onResolve }) 
     const r = request as PromptRequest;
     if (r.confirmEnabled && !r.confirmEnabled(value)) return;
     // A password is taken as typed: spaces at either end can be part of it.
-    const trimmed = r.password ? value : value.trim();
+    const trimmed = r.password || r.keepWhitespace ? value : value.trim();
     const err = r.validate ? r.validate(trimmed) : null;
     if (err) {
       setError(err);

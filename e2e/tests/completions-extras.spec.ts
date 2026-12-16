@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
-import { connectStaging, dismissHoverCards, loadSample, openCollection, setEditorText, view } from '../helpers';
+import { connectStaging, dismissHoverCards, loadSample, openCollection, setEditorText, view, pickStageOperator } from '../helpers';
 
 const suggestions = (page: Page) => page.locator('.suggest-widget.visible');
 
@@ -73,15 +73,15 @@ test.describe('Completions for values and operators', () => {
     await view(page).getByTestId('mode-aggregate-tab').click();
     const stage = view(page).getByTestId('aggregation-pipeline-editor').getByTestId('pipeline-stage-0');
 
-    await stage.locator('select').selectOption('$group');
+    await pickStageOperator(page, stage, '$group');
     await typeInto(page, stage, '{ _id: $ti');
     await expectSuggestion(app, page, '$tier');
 
-    await stage.locator('select').selectOption('$unwind');
+    await pickStageOperator(page, stage, '$unwind');
     await typeInto(page, stage, '"$ti');
     await expectSuggestion(app, page, '$tier');
 
-    await stage.locator('select').selectOption('$lookup');
+    await pickStageOperator(page, stage, '$lookup');
     await typeInto(page, stage, '{ localField: ti');
     await expectSuggestion(app, page, 'tier');
   });

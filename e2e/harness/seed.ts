@@ -115,6 +115,14 @@ export interface MongoshSeed {
 /** One answer from generate_mql_query: the query it returns, or the error it fails with. */
 export type AiReplySeed = { query: Record<string, unknown>; thoughts?: string; notes?: string } | { error: string };
 
+/** A custom role (`rolesInfo` with `showPrivileges`), as list_custom_roles returns it. */
+export interface CustomRoleSeed {
+  role: string;
+  db: string;
+  privileges: { resource: Record<string, unknown>; actions: string[] }[];
+  roles: { role: string; db: string }[];
+}
+
 export interface UserSeed {
   user: string;
   db: string;
@@ -155,6 +163,8 @@ export interface Seed {
   audit?: { status?: Record<string, unknown>; events?: Array<Record<string, unknown>> };
   /** Database users; SAMPLE_USERS by default, as the mock backend lists. */
   users?: UserSeed[];
+  /** Custom roles on every seeded server; none by default. */
+  customRoles?: CustomRoleSeed[];
   /** GridFS files by "database.bucket". */
   gridfs?: Record<string, GridFsFileSeed[]>;
   /** Replies generate_mql_query gives, in order; once they run out it fails as with no provider. */

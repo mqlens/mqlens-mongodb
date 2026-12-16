@@ -36,6 +36,80 @@ pub async fn execute_mql_query_impl(
     return result;
 }
 
+/// The whole document History keeps of a write, read as stored so it can be
+/// written as [`crate::db::documents::history_json`] says.
+pub async fn read_document_impl(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    filter: &str,
+) -> Result<Option<String>, String> {
+    let started = std::time::Instant::now();
+    let result = read_document_inner(state, id, database, collection, filter).await;
+    crate::audit::maybe_record_result(
+        state,
+        Some(id),
+        Some(database),
+        Some(collection),
+        "read_document",
+        crate::audit::OpClass::ReadHigh,
+        None,
+        started,
+        &format!("find {database}.{collection}"),
+        Some(filter),
+        &result,
+    );
+    result
+}
+
+async fn read_document_inner(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    filter: &str,
+) -> Result<Option<String>, String> {
+    let is_mock = *state
+        .mocks
+        .lock_safe()?
+        .get(id)
+        .ok_or_else(|| "Connection not found".to_string())?;
+    if is_mock {
+        let rows = mock_db::execute_mock_query(database, collection, filter, "{}", 1, 0)?;
+        return Ok(rows.into_iter().next());
+    }
+    let filter_val: serde_json::Value =
+        serde_json::from_str(filter).map_err(|e| format!("Invalid MQL filter JSON: {}", e))?;
+    let (filter_doc, _) = find_documents(&filter_val, &serde_json::Value::Null)?;
+    let found = match crate::server::remote::route(state, id)? {
+        crate::server::remote::Route::Local(client) => client
+            .database(database)
+            .collection::<mongodb::bson::RawDocumentBuf>(collection)
+            .find_one(filter_doc)
+            .await
+            .map_err(|e| format!("Failed to read document: {}", e))?
+            .map(crate::db::stored)
+            .transpose()?,
+        crate::server::remote::Route::Remote(conn) => {
+            let query = crate::server::ops::query::Find {
+                database,
+                collection,
+                filter: &filter_doc,
+                sort: None,
+                projection: None,
+                limit: 1,
+                skip: 0,
+            };
+            crate::server::ops::query::find_documents(state, &conn, query)
+                .await?
+                .into_iter()
+                .next()
+        }
+    };
+    found.as_ref().map(crate::db::documents::history_json).transpose()
+}
+
 async fn execute_mql_query_inner(
     state: &AppState,
     id: &str,

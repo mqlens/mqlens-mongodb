@@ -382,6 +382,12 @@
       "title": "Shell helpers",
       "useDb": "  use <db>                 switch current database"
     },
+    "history": {
+      "empty": "No runs yet on this connection",
+      "filter": "Filter history",
+      "insert": "Insert at the cursor",
+      "noMatch": "No matching runs"
+    },
     "notes": {
       "commandReattached": "A command was still running when this shell reopened here. Its output stayed with the view it started in; waiting for it to finish — Stop ends it.",
       "commandStopped": "Command stopped.",
@@ -403,6 +409,7 @@
     "toolbar": {
       "aiToggleLabel": "AI",
       "aiToggleTitle": "AI assistant",
+      "history": "Shell history",
       "openScript": "Open script…",
       "restartSession": "Restart",
       "restartSessionTitle": "Stop this mongosh session and start a new one",

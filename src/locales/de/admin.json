@@ -135,7 +135,9 @@
       "refresh": "Aktualisieren",
       "createUser": "Benutzer erstellen",
       "editUser": "Benutzer bearbeiten",
-      "dropUser": "Benutzer löschen"
+      "dropUser": "Benutzer löschen",
+      "grantRole": "Rolle zuweisen…",
+      "revokeRole": "Rolle entziehen"
     },
     "labels": {
       "databaseScope": "Datenbankbereich",
@@ -143,7 +145,11 @@
       "columnUser": "Benutzer",
       "columnDatabase": "Datenbank",
       "columnAuthMechanism": "Auth-Mechanismus",
-      "noRolesGranted": "Keine Rollen zugewiesen"
+      "noRolesGranted": "Keine Rollen zugewiesen",
+      "allRoles": "Alle Rollen",
+      "roleFilter": "Nach Rolle filtern",
+      "viewRoles": "Rollen",
+      "viewUsers": "Benutzer"
     },
     "hint": {
       "notAuthorizedAllDbs": "Nicht berechtigt, Benutzer über alle Datenbanken hinweg aufzulisten — zeigt Benutzer aus Datenbanken, auf die du Zugriff hast."
@@ -151,12 +157,16 @@
     "loading": "Benutzer werden geladen…",
     "empty": {
       "noUsers": "Keine Benutzer gefunden.",
-      "noUsersInScope": "Keine Benutzer in {{scope}} gefunden."
+      "noUsersInScope": "Keine Benutzer in {{scope}} gefunden.",
+      "noUsersWithRole": "Kein Benutzer hat {{role}}."
     },
     "confirm": {
       "dropTitle": "Benutzer löschen",
       "dropMessage": "Benutzer „{{user}}“ in Datenbank „{{database}}“ löschen? Dies kann nicht rückgängig gemacht werden.",
-      "dropConfirmLabel": "Benutzer löschen"
+      "dropConfirmLabel": "Benutzer löschen",
+      "revokeConfirmLabel": "Entziehen",
+      "revokeMessage": "Benutzer \"{{user}}\" die Rolle \"{{role}}\" entziehen?",
+      "revokeTitle": "Rolle entziehen"
     },
     "editor": {
       "titleEdit": "Benutzer bearbeiten — {{user}}",
@@ -193,6 +203,19 @@
         "passwordRequired": "Passwort ist erforderlich",
         "roleAndDbRequired": "Wähle für jede zugewiesene Rolle eine Rolle und eine Datenbank aus"
       }
+    },
+    "grant": {
+      "confirm": "Zuweisen",
+      "custom": "{{role}} (eigene)",
+      "database": "Datenbank der Rolle",
+      "role": "Rolle",
+      "roleRequired": "Wähle eine Rolle aus",
+      "title": "{{user}} eine Rolle zuweisen"
+    },
+    "toast": {
+      "granted": "{{user}} hat jetzt {{role}}",
+      "revoked": "{{user}} wurde {{role}} entzogen",
+      "revokeFailed": "Rolle konnte nicht entzogen werden: {{detail}}"
     }
   },
   "indexViewer": {
@@ -535,6 +558,47 @@
       "title": "GridFS-Datei löschen",
       "message": "„{{filename}}“ aus {{namespace}} löschen? Dies kann nicht rückgängig gemacht werden.",
       "confirmLabel": "Löschen"
+    }
+  },
+  "rolesView": {
+    "actions": {
+      "createRole": "Rolle anlegen",
+      "editRole": "Rolle bearbeiten",
+      "dropRole": "Rolle löschen"
+    },
+    "confirm": {
+      "dropTitle": "Rolle löschen",
+      "dropMessage": "Rolle \"{{role}}\" in Datenbank \"{{database}}\" löschen? Benutzer mit dieser Rolle verlieren ihre Rechte. Das lässt sich nicht rückgängig machen."
+    },
+    "database": "Datenbank",
+    "editor": {
+      "actions": "Aktionen, durch Komma getrennt (find, insert)",
+      "addInheritedRole": "Rolle erben",
+      "addPrivilege": "Recht hinzufügen",
+      "anyCollection": "Alle Collections",
+      "close": "Schließen",
+      "database": "Datenbank",
+      "inheritedRoles": "Geerbte Rollen",
+      "kindCluster": "Cluster",
+      "kindCollection": "Datenbank / Collection",
+      "name": "Rollenname",
+      "otherResource": "Diese Ressource bleibt unverändert",
+      "privileges": "Rechte",
+      "removeInheritedRole": "Geerbte Rolle entfernen",
+      "removePrivilege": "Recht entfernen",
+      "savingReplaces": "Beim Speichern werden Rechte und geerbte Rollen durch die Listen oben ersetzt.",
+      "titleEdit": "Rolle bearbeiten — {{role}}",
+      "titleNew": "Neue Rolle in {{database}}"
+    },
+    "empty": "Keine eigenen Rollen in {{database}}.",
+    "inherits": "Erbt",
+    "loading": "Rollen werden geladen…",
+    "notAvailable": "Eigene Rollen sind bei MQLens-Server-Verbindungen noch nicht verfügbar.",
+    "toast": {
+      "created": "Rolle {{name}} angelegt",
+      "dropFailed": "Rolle konnte nicht gelöscht werden: {{detail}}",
+      "dropped": "Rolle {{name}} gelöscht",
+      "updated": "Rolle {{name}} aktualisiert"
     }
   }
 }

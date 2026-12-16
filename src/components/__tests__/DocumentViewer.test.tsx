@@ -4,6 +4,7 @@ import { render as rtlRender, screen, fireEvent, waitFor, act, within } from '@t
 import { DocumentViewer, DocumentViewerContext, builderStateToQuery, type CellQueryAction } from '../DocumentViewer';
 import { parseQueryObject } from '@/lib/shellDoc';
 import { DialogProvider } from '../dialogs/DialogProvider';
+import { pickStageOperator, stageOperatorPicker } from '@/test/pipeline';
 import { recordHistory } from '@/lib/queryStore';
 
 const render = (ui: ReactElement) => rtlRender(<DialogProvider>{ui}</DialogProvider>);
@@ -900,7 +901,7 @@ describe('DocumentViewer Component', () => {
     // Stage 1: $count.
     fireEvent.click(screen.getByRole('button', { name: /add stage/i }));
     const stage1 = screen.getByTestId('pipeline-stage-1');
-    fireEvent.change(stage1.querySelector('select')!, { target: { value: '$count' } });
+    pickStageOperator(stage1, '$count');
     fireEvent.change(stage1.querySelector('textarea')!, { target: { value: '"count"' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
@@ -936,7 +937,7 @@ describe('DocumentViewer Component', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /add stage/i }));
     const stage1 = screen.getByTestId('pipeline-stage-1');
-    fireEvent.change(stage1.querySelector('select')!, { target: { value: '$group' } });
+    pickStageOperator(stage1, '$group');
     fireEvent.change(stage1.querySelector('textarea')!, {
       target: { value: '{ "_id": "$category", "n": { "$sum": 1 } }' },
     });
@@ -1044,7 +1045,7 @@ describe('DocumentViewer Component', () => {
     const stage = await screen.findByTestId('pipeline-stage-0');
     expect(stage).toBeInTheDocument();
     // The stage's operator select is set to $group.
-    expect(stage.querySelector('select')).toHaveValue('$group');
+    expect(stageOperatorPicker(stage)).toHaveTextContent('$group');
   });
 
   it('multi-turn: sends prior conversation as history on the second message (C5)', async () => {
@@ -1351,7 +1352,7 @@ describe('Aggregation builder stage controls', () => {
     const { onExecuteAggregate } = renderAgg();
     fireEvent.click(screen.getByRole('button', { name: /add stage/i }));
     const stage1 = screen.getByTestId('pipeline-stage-1');
-    fireEvent.change(stage1.querySelector('select')!, { target: { value: '$limit' } });
+    pickStageOperator(stage1, '$limit');
     fireEvent.change(stage1.querySelector('textarea')!, { target: { value: '5' } });
 
     fireEvent.click(screen.getByLabelText('Disable stage 1'));
@@ -1373,7 +1374,7 @@ describe('Aggregation builder stage controls', () => {
     const { onExecuteAggregate } = renderAgg();
     fireEvent.click(screen.getByRole('button', { name: /add stage/i }));
     const stage1 = screen.getByTestId('pipeline-stage-1');
-    fireEvent.change(stage1.querySelector('select')!, { target: { value: '$limit' } });
+    pickStageOperator(stage1, '$limit');
     fireEvent.change(stage1.querySelector('textarea')!, { target: { value: '5' } });
 
     fireEvent.click(screen.getByLabelText('Run pipeline to stage 1'));
@@ -1401,7 +1402,7 @@ describe('Aggregation stage body templates', () => {
   it('inserts a template body when the operator changes on an untouched stage', () => {
     renderAgg2();
     const stage0 = screen.getByTestId('pipeline-stage-0');
-    fireEvent.change(stage0.querySelector('select')!, { target: { value: '$lookup' } });
+    pickStageOperator(stage0, '$lookup');
     const body = (stage0.querySelector('textarea') as HTMLTextAreaElement).value;
     expect(body).toContain('"from"');
     expect(body).toContain('"localField"');
@@ -1411,16 +1412,103 @@ describe('Aggregation stage body templates', () => {
     renderAgg2();
     const stage0 = screen.getByTestId('pipeline-stage-0');
     fireEvent.change(stage0.querySelector('textarea')!, { target: { value: '{ "region": "EU" }' } });
-    fireEvent.change(stage0.querySelector('select')!, { target: { value: '$lookup' } });
+    pickStageOperator(stage0, '$lookup');
     expect((stage0.querySelector('textarea') as HTMLTextAreaElement).value).toBe('{ "region": "EU" }');
   });
 
   it('replaces a previous untouched template when switching operators again', () => {
     renderAgg2();
     const stage0 = screen.getByTestId('pipeline-stage-0');
-    fireEvent.change(stage0.querySelector('select')!, { target: { value: '$lookup' } });
-    fireEvent.change(stage0.querySelector('select')!, { target: { value: '$limit' } });
+    pickStageOperator(stage0, '$lookup');
+    pickStageOperator(stage0, '$limit');
     expect((stage0.querySelector('textarea') as HTMLTextAreaElement).value).toBe('10');
+  });
+});
+
+describe('Aggregation stage operator picker', () => {
+  const renderStage = () => {
+    render(
+      <DocumentViewer
+        connectionName="test-conn"
+        databaseName="test-db"
+        collectionName="test-coll"
+        onExecute={vi.fn()}
+        onExecuteAggregate={vi.fn()}
+        onExplain={vi.fn()}
+        loading={false}
+      />
+    );
+    fireEvent.click(screen.getByTestId('mode-aggregate-tab'));
+    return screen.getByTestId('pipeline-stage-0');
+  };
+  const search = () => screen.getByPlaceholderText('Search stages…');
+  const body = (stage: HTMLElement) => (stage.querySelector('textarea') as HTMLTextAreaElement).value;
+
+  it('is a combobox named for its stage, showing the current operator', () => {
+    const stage = renderStage();
+    expect(stageOperatorPicker(stage)).toHaveAccessibleName('Stage 1 operator');
+    expect(stageOperatorPicker(stage)).toHaveTextContent('$match');
+  });
+
+  it('filters the stages as you type', () => {
+    const stage = renderStage();
+    fireEvent.click(stageOperatorPicker(stage));
+    fireEvent.change(search(), { target: { value: 'lookup' } });
+
+    expect(screen.getByRole('option', { name: /^\$lookup\b/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /^\$match\b/ })).toBeNull();
+  });
+
+  it('describes each stage in one line', () => {
+    const stage = renderStage();
+    fireEvent.click(stageOperatorPicker(stage));
+
+    expect(screen.getByRole('option', { name: /^\$lookup\b/ })).toHaveTextContent('Joins documents from another collection');
+  });
+
+  it('moves with the arrow keys and picks with Enter, inserting the template', () => {
+    const stage = renderStage();
+    fireEvent.click(stageOperatorPicker(stage));
+    fireEvent.change(search(), { target: { value: '$bucket' } });
+    fireEvent.keyDown(search(), { key: 'ArrowDown' });
+    fireEvent.keyDown(search(), { key: 'Enter' });
+
+    expect(stageOperatorPicker(stage)).toHaveTextContent('$bucketAuto');
+    expect(body(stage)).toContain('"buckets"');
+  });
+
+  // Each name is a prefix of, or shares a prefix with, another stage's.
+  it.each(['$set', '$unset', '$setWindowFields', '$sort', '$sortByCount', '$bucket', '$bucketAuto', '$out', '$match', '$group', '$count'])(
+    'picks %s when its exact name is typed and Enter pressed',
+    (operator) => {
+      const stage = renderStage();
+      fireEvent.click(stageOperatorPicker(stage));
+      fireEvent.change(search(), { target: { value: operator } });
+      fireEvent.keyDown(search(), { key: 'Enter' });
+
+      expect(stageOperatorPicker(stage)).toHaveTextContent(new RegExp(`^\\${operator}$`));
+    }
+  );
+
+  it('marks a stage invalid only when its body does not parse as the shell would run it', () => {
+    const stage = renderStage();
+    const body = stage.querySelector('textarea')!;
+
+    // mongosh syntax: unquoted keys, single quotes, ObjectId(), a bare number.
+    for (const valid of ['{ tier: "Premium" }', "{ name: 'Alice', _id: ObjectId('507f1f77bcf86cd799439011') }", '10']) {
+      fireEvent.change(body, { target: { value: valid } });
+      expect(stage, valid).not.toHaveClass('border-destructive');
+    }
+    fireEvent.change(body, { target: { value: '{ tier }' } });
+    expect(stage).toHaveClass('border-destructive');
+  });
+
+  it('points the docs link at the picked operator', () => {
+    const stage = renderStage();
+    pickStageOperator(stage, '$lookup');
+    fireEvent.click(screen.getByRole('button', { name: '$lookup documentation' }));
+
+    expect(mockOpenUrl).toHaveBeenLastCalledWith('https://www.mongodb.com/docs/manual/reference/operator/aggregation/lookup/');
   });
 });
 
@@ -1484,7 +1572,7 @@ describe('Aggregation builder: collapse, undo/redo, $lookup form (#89)', () => {
   it('shows a $lookup form whose inputs sync into the stage body', () => {
     renderAgg3();
     const stage0 = screen.getByTestId('pipeline-stage-0');
-    fireEvent.change(stage0.querySelector('select')!, { target: { value: '$lookup' } });
+    pickStageOperator(stage0, '$lookup');
 
     // Form reflects the template body.
     const fromInput = screen.getByLabelText('$lookup from') as HTMLInputElement;
@@ -1925,7 +2013,7 @@ describe('Aggregation stage input/output preview', () => {
   const addStage = (index: number, operator: string, body: string) => {
     fireEvent.click(screen.getByRole('button', { name: /add stage/i }));
     const stage = screen.getByTestId(`pipeline-stage-${index}`);
-    fireEvent.change(stage.querySelector('select')!, { target: { value: operator } });
+    pickStageOperator(stage, operator);
     fireEvent.change(stage.querySelector('textarea')!, { target: { value: body } });
   };
 
@@ -1988,7 +2076,7 @@ describe('Aggregation stage input/output preview', () => {
     fireEvent.click(screen.getByLabelText(/Enable stage 1/));
     fireEvent.click(screen.getByLabelText('Preview stage 1'));
     await waitFor(() => expect(screen.getByTestId('stage-preview-0')).toBeInTheDocument());
-    fireEvent.change(first.querySelector('select')!, { target: { value: '$out' } });
+    pickStageOperator(first, '$out');
     fireEvent.click(screen.getByLabelText('Preview stage 1'));
     expect(screen.queryByTestId('stage-preview-0')).toBeNull();
   });
@@ -1996,7 +2084,7 @@ describe('Aggregation stage input/output preview', () => {
   it('warns that the sides are different samples when an earlier stage is $sample (#578 review)', async () => {
     renderAgg();
     const first = screen.getByTestId('pipeline-stage-0');
-    fireEvent.change(first.querySelector('select')!, { target: { value: '$sample' } });
+    pickStageOperator(first, '$sample');
     fireEvent.change(first.querySelector('textarea')!, { target: { value: '{ size: 10 }' } });
     addStage(1, '$project', '{ name: 1 }');
 

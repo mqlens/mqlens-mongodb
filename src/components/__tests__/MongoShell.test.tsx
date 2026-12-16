@@ -1150,6 +1150,29 @@ describe('MongoShell Component', () => {
     expect(findCalls.length).toBe(0);
   });
 
+  // An unsaved connection named like a saved one keeps its own history (#615 review).
+  it('keeps shell history under the scope key, not the display name', async () => {
+    render(
+      <MongoShell
+        connectionId="conn-1"
+        connectionName="mock"
+        scopeKey="ephemeral:trial-1"
+        connectionUri="mongodb://prod-replica-set"
+        databaseName="sales_db"
+      />,
+    );
+    await screen.findByText(/mongosh session attached/);
+    fireEvent.change(screen.getByLabelText('mongosh editor'), { target: { value: 'print(1)' } });
+    fireEvent.click(screen.getByRole('button', { name: /^run$/i }));
+
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith('record_shell_history', expect.objectContaining({ connectionName: 'ephemeral:trial-1' })),
+    );
+    expect(mockInvoke).toHaveBeenCalledWith('load_shell_history', { connectionName: 'ephemeral:trial-1' });
+    const historyCalls = mockInvoke.mock.calls.filter(([cmd]) => String(cmd).includes('shell_history'));
+    expect(historyCalls.every(([, args]) => args.connectionName === 'ephemeral:trial-1')).toBe(true);
+  });
+
   it('runs a $group aggregate through execute_aggregate (not a collapsed find)', async () => {
     mockInvoke.mockImplementation((cmd: string) => {
       if (cmd === 'get_mongodb_version') return Promise.resolve('7.0.5');

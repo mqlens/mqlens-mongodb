@@ -70,7 +70,14 @@ describe('undoCondition', () => {
     const saved = { _id: 1, at: { $date: '2025-01-01T00:00:00Z' }, tags: ['a', 'b'] };
     expect(undoCondition(saved, before)).toEqual({
       at: is({ $date: '2025-01-01T00:00:00Z' }),
-      tags: { $eq: ['a', 'b'], $size: 2 },
+      tags: { $eq: ['a', 'b'], $size: 2, $not: { $elemMatch: { $eq: ['a', 'b'] } } },
+    });
+  });
+
+  it('keeps an array guard from matching an array that only holds the saved one', () => {
+    // $eq on an array also matches an array with it as an element: [[1]] for [1].
+    expect(undoCondition({ _id: 1, list: [1] }, { _id: 1, list: [2] })).toEqual({
+      list: { $eq: [1], $size: 1, $not: { $elemMatch: { $eq: [1] } } },
     });
   });
 

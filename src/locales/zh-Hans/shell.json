@@ -321,6 +321,12 @@
       "title": "Shell 帮助",
       "useDb": "  use <db>                 切换当前数据库"
     },
+    "history": {
+      "empty": "此连接上尚无运行记录",
+      "filter": "筛选历史记录",
+      "insert": "在光标处插入",
+      "noMatch": "没有匹配的运行记录"
+    },
     "notes": {
       "destructiveCancelled": "已取消该破坏性命令。",
       "resultToDataViewer_other": "{{count}} 个文档 -> 数据视图",
@@ -341,6 +347,7 @@
     "toolbar": {
       "aiToggleLabel": "AI",
       "aiToggleTitle": "AI 助手",
+      "history": "Shell 历史记录",
       "openScript": "打开脚本…",
       "restartSession": "重启",
       "restartSessionTitle": "停止当前 mongosh 会话并启动新会话",

@@ -3781,6 +3781,30 @@ print(2)"], "the script was staged and sent");
         .await
         .expect("mock update_many ok");
         assert_eq!(upd, 0);
+
+        // update_many: an aggregation-pipeline update is accepted (no-op on mock).
+        let pipeline = update_many_impl(
+            &state,
+            &conn_id,
+            "sales_db",
+            "customers",
+            "{}",
+            r#"[{"$set":{"total":{"$add":["$a","$b"]}}}]"#,
+            true,
+        )
+        .await
+        .expect("mock pipeline update_many ok");
+        assert_eq!(pipeline, 0);
+
+        // update_many: an empty pipeline, or a stage without exactly one operator, is rejected.
+        for bad in [r#"[]"#, r#"[{"x":1}]"#, r#"[{"$set":{"a":1},"$unset":"b"}]"#] {
+            assert!(
+                update_many_impl(&state, &conn_id, "sales_db", "customers", "{}", bad, true)
+                    .await
+                    .is_err(),
+                "{bad} should be rejected"
+            );
+        }
     }
 
     // GO-LIVE M6: pure schema inference over sampled documents.
@@ -3978,6 +4002,45 @@ print(2)"], "the script was staged and sent");
 
         // Unknown connection id errors on the mock check itself.
         assert!(list_users_impl(&state, "missing", None).await.is_err());
+    }
+
+    // Granting and revoking roles, and custom roles, on the sample server:
+    // checked first, then accepted without a deployment to write to.
+    #[tokio::test]
+    async fn test_role_grants_and_custom_roles_in_mock_mode() {
+        use crate::db::users::{
+            create_role_impl, drop_role_impl, grant_roles_impl, list_custom_roles_impl,
+            revoke_roles_impl, update_role_impl, Privilege,
+        };
+        let state = AppState::new();
+        let id = connect_db_impl(&state, "mongodb://mock", None).await.expect("connect mock");
+        let rw = vec![RoleSpec { role: "readWrite".into(), db: "sales_db".into() }];
+
+        grant_roles_impl(&state, &id, "sales_db", "analyst", &rw).await.unwrap();
+        revoke_roles_impl(&state, &id, "sales_db", "analyst", &rw).await.unwrap();
+        assert_eq!(
+            grant_roles_impl(&state, &id, "sales_db", "analyst", &[]).await.unwrap_err(),
+            "Choose at least one role"
+        );
+
+        let roles = list_custom_roles_impl(&state, &id, "sales_db").await.unwrap();
+        assert!(!roles.is_empty() && roles.iter().all(|r| r.db == "sales_db"));
+
+        let find = vec![Privilege {
+            resource: serde_json::json!({ "db": "sales_db", "collection": "orders" }),
+            actions: vec!["find".into()],
+        }];
+        create_role_impl(&state, &id, "sales_db", "auditor", &find, &rw).await.unwrap();
+        update_role_impl(&state, &id, "sales_db", "auditor", &find, &[]).await.unwrap();
+        assert_eq!(
+            create_role_impl(&state, &id, "sales_db", "", &find, &rw).await.unwrap_err(),
+            "Role name is required"
+        );
+        drop_role_impl(&state, &id, "sales_db", "auditor").await.unwrap();
+        assert_eq!(
+            drop_role_impl(&state, &id, "sales_db", " ").await.unwrap_err(),
+            "Role name is required"
+        );
     }
 
     // GO-LIVE C6/H6: collection/database management wiring (mock path + input validation).

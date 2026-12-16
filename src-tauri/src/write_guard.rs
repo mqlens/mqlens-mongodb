@@ -200,7 +200,7 @@ mod tests {
     /// row to `non_destructive_cases` below AND bump this constant — kept as
     /// a paired assertion so a forgotten row fails the test loudly instead of
     /// silently shrinking coverage.
-    const NON_DESTRUCTIVE_GUARDED_COUNT: usize = 24;
+    const NON_DESTRUCTIVE_GUARDED_COUNT: usize = 29;
 
     /// Register a mock connection (`state.mocks`) with the given mode
     /// (`state.connection_meta`), mirroring the `mock_state` helper used
@@ -360,6 +360,26 @@ mod tests {
             (
                 "drop_user_impl",
                 Box::pin(async move { users::drop_user_impl(state, "ro", "db", "u").await }),
+            ),
+            (
+                "grant_roles_impl",
+                Box::pin(async move { users::grant_roles_impl(state, "ro", "db", "u", &[users::RoleSpec { role: "read".into(), db: "db".into() }]).await }),
+            ),
+            (
+                "revoke_roles_impl",
+                Box::pin(async move { users::revoke_roles_impl(state, "ro", "db", "u", &[users::RoleSpec { role: "read".into(), db: "db".into() }]).await }),
+            ),
+            (
+                "create_role_impl",
+                Box::pin(async move { users::create_role_impl(state, "ro", "db", "r", &[], &[]).await }),
+            ),
+            (
+                "update_role_impl",
+                Box::pin(async move { users::update_role_impl(state, "ro", "db", "r", &[], &[]).await }),
+            ),
+            (
+                "drop_role_impl",
+                Box::pin(async move { users::drop_role_impl(state, "ro", "db", "r").await }),
             ),
             (
                 "start_collection_copy_impl",

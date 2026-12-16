@@ -13,6 +13,7 @@ import type {
   ServerAccountSeed,
   ToolSeed,
   UserSeed,
+  CustomRoleSeed,
   VaultState,
 } from './seed';
 
@@ -83,6 +84,8 @@ export interface E2EState {
   audit: { status: Record<string, unknown>; events: Array<Record<string, unknown>> };
   /** Database users by server URI; each server keeps its own. */
   users: Record<string, UserSeed[]>;
+  /** Custom roles by server URI; each server keeps its own. */
+  customRoles: Record<string, CustomRoleSeed[]>;
   /** GridFS files by server URI, then by "database.bucket". */
   gridfs: Record<string, Record<string, GridFsFile[]>>;
   changeStreams: Record<string, ChangeStream>;
@@ -202,6 +205,7 @@ export function createState(seed: Seed): E2EState {
     },
     // The seeded users start out on every seeded server.
     users: Object.fromEntries(Object.keys(servers).map((uri) => [uri, structuredClone(seed.users ?? SAMPLE_USERS)])),
+    customRoles: Object.fromEntries(Object.keys(servers).map((uri) => [uri, structuredClone(seed.customRoles ?? [])])),
     gridfs: Object.fromEntries(Object.keys(servers).map((uri) => [uri, toGridFs(seed.gridfs ?? {})])),
     changeStreams: {},
     aiReplies: structuredClone(seed.aiReplies ?? []),
