@@ -95,7 +95,7 @@ test.describe('Tree field operations', () => {
     expect(await app.calls('update_document')).toHaveLength(0);
 
     await key(page, 'address').click({ button: 'right' });
-    await page.getByRole('menuitem', { name: /Add field/ }).click();
+    await page.getByRole('menuitem', { name: /^Add field…/ }).click();
     await dialogInput(page).fill('zip');
     await page.getByTestId('dialog-confirm').click();
     await page.getByTestId('dialog-choice-number').click();
@@ -114,7 +114,7 @@ test.describe('Tree field operations', () => {
     await openCustomersTree(app, page);
 
     await key(page, 'tier').click({ button: 'right' });
-    await page.getByRole('menuitem', { name: /Add field/ }).click();
+    await page.getByRole('menuitem', { name: /^Add field…/ }).click();
     await dialogInput(page).fill('referrer');
     await page.getByTestId('dialog-confirm').click();
     const call = await callFrom(app, 'update_document', () => page.getByTestId('dialog-choice-null').click());
@@ -148,7 +148,7 @@ test.describe('Tree field operations', () => {
 
     await key(page, '0').click({ button: 'right' }); // items[0]
     await expect(page.getByRole('menuitem', { name: /Copy value/ })).toBeVisible();
-    await expect(page.getByRole('menuitem', { name: /(Rename|Add|Remove) field/ })).toHaveCount(0);
+    await expect(page.getByRole('menuitem', { name: /^(Rename field|Add field…|Remove field)/ })).toHaveCount(0);
     await page.keyboard.press('Escape');
 
     await key(page, 'status').click({ button: 'right' });
@@ -174,7 +174,7 @@ test.describe('Tree field operations', () => {
     for (const [type, value, stored] of cases) {
       const name = `f_${type}`;
       await key(page, 'tier').click({ button: 'right' });
-      await page.getByRole('menuitem', { name: /Add field/ }).click();
+      await page.getByRole('menuitem', { name: /^Add field…/ }).click();
       await dialogInput(page).fill(name);
       await page.getByTestId('dialog-confirm').click();
       const choose = () => page.getByTestId(`dialog-choice-${type}`).click();
@@ -187,10 +187,10 @@ test.describe('Tree field operations', () => {
 
     // Backing out of the name or the value writes nothing.
     await key(page, 'tier').click({ button: 'right' });
-    await page.getByRole('menuitem', { name: /Add field/ }).click();
+    await page.getByRole('menuitem', { name: /^Add field…/ }).click();
     await page.getByTestId('dialog-cancel').click();
     await key(page, 'tier').click({ button: 'right' });
-    await page.getByRole('menuitem', { name: /Add field/ }).click();
+    await page.getByRole('menuitem', { name: /^Add field…/ }).click();
     await dialogInput(page).fill('later');
     await page.getByTestId('dialog-confirm').click();
     await page.getByTestId('dialog-choice-string').click();
