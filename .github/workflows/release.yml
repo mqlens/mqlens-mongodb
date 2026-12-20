@@ -546,5 +546,4 @@ jobs:
     if: ${{ always() && github.ref_name == 'main' && needs.build.result == 'success' && needs.version.outputs.release == 'true' }}
     permissions:
       contents: write
-      pull-requests: write
     uses: ./.github/workflows/update-nixos-release.yml
