@@ -6,7 +6,7 @@ import WorkflowLanding from '../components/WorkflowLanding.astro';
   lede="MQLens is a free, open-source MongoDB GUI for Linux. Browse and edit documents, build aggregation pipelines, inspect explain plans, and manage connection settings in one desktop workspace. Choose the current package for your distribution from the download section below."
   screenshot={{ src: '/screenshots/mqlens-documents.png', alt: 'MQLens document workspace with sample data' }}
   stepsTitle="Install the package for your system" steps={[
-    { title: 'Debian or Ubuntu', body: 'Download the .deb and install it with your package manager, for example <code>sudo apt install ./MQLens_*.deb</code>. Review the release notes for current system requirements.' },
+    { title: 'Debian or Ubuntu', body: 'Download the .deb and install it with your package manager, for example <code>sudo apt install ./MQLens_*.deb</code>. Check the package dependencies first. The v0.23.0 x64 DEB needs glibc 2.34 or later and <code>libwebkit2gtk-4.1-0</code>; it cannot run on stock Ubuntu 20.04.' },
     { title: 'Fedora or RPM distributions', body: 'Download the .rpm and use your distribution’s package manager. Check architecture and dependency requirements before installing.' },
     { title: 'AppImage', body: 'Find the AppImage in the release assets, make it executable with <code>chmod +x MQLens_*.AppImage</code>, then run it. Required system libraries vary by distribution.' },
   ]}

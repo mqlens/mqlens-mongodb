@@ -72,15 +72,16 @@ const toc = [
           <a href={SITE.releasesLatest} target="_blank" rel="noopener">latest release page</a>.
         </p>
         <p><strong>Debian / Ubuntu (.deb)</strong></p>
+        <p>The v0.23.0 x64 DEB needs glibc 2.34 or later and <code>libwebkit2gtk-4.1-0</code>. It cannot run on stock Ubuntu 20.04, which ships glibc 2.31.</p>
         <pre><code>sudo apt install ./MQLens_*.deb
 # or:
 sudo dpkg -i MQLens_*.deb</code></pre>
-        <p><strong>Any distro (.AppImage)</strong></p>
+        <p><strong>AppImage (x64)</strong></p>
+        <p>AppImage compatibility depends on your distribution and its system libraries.</p>
         <pre><code>chmod +x MQLens_*.AppImage
 ./MQLens_*.AppImage</code></pre>
         <p>
-          <strong>Troubleshooting:</strong> if the AppImage says "Permission denied" or
-          refuses to start, the execute bit was probably lost during download — run
+          <strong>Troubleshooting:</strong> if the AppImage says "Permission denied", check whether it is executable and run
           <code>chmod +x</code> on the file again. Some browsers save AppImages without
           the executable flag until you set it manually.
         </p>
