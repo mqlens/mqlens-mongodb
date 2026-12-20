@@ -3,8 +3,10 @@ name: Update NixOS package
 on:
   schedule:
     - cron: '17 19 * * *'
-  release:
-    types: [published]
+  # Called by release.yml right after a stable release. A `release` trigger
+  # never fires: release.yml publishes with GITHUB_TOKEN, whose events start no
+  # workflows.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
@@ -16,17 +18,17 @@ permissions:
 
 jobs:
   update:
-    if: ${{ github.event_name != 'release' || github.event.release.prerelease == false }}
     runs-on: ubuntu-latest
-    # Pushes the bump branch and opens or edits its pull request.
+    # Commits the new pin straight to main, the stable branch the flake is
+    # installed from, the same way release.yml commits its version bump. No pull
+    # request: dev requires a reviewed one, which GITHUB_TOKEN can't satisfy.
+    # main reaches dev with the next main -> dev sync.
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch || 'dev' }}
-          fetch-depth: 0
+          ref: main
 
       - name: Fetch latest stable Debian package and update its pin
         id: update
@@ -67,29 +69,20 @@ jobs:
           echo "changed=true" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Open or update the release bump pull request
+      - name: Commit the new pin to main
         if: steps.update.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'dev' }}
           VERSION: ${{ steps.update.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          branch="automation/update-nixos-release"
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          git add nixos/release.json
-          git commit -m "chore(nixos): update MQLens to $VERSION"
-          git push --force origin "HEAD:refs/heads/$branch"
-
-          title="chore(nixos): update MQLens to $VERSION"
-          body="Automated update of the pinned stable MQLens Debian package and its SHA-256 hash."
-          if number=$(gh pr view "$branch" --json number --jq .number 2>/dev/null); then
-            gh pr edit "$number" --title "$title" --body "$body"
-          else
-            gh pr create --base "$DEFAULT_BRANCH" --head "$branch" \
-              --title "$title" --body "$body"
-          fi
+          git config user.name "release-bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          git commit -m "chore(nixos): update MQLens to $VERSION [skip ci]" -- nixos/release.json
+          # main can move while this runs; rebase onto it and retry.
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then exit 0; fi
+            git pull --rebase origin main
+          done
+          echo "Could not push the NixOS pin to main." >&2
+          exit 1
