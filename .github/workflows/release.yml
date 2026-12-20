@@ -536,3 +536,15 @@ jobs:
                 --target "$GITHUB_SHA"
             gh release upload dev-channel latest.json --repo "$REPO" --clobber
           fi
+
+  # Bump the NixOS flake's pinned .deb as soon as a stable release is out. The
+  # updater's own `release: published` trigger never fired for these releases:
+  # they are created with GITHUB_TOKEN, and events from GITHUB_TOKEN start no
+  # other workflows. Its daily cron stays as the fallback.
+  nixos-release:
+    needs: [version, build]
+    if: ${{ always() && github.ref_name == 'main' && needs.build.result == 'success' && needs.version.outputs.release == 'true' }}
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/update-nixos-release.yml

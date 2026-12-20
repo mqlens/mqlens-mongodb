@@ -55,8 +55,8 @@ Get the [latest release](https://github.com/mqlens/mqlens-mongodb/releases/lates
 The flake fetches the latest stable x86_64 Linux `.deb` and patches its binary
 against NixOS's GTK and WebKitGTK libraries. This avoids carrying the full
 AppImage payload in the Nix store and uses a consistent NixOS Wayland/EGL stack.
-A scheduled GitHub Action opens a pull request when a new stable release needs
-a version or hash update.
+After each stable release, the release workflow opens a pull request when it needs
+a version or hash update; a daily scheduled run retries if that one fails.
 The repository must allow GitHub Actions to create pull requests for that
 automation to publish updates.
 
