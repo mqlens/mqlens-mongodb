@@ -25,6 +25,22 @@ test('downloads remain available when release lookup fails', async ({ page }) =>
   }
 });
 
+test('Linux downloads and docs report package-specific compatibility', async ({ page }) => {
+  for (const route of ['/#download', '/mongodb-gui-for-linux/']) {
+    await page.goto(route);
+    const card = page.locator('#dl-cards .dl-card[data-match="linux"]');
+    await expect(card).toContainText('requirements vary by package and release');
+    await expect(card).not.toContainText(/Ubuntu 20\.04\+|Fedora 36\+/);
+    await expect(card.locator('[data-dl="deb"]')).toBeVisible();
+    await expect(card.locator('[data-dl="rpm"]')).toBeVisible();
+  }
+  await expect(page.getByText(/v0\.23\.0 x64 DEB needs glibc 2\.34/)).toBeVisible();
+  await page.goto('/docs/');
+  await expect(page.getByText(/cannot run on stock Ubuntu 20\.04/)).toBeVisible();
+  await expect(page.getByText('AppImage (x64)', { exact: true })).toBeVisible();
+  await expect(page.getByText('Any distro (.AppImage)', { exact: true })).toHaveCount(0);
+});
+
 test('mobile navigation opens and closes accessibly', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
