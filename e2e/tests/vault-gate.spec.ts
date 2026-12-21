@@ -3,6 +3,16 @@ import { test, expect } from '../fixtures';
 // The vault's own screen (#396): what it calls the reader it found, and what
 // it says when the reset it offers is refused.
 
+test('a vault status that fails at startup says why and can be retried', async ({ app, page }) => {
+  await app.open({ failures: { vault_status: 'parse vault.json: expected value' } });
+
+  await expect(page.getByRole('alert')).toContainText('parse vault.json: expected value');
+  await page.getByRole('button', { name: 'Retry' }).click();
+
+  await expect(page.getByTestId('quickstart-tab')).toBeVisible();
+  expect(await app.calls('vault_status')).toHaveLength(2);
+});
+
 test.describe('The unlock screen', () => {
   test('names Face ID when that is what the machine has', async ({ app, page }) => {
     await app.open({

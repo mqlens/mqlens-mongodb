@@ -150,6 +150,8 @@ export interface Seed {
   /** The label of the window the app runs in; "main" by default, another label for a window opened later. */
   windowLabel?: string;
   vault?: VaultState;
+  /** Commands whose first call fails, with the error each gives: for calls the app makes before a test can reach `failNext`. */
+  failures?: Record<string, string>;
   monitoring?: MonitoringSeed;
   mcp?: McpSeed;
   mongosh?: MongoshSeed;

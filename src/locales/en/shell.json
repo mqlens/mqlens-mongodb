@@ -583,6 +583,7 @@
   "vaultGate": {
     "actions": {
       "resetLink": "Forgot password? Reset (deletes all saved credentials)",
+      "retry": "Retry",
       "setup": "Create & unlock",
       "unlock": "Unlock"
     },
@@ -613,6 +614,7 @@
     },
     "resetTitle": "Reset the vault?",
     "titles": {
+      "loadError": "Could not open the vault",
       "setup": "Create a master password",
       "unlock": "Unlock MQLens"
     }

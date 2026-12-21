@@ -514,6 +514,7 @@
   "vaultGate": {
     "actions": {
       "resetLink": "忘记密码？重置（会删除所有已保存的凭据）",
+      "retry": "重试",
       "setup": "创建并解锁",
       "unlock": "解锁"
     },
@@ -543,6 +544,7 @@
       "masterPassword": "主密码"
     },
     "titles": {
+      "loadError": "无法打开保险库",
       "setup": "创建主密码",
       "unlock": "解锁 MQLens"
     },
