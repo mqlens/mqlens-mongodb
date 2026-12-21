@@ -23,3 +23,13 @@ describe("Monaco's vendored DOMPurify", () => {
     expect(compareVersions(purify.version, '3.4.13'), `bundled DOMPurify ${purify.version}`).toBeGreaterThanOrEqual(0);
   });
 });
+
+describe('npm dompurify package', () => {
+  // 3.5.0 fixes GHSA-hrxw-jjj6-2g2j and GHSA-qm7q-q8h9-jg8q (SAFE_FOR_TEMPLATES
+  // bypasses). The app never sets that option, but Monaco depends on this
+  // package, so package.json's override keeps it patched for scanners.
+  it('is 3.5.0 or later', async () => {
+    const { default: npmPurify } = await import('dompurify');
+    expect(compareVersions(npmPurify.version, '3.5.0'), `npm DOMPurify ${npmPurify.version}`).toBeGreaterThanOrEqual(0);
+  });
+});

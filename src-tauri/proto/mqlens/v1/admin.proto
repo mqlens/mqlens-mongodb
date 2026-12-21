@@ -27,11 +27,24 @@ service AdminService {
   rpc DeleteOidcConfig(DeleteOidcConfigRequest) returns (AdminAck);
   // Fetches an issuer's discovery document, saved or not.
   rpc TestOidcDiscovery(TestOidcDiscoveryRequest) returns (TestOidcDiscoveryResponse);
+  // The server's license, for an admin or owner of any tenant, since it belongs
+  // to the server. Both need API version 12.
+  rpc GetLicense(GetLicenseRequest) returns (LicenseInfo);
+  // A refused file answers INVALID_ARGUMENT and changes nothing.
+  rpc InstallLicense(InstallLicenseRequest) returns (LicenseInfo);
+  // Deactivating frees a user's seat and ends their sessions, and reactivating
+  // takes a seat. A tenant keeps its last active owner, and nobody deactivates
+  // themselves: both answer FAILED_PRECONDITION. No seat answers
+  // RESOURCE_EXHAUSTED. Needs API version 12.
+  rpc SetUserActive(SetUserActiveRequest) returns (AdminAck);
   // Lets an existing user sign in through a provider. Their first sign-in with a
   // verified email claims the link.
   rpc LinkOidcUser(LinkOidcUserRequest) returns (AdminAck);
   // Removes the link and ends the user's sessions.
   rpc UnlinkOidcUser(UnlinkOidcUserRequest) returns (AdminAck);
+  // The servers of this deployment: every member of a cluster, or this one
+  // server. Needs API version 13.
+  rpc ListServers(ListServersRequest) returns (ListServersResponse);
 }
 
 message AdminAck {}
@@ -98,6 +111,11 @@ message CreateUserResponse {
 message SetUserRolesRequest {
   string user_id = 1;
   repeated string roles = 2;
+}
+
+message SetUserActiveRequest {
+  string user_id = 1;
+  bool active = 2;
 }
 
 message AuditEvent {
@@ -190,6 +208,23 @@ message GetServerSettingsResponse {
   uint32 task_keep = 13;
   // How many tasks a user keeps a record of.
   uint32 task_retain = 14;
+  // This node's raft address, and the nodes it joins through. Empty on a
+  // single server.
+  string cluster_addr = 15;
+  repeated string cluster_join = 16;
+  // How long audit events are kept; "0s" is forever.
+  string audit_retention = 17;
+  // Empty when off. The webhook is left out: its URL and secret are set
+  // together, so even whether it is on says whether the secret is set.
+  string audit_file = 18;
+  string audit_syslog_addr = 19;
+  // Empty when none is mounted.
+  string license_file = 20;
+  // What a lapsed server over its limits does: read-only or seats.
+  string license_on_lapse = 21;
+  // Without credentials, query or fragment. Empty when it never asks.
+  string license_server = 22;
+  string license_check_every = 23;
 }
 
 // Gives role to a user whose claim holds value. An empty claim means the
@@ -257,6 +292,30 @@ message TestOidcDiscoveryResponse {
   bool ok = 1;
   string error = 2;
 }
+
+message GetLicenseRequest {}
+message InstallLicenseRequest {
+  bytes file = 1; // the signed license file
+}
+
+// A limit of 0 means no limit. Times are unix seconds, 0 for none.
+message LicenseInfo {
+  string state = 1; // trial, free, licensed, grace or lapsed
+  string customer = 2;
+  string license_id = 3;
+  int64 seats_used = 4;
+  int64 seats_limit = 5;
+  int64 tenants_used = 6;
+  int64 tenants_limit = 7;
+  int64 issued_at = 8;
+  int64 expires_at = 9; // the trial's end, or the license's expiry
+  int64 grace_ends_at = 10;
+  bool read_only = 11;
+  bool seat_limited = 12;
+  int64 last_online_check = 13;
+  string problem = 14; // what is wrong with the installed or mounted file
+}
+
 message LinkOidcUserRequest {
   string user_id = 1;
   string provider_id = 2;
@@ -264,4 +323,28 @@ message LinkOidcUserRequest {
 message UnlinkOidcUserRequest {
   string user_id = 1;
   string provider_id = 2;
+}
+
+message ListServersRequest {}
+
+message ListServersResponse {
+  // By address.
+  repeated ServerNode servers = 1;
+}
+
+// One server. The answering node asks each other member's /readyz.
+message ServerNode {
+  // Its raft address; empty on a single server.
+  string address = 1;
+  // leader, voter, stand-by or spare; single on a single server.
+  string role = 2;
+  // ready; not ready, when it answers but should get no new work; unreachable;
+  // or empty when it has never said where it can be reached.
+  string status = 3;
+  // What it ran when it last started; empty if it never said.
+  string version = 4;
+  // Unix milliseconds; 0 if it never said.
+  int64 started_at = 5;
+  // The node that answered.
+  bool this_node = 6;
 }
