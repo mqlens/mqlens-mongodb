@@ -7,7 +7,9 @@ import { connectStaging, openCollection, view } from '../helpers';
 // either crashes the group or leaves a panel too thin to drag (#379).
 
 const LAYOUT_KEY = 'react-resizable-panels:document-viewer-workspace';
-const PANELS = 'document-main,ai-helper';
+// Version 3 of the library, whose format this is, keyed a layout by its panel ids
+// sorted, while the sizes stayed in the order the panels are on screen.
+const PANELS = 'ai-helper,document-main';
 
 /**
  * Start with `layout` remembered for the document/AI-helper split.
