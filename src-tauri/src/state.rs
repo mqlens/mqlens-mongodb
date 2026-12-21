@@ -255,7 +255,8 @@ impl AppState {
             tasks: Arc::new(Mutex::new(HashMap::new())),
             cancels: Arc::new(Mutex::new(HashMap::new())),
             ssh_tunnels: Mutex::new(HashMap::new()),
-            sys: Mutex::new(sysinfo::System::new()),
+            // Only fails on an OS sysinfo has no backend for, and MQLens ships on none.
+            sys: Mutex::new(sysinfo::System::new().expect("sysinfo supports this OS")),
             resource_pids: Mutex::new(Vec::new()),
             resource_tree_at: Mutex::new(Instant::now()),
             vault_key: Arc::new(Mutex::new(None)),

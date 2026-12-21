@@ -47,6 +47,7 @@ test.describe('Aggregation stage operator picker', () => {
     await expect(best).toHaveAttribute('aria-selected', 'true');
     await expect(best).toBeInViewport({ ratio: 1 });
     await page.keyboard.press('Escape');
+    await expect(picker).toBeFocused();
 
     // Arrow keys and Enter pick; the operator's template goes into the stage.
     await page.keyboard.press('Enter');
@@ -57,6 +58,7 @@ test.describe('Aggregation stage operator picker', () => {
     expect(await getEditorText(page, stage(page, 0))).toContain('"buckets": 5');
 
     // Focus is in the stage editor now, so typing lands in its body.
+    await expect(stage(page, 0).locator('.monaco-editor.focused')).toBeVisible();
     await page.keyboard.type('42');
     await expect.poll(() => getEditorText(page, stage(page, 0))).toContain('42');
 
