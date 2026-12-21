@@ -5196,6 +5196,24 @@ describe('App Component', () => {
       await app.expectParity();
     });
 
+    it('leaves Quick Start to the other window that already has it', async () => {
+      const app = await setup({
+        workspace: {
+          revision: 4,
+          windows: [
+            { id: 'main', focusedPaneId: 'pane-1', splitTree: { kind: 'pane', id: 'pane-1', tabIds: [], activeTabId: null } },
+            { id: 'win-1', focusedPaneId: 'pane-1', splitTree: { kind: 'pane', id: 'pane-1', tabIds: ['quickstart'], activeTabId: 'quickstart' } },
+          ],
+          tabs: [{ id: 'quickstart', type: 'quickstart', profileId: '', profileName: '', db: '', collection: '' }],
+        },
+      });
+      // One tab id in two windows makes the saved workspace invalid, and the
+      // next launch would drop all of it.
+      expect(app.ops.filter((op) => op.type === 'open_tab')).toEqual([]);
+      expect(app.shownPanes()).toEqual([{ id: 'pane-pane-1', tabs: 0 }]);
+      await app.expectParity();
+    });
+
     it('still opens an export tab that another window also has open', async () => {
       const app = await setup();
       await app.openCollection();

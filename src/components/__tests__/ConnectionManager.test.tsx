@@ -2165,6 +2165,30 @@ describe('the save offer cannot strand or misdescribe a connection (#369 review)
       expect(saves[0]).toMatchObject({ connectionId: 'conn-1', profile: { id: 'profile-1' } });
     });
 
+    it('shows the current server in the untouched editor after a refused connect', async () => {
+      const connects: any[] = [];
+      let uri = 'mongodb://mock';
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        if (cmd === 'load_connection_profiles') return Promise.resolve([{ ...saved, uri }]);
+        if (cmd === 'connect_db') {
+          connects.push(args);
+          uri = 'mongodb://moved';
+          return Promise.reject('This connection was changed in another window.');
+        }
+        return Promise.reject(new Error(`Unhandled mock: ${cmd}`));
+      });
+      render(<ConnectionManager isOpen onClose={() => {}} onConnect={() => {}} activeConnections={[]} />);
+      fireEvent.click((await screen.findAllByText('Mock DB 1'))[0]);
+      fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+      await screen.findByLabelText(/display name/i);
+      fireEvent.click(screen.getByTestId('editor-connect-btn'));
+      await waitFor(() => expect(screen.getByTestId('host-list')).toHaveValue('moved:27017'));
+      await waitFor(() => expect(screen.getByTestId('editor-connect-btn')).toBeEnabled());
+      fireEvent.click(screen.getByTestId('editor-connect-btn'));
+      await waitFor(() => expect(connects).toHaveLength(2));
+      expect(connects[1]).toMatchObject({ uri: 'mongodb://moved', savedUri: 'mongodb://moved' });
+    });
+
     it('reloads the profiles after a refused connect, so the next one is current', async () => {
       const { loads } = setup(() => Promise.reject('This connection was changed in another window.'));
       fireEvent.click((await screen.findAllByText('Mock DB 1'))[0]);

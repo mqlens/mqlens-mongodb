@@ -1247,6 +1247,14 @@ function Workspace() {
             // explicitly so that effect fires.
             setTabs([]);
             dispatchLayout({ type: 'hydrate', layout: createInitialLayout([], null) });
+          } else if (ws.windows.some((w) => w.id !== windowLabel() &&
+            allTabIds({ root: w.splitTree, focusedPaneId: w.focusedPaneId }).includes(QUICK_START_TAB_ID))) {
+            // Another window has Quick Start. A second copy here would put one
+            // tab id in two windows, and the next launch rejects such a file.
+            keepsBootTabs = false;
+            setTabs([]);
+            dispatchLayout({ type: 'hydrate', layout: snapshot.layout });
+            layoutRef.current = snapshot.layout;
           } else {
             // Main window with nothing of its own: the default Quick Start tab
             // stands, but in the backend's tree. An emptied root pane keeps its

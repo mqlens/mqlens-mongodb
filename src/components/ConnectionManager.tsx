@@ -1101,6 +1101,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
       if (list && list.length > 0 && !selectedId) {
         setSelectedId(list[0].id);
       }
+      return list;
     } catch (err) {
       console.error('Failed to load profiles', err);
     }
@@ -1135,19 +1136,15 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     setShowEditDialog(true);
   };
 
-  const handleEditClick = (profileId: string) => {
-    const profile = profiles.find(p => p.id === profileId);
-    if (!profile) return;
-    
-    setEditMode('edit');
-
+  /** The form as it opens on a saved profile. */
+  const editorStateFor = (profile: ConnectionProfile): typeof BLANK_CONN => {
     // Extract structured fields so the form is editable for standalone/replicaSet.
     const parsed = parseUriIntoFields(profile.uri);
 
     // Restore structured SSH config persisted with the profile.
     const sshFields = profile.ssh ? sshEditorFields(profile.ssh) : {};
 
-    const opened = {
+    return {
       ...BLANK_CONN,
       name: profile.name,
       uri: profile.uri,
@@ -1164,6 +1161,14 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
       oidcRememberLogin: profile.oidc?.remember_login ?? false,
       ...sshFields,
     };
+  };
+
+  const handleEditClick = (profileId: string) => {
+    const profile = profiles.find(p => p.id === profileId);
+    if (!profile) return;
+
+    setEditMode('edit');
+    const opened = editorStateFor(profile);
     setEditorState(opened);
 
     setError(null);
@@ -1455,6 +1460,17 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
       });
     } catch (err: any) {
       if (attempt === connectAttemptRef.current) setConnectError(connectErrorText(err));
+      if (existing) {
+        // Refused when another window has changed the profile (#371). Show its
+        // current settings, so the next Connect is made on those.
+        const fresh = (await loadProfiles())?.find((p) => p.id === existing.id);
+        if (fresh && attempt === connectAttemptRef.current) {
+          const opened = editorStateFor(fresh);
+          const untouched = pristineEditorRef.current;
+          pristineEditorRef.current = JSON.stringify(opened);
+          setEditorState((prev) => (JSON.stringify(prev) === untouched ? opened : prev));
+        }
+      }
     } finally {
       // Only the attempt that is still current may release the button. An
       // abandoned one clearing it would re-enable Connect while the NEW attempt

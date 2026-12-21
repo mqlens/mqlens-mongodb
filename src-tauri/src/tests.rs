@@ -7613,7 +7613,7 @@ mod change_stream_tests {
         use crate::{claim_saved_profile, disconnect_db_impl, store_profile, AppState, ProfileClaim};
         use std::path::PathBuf;
 
-        const KEY: [u8; 32] = [7; 32];
+        static KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(rand::random);
         const OLD: &str = "mongodb://old-server:27017";
         const NEW: &str = "mongodb://new-server:27017";
 
@@ -7632,7 +7632,7 @@ mod change_stream_tests {
 
         fn setup() -> (AppState, tempfile::TempDir, PathBuf) {
             let state = AppState::new();
-            *state.vault_key.lock().unwrap() = Some(KEY);
+            *state.vault_key.lock().unwrap() = Some(*KEY);
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("profiles.enc");
             save_profiles_encrypted(&path, &KEY, &[profile(OLD)]).unwrap();
