@@ -55,16 +55,15 @@ Get the [latest release](https://github.com/mqlens/mqlens-mongodb/releases/lates
 The flake fetches the latest stable x86_64 Linux `.deb` and patches its binary
 against NixOS's GTK and WebKitGTK libraries. This avoids carrying the full
 AppImage payload in the Nix store and uses a consistent NixOS Wayland/EGL stack.
-A scheduled GitHub Action opens a pull request when a new stable release needs
-a version or hash update.
-The repository must allow GitHub Actions to create pull requests for that
-automation to publish updates.
+After each stable release, the release workflow commits the new version and
+hash to `main`, the stable branch the flake is installed from. A daily
+scheduled run retries if that step fails.
 
 Add MQLens to your system flake:
 
 ```nix
 {
-  inputs.mqlens.url = "github:mqlens/mqlens-mongodb";
+  inputs.mqlens.url = "github:mqlens/mqlens-mongodb/main";
   inputs.mqlens.inputs.nixpkgs.follows = "nixpkgs";
 
   outputs = { self, nixpkgs, mqlens, ... }: {
@@ -92,13 +91,13 @@ install MQLens without the module by adding
 To run it temporarily without adding it to your system configuration:
 
 ```sh
-nix run github:mqlens/mqlens-mongodb
+nix run github:mqlens/mqlens-mongodb/main
 ```
 
 To install it into your Nix profile:
 
 ```sh
-nix profile install github:mqlens/mqlens-mongodb
+nix profile install github:mqlens/mqlens-mongodb/main
 ```
 
 1. Open MQLens and create your local credential vault.
