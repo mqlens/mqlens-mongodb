@@ -819,6 +819,10 @@ function Workspace() {
   // `WindowClosed` apply for an already-removed window no-ops), but there is
   // no reason to fire the IPC call twice for one logical close.
   const windowClosingRef = useRef(false);
+  // Set when this window boots empty because another one has Quick Start, so
+  // the tabs-empty effect lets that stand. Bringing Quick Start back would
+  // focus a window that is still being recreated, and open it twice.
+  const bootedEmptyRef = useRef(false);
   // The most recent full backend `Workspace` document (Phase 3 Task 4) —
   // seeded from `workspace_get` at boot, kept current by every accepted
   // `workspace-changed` event thereafter (self-origin or not; see the
@@ -1252,6 +1256,7 @@ function Workspace() {
             // Another window has Quick Start. A second copy here would put one
             // tab id in two windows, and the next launch rejects such a file.
             keepsBootTabs = false;
+            bootedEmptyRef.current = true;
             setTabs([]);
             dispatchLayout({ type: 'hydrate', layout: snapshot.layout });
             layoutRef.current = snapshot.layout;
@@ -1693,6 +1698,10 @@ function Workspace() {
   // here, and there is nothing else useful to render once it fires.
   useEffect(() => {
     if (tabs.length !== 0) return;
+    if (bootedEmptyRef.current) {
+      bootedEmptyRef.current = false;
+      return;
+    }
     if (isMainWindow) {
       const qs = createQuickStartTab();
       setTabs([qs]);

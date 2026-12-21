@@ -5211,6 +5211,9 @@ describe('App Component', () => {
       // next launch would drop all of it.
       expect(app.ops.filter((op) => op.type === 'open_tab')).toEqual([]);
       expect(app.shownPanes()).toEqual([{ id: 'pane-pane-1', tabs: 0 }]);
+      // Focusing it would spawn it a second time: `spawn_saved_windows` is
+      // already recreating that window.
+      expect(app.calls.some((c) => c.cmd === 'focus_window')).toBe(false);
       await app.expectParity();
     });
 
