@@ -46,6 +46,8 @@ export const VaultGate: React.FC<VaultGateProps> = ({ children }) => {
   const [bio, setBio] = useState<BiometricStatus | null>(null);
   // Set right after first-run setup when this device could unlock with biometrics.
   const [offerBio, setOfferBio] = useState(false);
+  // Bumped by Retry to read the status again.
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -75,7 +77,7 @@ export const VaultGate: React.FC<VaultGateProps> = ({ children }) => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [attempt]);
 
   useEffect(() => {
     if (status === 'unlocked') {
@@ -83,6 +85,35 @@ export const VaultGate: React.FC<VaultGateProps> = ({ children }) => {
     }
   }, [status]);
 
+  // Without a status there is no telling setup from unlock, so neither form fits.
+  if (status === 'loading' && error) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-4">
+        <Card className="w-full max-w-md">
+          <CardHeader>
+            <CardTitle>{t('vaultGate.titles.loadError')}</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div role="alert" className="break-words text-sm text-destructive" data-testid="vault-error">
+              {error}
+            </div>
+            <Button
+              type="button"
+              className="w-full"
+              data-testid="vault-retry-btn"
+              onClick={() => {
+                setError('');
+                setAttempt((n) => n + 1);
+              }}
+              autoFocus
+            >
+              {t('vaultGate.actions.retry')}
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
   if (status === 'loading') {
     return (
       <div

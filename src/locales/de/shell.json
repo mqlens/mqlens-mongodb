@@ -524,6 +524,7 @@
   "vaultGate": {
     "actions": {
       "resetLink": "Passwort vergessen? Zurücksetzen (löscht alle gespeicherten Zugangsdaten)",
+      "retry": "Erneut versuchen",
       "setup": "Erstellen & entsperren",
       "unlock": "Entsperren"
     },
@@ -553,6 +554,7 @@
       "masterPassword": "Master-Passwort"
     },
     "titles": {
+      "loadError": "Der Tresor konnte nicht geöffnet werden",
       "setup": "Master-Passwort erstellen",
       "unlock": "MQLens entsperren"
     },

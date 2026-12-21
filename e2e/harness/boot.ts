@@ -41,6 +41,7 @@ registerServerModeHandlers(backend, state);
 registerShellHandlers(backend, state);
 registerStreamHandlers(backend, state);
 registerTransferHandlers(backend, state);
+for (const [cmd, message] of Object.entries(seed.failures ?? {})) backend.failNext(cmd, message);
 window.__MQLENS_E2E__ = backend;
 // Monaco's ES-module build sets no global. The loader hands back the one
 // instance the app's editors share, which src/main.tsx configures (see

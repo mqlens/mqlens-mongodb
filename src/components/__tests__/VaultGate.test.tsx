@@ -154,6 +154,36 @@ describe('VaultGate', () => {
     await waitFor(() => expect(screen.getByTestId('vault-password')).toHaveFocus());
   });
 
+  describe('when the vault status cannot be read', () => {
+    it('shows the error instead of loading forever', async () => {
+      (vault.getVaultStatus as any).mockImplementation(async () => { throw 'parse vault.json: expected value'; });
+      render(<VaultGate><div>WORKSPACE</div></VaultGate>, { wrapper: DialogProvider });
+      expect(await screen.findByRole('alert')).toHaveTextContent('parse vault.json: expected value');
+      expect(screen.queryByTestId('vault-loading')).not.toBeInTheDocument();
+      expect(screen.queryByText('WORKSPACE')).not.toBeInTheDocument();
+    });
+
+    it('reads the status again on retry and leaves the error behind', async () => {
+      (vault.getVaultStatus as any)
+        .mockImplementationOnce(async () => { throw 'read vault.json: denied'; })
+        .mockResolvedValueOnce('locked');
+      render(<VaultGate><div>WORKSPACE</div></VaultGate>, { wrapper: DialogProvider });
+      fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+      expect(await screen.findByTestId('vault-unlock')).toBeInTheDocument();
+      expect(screen.queryByText('read vault.json: denied')).not.toBeInTheDocument();
+    });
+
+    it('shows the new error when the retry fails too', async () => {
+      (vault.getVaultStatus as any)
+        .mockImplementationOnce(async () => { throw 'first failure'; })
+        .mockImplementationOnce(async () => { throw 'second failure'; });
+      render(<VaultGate><div>WORKSPACE</div></VaultGate>, { wrapper: DialogProvider });
+      fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('second failure'));
+      expect(screen.queryByText('first failure')).not.toBeInTheDocument();
+    });
+  });
+
   describe('biometric offer after setup', () => {
     const setUp = async () => {
       (vault.getVaultStatus as any).mockResolvedValue('uninitialized');
