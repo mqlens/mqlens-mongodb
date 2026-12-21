@@ -5093,6 +5093,50 @@ describe('App Component', () => {
       });
     });
 
+    it('names the saved server on quick connect, and re-reads the profiles when that is refused (#371)', async () => {
+      const calls: any[] = [];
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        calls.push({ cmd, args });
+        if (cmd === 'load_connection_profiles') {
+          return Promise.resolve([{ id: 'p1', name: 'Prod Cluster', uri: 'mongodb://prod', ssh: null }]);
+        }
+        if (cmd === 'connect_db') return Promise.reject('This connection was changed in another window.');
+        return Promise.resolve([]);
+      });
+      const { fireEvent, waitFor } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      const card = await screen.findByTestId('conn-card-p1');
+      const loads = () => calls.filter((c) => c.cmd === 'load_connection_profiles').length;
+      const before = loads();
+      fireEvent.click(card);
+      await waitFor(() => expect(loads()).toBeGreaterThan(before));
+      expect(calls.find((c) => c.cmd === 'connect_db').args).toMatchObject({ profileId: 'p1', savedUri: 'mongodb://prod' });
+    });
+
+    it('names the saved server when a reconnect banner connects (#371)', async () => {
+      const calls: any[] = [];
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        calls.push({ cmd, args });
+        if (cmd === 'workspace_get') {
+          return Promise.resolve({
+            revision: 1,
+            windows: [{ id: 'main', focusedPaneId: 'pane-1', splitTree: { kind: 'pane', id: 'pane-1', tabIds: ['profile:p1.sales_db.customers'], activeTabId: 'profile:p1.sales_db.customers' } }],
+            tabs: [{ id: 'profile:p1.sales_db.customers', type: 'collection', profileId: 'p1', profileName: 'Prod Cluster', db: 'sales_db', collection: 'customers' }],
+          });
+        }
+        if (cmd === 'load_connection_profiles') {
+          return Promise.resolve([{ id: 'p1', name: 'Prod Cluster', uri: 'mongodb://prod', ssh: null }]);
+        }
+        if (cmd === 'connect_db') return Promise.resolve('live-1');
+        return Promise.resolve([]);
+      });
+      const { fireEvent, waitFor } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      fireEvent.click((await screen.findAllByRole('button', { name: /Reconnect Prod Cluster/ }))[0]);
+      await waitFor(() => expect(calls.some((c) => c.cmd === 'connect_db')).toBe(true));
+      expect(calls.find((c) => c.cmd === 'connect_db').args).toMatchObject({ profileId: 'p1', savedUri: 'mongodb://prod' });
+    });
+
     it('(a2) connecting via the ConnectionManager dialog calls set_connection_meta for the fresh id', async () => {
       const calls: any[] = [];
       mockInvoke.mockImplementation((cmd: string, args: any) => {

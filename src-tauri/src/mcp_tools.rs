@@ -203,6 +203,9 @@ pub struct ConnectArgs {
 /// `connect_db_impl`/`disconnect_db_impl` themselves).
 pub async fn connect_impl(state: &AppState, profiles_path: &Path, profile_id: &str) -> Result<String, String> {
     let key = state.require_key()?;
+    // Taken before the profile is read, and held until the metadata below
+    // stands in for it: no window may move the profile's server meanwhile (#371).
+    let _claim = crate::ProfileClaim::take(state, profile_id)?;
     let profiles = crate::connections::load_profiles_encrypted(profiles_path, &key)?;
     let profile = profiles
         .into_iter()

@@ -1031,6 +1031,7 @@ pub async fn disconnect_db_impl(state: &AppState, id: &str) -> Result<(), String
         let mut meta = state.connection_meta.lock_safe()?;
         meta.remove(id);
     }
+    state.profile_claims.lock_safe()?.remove(id);
     // A connection made through an MQLens Server has no driver client to
     // drop; what makes it routable goes instead, and its tails with it: a
     // server watch, once open, streams on its own.
@@ -1859,6 +1860,11 @@ pub(crate) fn connection_is_mock(state: &AppState, id: &str) -> Result<bool, Str
 /// `oidc` and `login_id` are optional so an older frontend that omits them
 /// still connects; without a `login_id` an OIDC login cannot be cancelled
 /// from the UI, though the driver's five-minute deadline still bounds it.
+///
+/// `saved_uri` is sent when connecting `profile_id` as it is saved, and holds
+/// the profile for this connection (#371). It is absent when trying out edited
+/// settings: that connection is not the profile's yet, and holding it would
+/// refuse the very save it leads to.
 #[tauri::command]
 async fn connect_db(
     app_handle: tauri::AppHandle,
@@ -1868,7 +1874,14 @@ async fn connect_db(
     oidc: Option<connections::OidcProfileConfig>,
     login_id: Option<String>,
     profile_id: Option<String>,
+    saved_uri: Option<String>,
 ) -> Result<String, String> {
+    let claim = match (profile_id.as_deref(), saved_uri.as_deref()) {
+        (Some(id), Some(saved)) => {
+            Some(claim_saved_profile(&state, &connections::get_profiles_enc_path(&app_handle), id, saved, ssh.as_ref())?)
+        }
+        _ => None,
+    };
     let cache = if oidc.as_ref().is_some_and(|c| c.remember_login) && oidc_login::uri_requests_oidc(&uri) {
         match profile_id.as_deref() {
             Some(id) => {
@@ -1886,7 +1899,11 @@ async fn connect_db(
     } else { None };
     let mut login = oidc_login::HumanLogin::interactive(oidc.as_ref(), login_id, oidc_login::system_browser_opener());
     login.cache = cache;
-    connect_db_with_login(&state, &uri, ssh.as_ref(), login).await
+    let id = connect_db_with_login(&state, &uri, ssh.as_ref(), login).await?;
+    if let Some(claim) = claim {
+        claim.hand_to(&id)?;
+    }
+    Ok(id)
 }
 
 /// Forget the saved refresh token. In-memory connections stay signed in;
@@ -3695,9 +3712,80 @@ fn canonical_connection_uri(uri: &str) -> String {
 /// and refuse a rename- or color-only edit on a live profile whose stored SSH is
 /// present but turned off (#384 review).
 fn effective_ssh(
-    ssh: &Option<crate::ssh_tunnel::SshConfig>,
+    ssh: Option<&crate::ssh_tunnel::SshConfig>,
 ) -> Option<&crate::ssh_tunnel::SshConfig> {
-    ssh.as_ref().filter(|c| c.enabled)
+    ssh.filter(|c| c.enabled)
+}
+
+/// A hold on a saved profile, from before its server is read until the
+/// connection made with it is gone (#371). While one exists, `store_profile`
+/// will not move that profile to another server. Dropping it lets go, so a
+/// connect that fails or is abandoned never leaves the profile stuck.
+pub(crate) struct ProfileClaim<'a> {
+    state: &'a AppState,
+    key: String,
+    profile_id: String,
+}
+
+impl<'a> ProfileClaim<'a> {
+    pub(crate) fn take(state: &'a AppState, profile_id: &str) -> Result<Self, String> {
+        let claim = Self { state, key: Uuid::new_v4().to_string(), profile_id: profile_id.to_string() };
+        state.profile_claims.lock_safe()?.insert(claim.key.clone(), claim.profile_id.clone());
+        Ok(claim)
+    }
+
+    /// Keep holding the profile as `connection_id`, until `disconnect_db_impl`.
+    pub(crate) fn hand_to(self, connection_id: &str) -> Result<(), String> {
+        self.state.profile_claims.lock_safe()?.insert(connection_id.to_string(), self.profile_id.clone());
+        Ok(())
+    }
+}
+
+impl Drop for ProfileClaim<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut claims) = self.state.profile_claims.lock_safe() {
+            claims.remove(&self.key);
+        }
+    }
+}
+
+/// Hold a profile the frontend is about to connect with, refusing if its
+/// server is no longer the one the frontend read. That closes the other order
+/// of the same race: a save that finished just before this connect began would
+/// otherwise leave it opening the old server under the new profile.
+///
+/// `saved_uri` is the URI as stored, not the one to connect with, which may
+/// carry a password the user was asked for.
+pub(crate) fn claim_saved_profile<'a>(
+    state: &'a AppState,
+    path: &std::path::Path,
+    profile_id: &str,
+    saved_uri: &str,
+    ssh: Option<&ssh_tunnel::SshConfig>,
+) -> Result<ProfileClaim<'a>, String> {
+    let claim = ProfileClaim::take(state, profile_id)?;
+    // With the vault locked there is nothing to compare, and nothing can be
+    // saved either.
+    let key = *state.vault_key.lock_safe()?;
+    if let Some(key) = key {
+        let profiles = connections::load_profiles_encrypted(path, &key)?;
+        if profiles.iter().any(|p| p.id == profile_id && server_differs(p, saved_uri, ssh)) {
+            return Err(
+                "This connection was changed in another window. Check its settings, then connect again.".to_string(),
+            );
+        }
+    }
+    Ok(claim)
+}
+
+/// Whether `uri` and `ssh` reach a different server than `profile` does.
+fn server_differs(
+    profile: &connections::ConnectionProfile,
+    uri: &str,
+    ssh: Option<&ssh_tunnel::SshConfig>,
+) -> bool {
+    canonical_connection_uri(&profile.uri) != canonical_connection_uri(uri)
+        || effective_ssh(profile.ssh.as_ref()) != effective_ssh(ssh)
 }
 
 fn would_retarget_live_profile(
@@ -3705,10 +3793,7 @@ fn would_retarget_live_profile(
     incoming: &connections::ConnectionProfile,
     meta: &std::collections::HashMap<String, ConnectionMeta>,
 ) -> bool {
-    let server_changed = canonical_connection_uri(&existing.uri)
-        != canonical_connection_uri(&incoming.uri)
-        || effective_ssh(&existing.ssh) != effective_ssh(&incoming.ssh);
-    server_changed && meta.values().any(|m| m.profile_id == incoming.id)
+    server_differs(existing, &incoming.uri, incoming.ssh.as_ref()) && meta.values().any(|m| m.profile_id == incoming.id)
 }
 
 #[tauri::command]
@@ -3716,11 +3801,12 @@ async fn save_connection_profile(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     mut profile: connections::ConnectionProfile,
+    connection_id: Option<String>,
 ) -> Result<(), String> {
     let started = Instant::now();
     let profile_id = profile.id.clone();
     let profile_name = profile.name.clone();
-    let result = save_connection_profile_inner(&app_handle, &state, &mut profile).await;
+    let result = save_connection_profile_inner(&app_handle, &state, &mut profile, connection_id.as_deref()).await;
     audit::maybe_record_result(
         &state,
         Some(&profile_id),
@@ -3741,17 +3827,37 @@ async fn save_connection_profile_inner(
     app_handle: &tauri::AppHandle,
     state: &AppState,
     profile: &mut connections::ConnectionProfile,
+    connection_id: Option<&str>,
 ) -> Result<(), String> {
     let meta_path = connections::get_vault_meta_path(app_handle);
     let (_vault_lock, key) = lock_vault_and_get_key_async(state, &meta_path).await?;
-    let path = connections::get_profiles_enc_path(app_handle);
-    let mut profiles = connections::load_profiles_encrypted(&path, &key)?;
+    store_profile(state, &connections::get_profiles_enc_path(app_handle), &key, profile, connection_id)
+}
+
+/// Write `profile` to the store, refusing to move the server of one that is
+/// live or being connected (#371 / #383 review).
+///
+/// The claims stay locked until the file is written. A connect takes its claim
+/// before it reads the profile, so it either gets in first and is seen here, or
+/// waits and reads what this wrote.
+///
+/// `connection_id` is the connection these settings were tried on, if any. It
+/// becomes the profile's with this write, and holds it from here on.
+pub(crate) fn store_profile(
+    state: &AppState,
+    path: &std::path::Path,
+    key: &[u8; 32],
+    profile: &mut connections::ConnectionProfile,
+    connection_id: Option<&str>,
+) -> Result<(), String> {
+    let mut claims = state.profile_claims.lock_safe()?;
+    let mut profiles = connections::load_profiles_encrypted(path, key)?;
     profile.uri = connections::normalize_mongodb_uri_options(&profile.uri);
     if let Some(pos) = profiles.iter().position(|p| p.id == profile.id) {
-        // Refuse to move a live profile's server (#371 / #383 review). See
-        // `would_retarget_live_profile`.
+        let claimed = claims.values().any(|id| *id == profile.id)
+            && server_differs(&profiles[pos], &profile.uri, profile.ssh.as_ref());
         let meta = state.connection_meta.lock_safe()?;
-        if would_retarget_live_profile(&profiles[pos], profile, &meta) {
+        if claimed || would_retarget_live_profile(&profiles[pos], profile, &meta) {
             return Err(
                 "This connection is open in another window. Close it there before changing its server, so that session isn't left pointing at the old one."
                     .to_string(),
@@ -3761,7 +3867,11 @@ async fn save_connection_profile_inner(
     } else {
         profiles.push(profile.clone());
     }
-    connections::save_profiles_encrypted(&path, &key, &profiles)
+    connections::save_profiles_encrypted(path, key, &profiles)?;
+    if let Some(id) = connection_id {
+        claims.insert(id.to_string(), profile.id.clone());
+    }
+    Ok(())
 }
 
 #[tauri::command]

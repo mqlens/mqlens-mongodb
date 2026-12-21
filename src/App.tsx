@@ -1302,7 +1302,7 @@ function Workspace() {
     const uri = await askMissingPassword(profile);
     if (uri === null) return null;
     try {
-      const id = await invoke<string>('connect_db', { uri, ssh: profile.ssh ?? null, oidc: profile.oidc ?? null, profileId: profile.id });
+      const id = await invoke<string>('connect_db', { uri, ssh: profile.ssh ?? null, oidc: profile.oidc ?? null, profileId: profile.id, savedUri: profile.uri });
       addActiveConnection(id, profile.name, profile.uri, profile.id, profile.color_tag ?? undefined, undefined, profile.connection_mode ?? 'normal');
       // Announce this fresh id to every other window (Phase 3 Task 6) — see
       // `setConnectionMeta`'s doc comment for why every connect path calls it.
@@ -1313,6 +1313,9 @@ function Workspace() {
       return id;
     } catch (e) {
       toast(t('toast.couldNotConnectToProfile', { name: profile.name, detail: describeConnectError(e, t) }), 'error');
+      // Refused when another window has changed the profile since this one read
+      // it (#371); read it again, so the next click connects.
+      setProfilesRefreshKey((k) => k + 1);
       return null;
     }
   };
@@ -4326,7 +4329,7 @@ function Workspace() {
           patchReconnectState(profileId, { busy: false });
           return;
         }
-        newId = await invoke<string>('connect_db', { uri, ssh: profile.ssh ?? null, oidc: profile.oidc ?? null, profileId: profile.id });
+        newId = await invoke<string>('connect_db', { uri, ssh: profile.ssh ?? null, oidc: profile.oidc ?? null, profileId: profile.id, savedUri: profile.uri });
         addActiveConnection(newId, profileName, profile.uri, profile.id, profile.color_tag ?? undefined, undefined, profile.connection_mode ?? 'normal');
         // Announce this fresh id to every other window (Phase 3 Task 6) —
         // see `setConnectionMeta`'s doc comment. Deliberately NOT called on

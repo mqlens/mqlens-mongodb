@@ -2114,6 +2114,67 @@ describe('the save offer cannot strand or misdescribe a connection (#369 review)
     await screen.findByTestId('connect-save-offer');
   });
 
+  // The backend holds the profile for a connect that names its stored URI, and
+  // refuses one that is out of date (#371).
+  describe('naming the saved server on connect (#371)', () => {
+    const saved = { id: 'profile-1', name: 'Mock DB 1', uri: 'mongodb://mock', ssh: null, color_tag: null, connection_mode: 'normal' };
+    const setup = (connect: () => Promise<string> = () => Promise.resolve('conn-1')) => {
+      const connects: any[] = [];
+      const saves: any[] = [];
+      let loads = 0;
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        if (cmd === 'load_connection_profiles') { loads += 1; return Promise.resolve([saved]); }
+        if (cmd === 'connect_db') { connects.push(args); return connect(); }
+        if (cmd === 'save_connection_profile') { saves.push(args); return Promise.resolve(); }
+        return Promise.reject(new Error(`Unhandled mock: ${cmd}`));
+      });
+      render(<ConnectionManager isOpen onClose={() => {}} onConnect={() => {}} activeConnections={[]} />);
+      return { connects, saves, loads: () => loads };
+    };
+
+    it('does so from the profile list', async () => {
+      const { connects } = setup();
+      fireEvent.click((await screen.findAllByText('Mock DB 1'))[0]);
+      fireEvent.click(screen.getByRole('button', { name: /^connect$/i }));
+      await waitFor(() => expect(connects).toHaveLength(1));
+      expect(connects[0]).toMatchObject({ profileId: 'profile-1', savedUri: 'mongodb://mock' });
+    });
+
+    it('does so from the editor only while the profile is untouched', async () => {
+      const { connects } = setup();
+      fireEvent.click((await screen.findAllByText('Mock DB 1'))[0]);
+      fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+      await screen.findByLabelText(/display name/i);
+      fireEvent.click(screen.getByTestId('editor-connect-btn'));
+      await waitFor(() => expect(connects).toHaveLength(1));
+      expect(connects[0].savedUri).toBe('mongodb://mock');
+    });
+
+    it('leaves it out for edited settings, whose save it would block', async () => {
+      const { connects, saves } = setup();
+      fireEvent.click((await screen.findAllByText('Mock DB 1'))[0]);
+      fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+      fireEvent.change(await screen.findByLabelText(/display name/i), { target: { value: 'Edited' } });
+      fireEvent.click(screen.getByTestId('editor-connect-btn'));
+      await screen.findByTestId('connect-save-offer');
+      expect(connects[0].savedUri).toBeNull();
+
+      // The save is where that connection becomes the profile's.
+      fireEvent.click(screen.getByTestId('connect-save-btn'));
+      await waitFor(() => expect(saves).toHaveLength(1));
+      expect(saves[0]).toMatchObject({ connectionId: 'conn-1', profile: { id: 'profile-1' } });
+    });
+
+    it('reloads the profiles after a refused connect, so the next one is current', async () => {
+      const { loads } = setup(() => Promise.reject('This connection was changed in another window.'));
+      fireEvent.click((await screen.findAllByText('Mock DB 1'))[0]);
+      const before = loads();
+      fireEvent.click(screen.getByRole('button', { name: /^connect$/i }));
+      expect(await screen.findByText(/changed in another window/)).toBeInTheDocument();
+      await waitFor(() => expect(loads()).toBe(before + 1));
+    });
+  });
+
   it('will not save onto a profile another window connected while the offer waited', async () => {
     const handleConnect = vi.fn();
     const calls: string[] = [];

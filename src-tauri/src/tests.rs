@@ -7606,6 +7606,158 @@ mod change_stream_tests {
         retiring.join().expect("retiring thread");
     }
 
+    // ---- a profile is held from connect to disconnect (#371) ----------------
+
+    mod profile_claims {
+        use crate::connections::{load_profiles_encrypted, save_profiles_encrypted, ConnectionProfile};
+        use crate::{claim_saved_profile, disconnect_db_impl, store_profile, AppState, ProfileClaim};
+        use std::path::PathBuf;
+
+        const KEY: [u8; 32] = [7; 32];
+        const OLD: &str = "mongodb://old-server:27017";
+        const NEW: &str = "mongodb://new-server:27017";
+
+        fn profile(uri: &str) -> ConnectionProfile {
+            ConnectionProfile {
+                id: "p1".to_string(),
+                name: "Prod".to_string(),
+                uri: uri.to_string(),
+                color_tag: None,
+                ssh: None,
+                mcp_enabled: true,
+                connection_mode: Default::default(),
+                oidc: None,
+            }
+        }
+
+        fn setup() -> (AppState, tempfile::TempDir, PathBuf) {
+            let state = AppState::new();
+            *state.vault_key.lock().unwrap() = Some(KEY);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("profiles.enc");
+            save_profiles_encrypted(&path, &KEY, &[profile(OLD)]).unwrap();
+            (state, dir, path)
+        }
+
+        fn stored_uri(path: &std::path::Path) -> String {
+            load_profiles_encrypted(path, &KEY).unwrap()[0].uri.clone()
+        }
+
+        #[test]
+        fn a_save_cannot_move_the_server_while_a_connect_is_in_flight() {
+            let (state, _dir, path) = setup();
+            let _claim = claim_saved_profile(&state, &path, "p1", OLD, None).unwrap();
+
+            let error = store_profile(&state, &path, &KEY, &mut profile(NEW), None).unwrap_err();
+
+            assert!(error.contains("open in another window"), "got: {error}");
+            assert_eq!(stored_uri(&path), OLD);
+        }
+
+        #[test]
+        fn a_rename_is_still_saved_while_a_connect_is_in_flight() {
+            let (state, _dir, path) = setup();
+            let _claim = claim_saved_profile(&state, &path, "p1", OLD, None).unwrap();
+            let mut renamed = profile(OLD);
+            renamed.name = "Renamed".to_string();
+
+            store_profile(&state, &path, &KEY, &mut renamed, None).unwrap();
+
+            assert_eq!(load_profiles_encrypted(&path, &KEY).unwrap()[0].name, "Renamed");
+        }
+
+        #[test]
+        fn a_failed_connect_lets_go_of_the_profile() {
+            let (state, _dir, path) = setup();
+            drop(claim_saved_profile(&state, &path, "p1", OLD, None).unwrap());
+
+            store_profile(&state, &path, &KEY, &mut profile(NEW), None).unwrap();
+
+            assert_eq!(stored_uri(&path), NEW);
+        }
+
+        /// `connect_db` has returned, but the frontend's `set_connection_meta`
+        /// has not arrived: the gap #384 left open.
+        #[tokio::test]
+        async fn a_connection_holds_its_profile_before_its_metadata_lands_and_until_disconnect() {
+            let (state, _dir, path) = setup();
+            let claim = claim_saved_profile(&state, &path, "p1", OLD, None).unwrap();
+            claim.hand_to("conn-1").unwrap();
+            assert!(state.connection_meta.lock().unwrap().is_empty());
+
+            assert!(store_profile(&state, &path, &KEY, &mut profile(NEW), None).is_err());
+
+            disconnect_db_impl(&state, "conn-1").await.unwrap();
+            store_profile(&state, &path, &KEY, &mut profile(NEW), None).unwrap();
+            assert_eq!(stored_uri(&path), NEW);
+        }
+
+        /// The other order: the save got in first, and this window still holds
+        /// the profile as it was.
+        #[test]
+        fn a_connect_with_an_outdated_server_is_refused_and_leaves_nothing_held() {
+            let (state, _dir, path) = setup();
+            store_profile(&state, &path, &KEY, &mut profile(NEW), None).unwrap();
+
+            let error = claim_saved_profile(&state, &path, "p1", OLD, None).err().expect("must be refused");
+
+            assert!(error.contains("changed in another window"), "got: {error}");
+            store_profile(&state, &path, &KEY, &mut profile(OLD), None).unwrap();
+        }
+
+        #[test]
+        fn an_equivalent_spelling_of_the_stored_server_still_connects() {
+            let (state, _dir, path) = setup();
+            save_profiles_encrypted(&path, &KEY, &[profile("mongodb://h:27017/?tls=true&retryWrites=true")]).unwrap();
+
+            assert!(claim_saved_profile(&state, &path, "p1", "mongodb://h:27017/?retryWrites=true&ssl=true", None).is_ok());
+        }
+
+        /// The MCP `connect` tool reads the profile itself, so it has to hold it
+        /// before that read.
+        #[tokio::test]
+        async fn an_agents_connect_holds_the_profile_until_its_metadata_lands() {
+            let (state, _dir, path) = setup();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            // Accepts and never answers, so the connect stays in flight.
+            let uri = format!("mongodb://127.0.0.1:{port}/?serverSelectionTimeoutMS=60000");
+            save_profiles_encrypted(&path, &KEY, &[profile(&uri)]).unwrap();
+
+            {
+                let connect = crate::mcp_tools::connect_impl(&state, &path, "p1");
+                tokio::pin!(connect);
+                tokio::select! {
+                    result = &mut connect => panic!("connect settled early: {result:?}"),
+                    accepted = listener.accept() => { accepted.unwrap(); }
+                }
+                assert!(store_profile(&state, &path, &KEY, &mut profile(NEW), None).is_err());
+            }
+            // Dropped mid-flight: nothing may stay held.
+            store_profile(&state, &path, &KEY, &mut profile(NEW), None).unwrap();
+        }
+
+        /// The editor tries edited settings, then saves them onto the profile:
+        /// from that write on, the trial connection is the profile's.
+        #[test]
+        fn saving_a_tried_connection_makes_it_hold_the_profile() {
+            let (state, _dir, path) = setup();
+            store_profile(&state, &path, &KEY, &mut profile(NEW), Some("conn-trial")).unwrap();
+
+            assert!(store_profile(&state, &path, &KEY, &mut profile(OLD), None).is_err());
+            assert_eq!(stored_uri(&path), NEW);
+        }
+
+        #[test]
+        fn one_window_letting_go_does_not_release_anothers_hold() {
+            let (state, _dir, path) = setup();
+            let _theirs = ProfileClaim::take(&state, "p1").unwrap();
+            drop(ProfileClaim::take(&state, "p1").unwrap());
+
+            assert!(store_profile(&state, &path, &KEY, &mut profile(NEW), None).is_err());
+        }
+    }
+
     // ---- save_connection_profile: don't retarget a live profile (#371) -----
 
     mod retarget_live_profile {
