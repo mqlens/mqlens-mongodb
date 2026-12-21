@@ -803,10 +803,13 @@ function Workspace() {
   // backend store as "new" ops, potentially clobbering a legitimate snapshot
   // a previous session already wrote before this GET resolves.
   const mirroringEnabledRef = useRef(false);
-  // Tab ids whose open_tab was never mirrored (toPersistedTab returned null
-  // — export/import tabs) or that were themselves rebound out of mirroring.
-  // close_tab/close_many/move_tab/rename_tab consult this so they never
-  // reference a tab id the backend has no record of.
+  // Tab ids the backend holds only as a placeholder: `toPersistedTab` returned
+  // null (export/import/generate tabs, and any tab on an unsaved connection),
+  // so their open_tab was mirrored without a tab model. The backend's layout
+  // tree has the id, its `tabs[]` does not, and the id never reaches disk.
+  // Every layout op on them is mirrored like any other tab's: a pane folds when
+  // its last tab leaves, so both trees must count the same tabs (#370). Only
+  // what needs a model (state patches, moving to another window) consults this.
   const unmirroredTabIdsRef = useRef(new Set<string>());
   // Guards `closeWorkspaceWindow()` (Phase 3 Task 5) against firing twice
   // for the same close: the remote-close reconciliation branch's own
@@ -1160,6 +1163,11 @@ function Workspace() {
     if (restoredRef.current) return;
     restoredRef.current = true;
     (async () => {
+      // Placeholder ids a previous renderer of this window left in the backend's
+      // tree. `toDisconnectedSnapshot` folds them out here; the backend is told
+      // to do the same below, or the two trees part at boot (#370).
+      let staleIds: string[] = [];
+      let keepsBootTabs = isMainWindow;
       try {
         const ws = await workspaceGet();
         // Guards against more than a bare `null`/absent snapshot — a
@@ -1178,7 +1186,13 @@ function Workspace() {
         }
         if (wsValid) {
           const snapshot = toDisconnectedSnapshot(ws, windowLabel());
+          const own = ws.windows.find((w) => w.id === windowLabel());
+          const modelIds = new Set(ws.tabs.map((t) => t.id));
+          staleIds = own
+            ? allTabIds({ root: own.splitTree, focusedPaneId: own.focusedPaneId }).filter((id) => !modelIds.has(id))
+            : [];
           if (snapshot.tabs.length > 0) {
+            keepsBootTabs = false;
             setTabs(snapshot.tabs as QueryTab[]);
             // Clear first: `hydrate` wholesale-replaces `tabs` (see the
             // "hydrate wins" note above), but the builder-state cache is a
@@ -1233,9 +1247,17 @@ function Workspace() {
             // explicitly so that effect fires.
             setTabs([]);
             dispatchLayout({ type: 'hydrate', layout: createInitialLayout([], null) });
+          } else {
+            // Main window with nothing of its own: the default Quick Start tab
+            // stands, but in the backend's tree. An emptied root pane keeps its
+            // id, and later splits mint theirs from it.
+            const bootLayout = allTabIds(layoutRef.current).reduce(
+              (l, tabId) => workspaceReducer(l, { type: 'open_tab', tabId }),
+              snapshot.layout
+            );
+            dispatchLayout({ type: 'hydrate', layout: bootLayout });
+            layoutRef.current = bootLayout;
           }
-          // Main window with nothing of its own: the default Quick Start
-          // state from this component's initializers stands as-is.
         }
       } catch {
         // workspace_get failing (corrupt file, IO error) is not fatal —
@@ -1265,6 +1287,22 @@ function Workspace() {
           // the next connections-changed broadcast still catches it up.
         }
         mirroringEnabledRef.current = true;
+        if (staleIds.length > 0) {
+          workspaceApply(actionToOp({ type: 'close_many', tabIds: staleIds }));
+        }
+        if (keepsBootTabs) {
+          // These opened before mirroring was on, so the backend has yet to
+          // hear of them. Left out, it would count one tab fewer in this pane
+          // and refuse a split the window goes through with (#370).
+          const connections = activeConnectionsRef.current;
+          for (const tabId of allTabIds(layoutRef.current)) {
+            const tab = tabsRef.current.find((x) => x.id === tabId);
+            if (!tab) continue;
+            const persisted = toPersistedTab(tab, connections.find((c) => c.id === tab.connectionId), undefined);
+            if (persisted === null) unmirroredTabIdsRef.current.add(tabId);
+            workspaceApply(actionToOp({ type: 'open_tab', tabId }, persisted, connections));
+          }
+        }
         if (isMainWindow) {
           // Recreates a real OS window per `windows[1..]` the snapshot above
           // just proved exist (main-window-only — a secondary window has no
@@ -2921,15 +2959,11 @@ function Workspace() {
   //     supplied (i.e. this call just created a brand-new frontend tab);
   //     reopening/refocusing an already-open tab omits it — the backend
   //     already has that tab's model. `toPersistedTab` returning null
-  //     (export/import) means this tab id must never exist in the backend
-  //     store at all — its open_tab is dropped entirely (sending it without
-  //     a tab payload would create a dangling backend layout entry) and the
-  //     id is tracked in `unmirroredTabIdsRef` so its later close/move/
-  //     rename mirrors are skipped consistently too. A move_tab of an
-  //     unmirrored tab is also skipped entirely — it only relocates that
-  //     one id, so skipping keeps the backend tree valid at the cost of
-  //     losing that tab's pane placement on restore, which is acceptable
-  //     since the tab itself was never going to be restored anyway.
+  //     (export/import) means the tab must not be restored, not that the
+  //     backend may ignore it: its open_tab goes without a tab payload, which
+  //     leaves a placeholder id in the backend's layout tree. Both trees then
+  //     hold the same tabs, so they split and fold alike (#370). See
+  //     `unmirroredTabIdsRef`; the backend drops placeholders when it saves.
   const dispatchWorkspace = (
     action: WorkspaceAction,
     options?: { tab?: QueryTab; rememberClosed?: boolean }
@@ -2954,7 +2988,10 @@ function Workspace() {
     // surfacing.
     if (action.type === 'open_tab') {
       const profileSpaceId = toProfileSpaceId(action.tabId, activeConnections);
-      const foreignWindow = lastWorkspaceRef.current?.windows.find(
+      // A placeholder is that window's own business (its export form cannot be
+      // shown from here), so only an id with a tab model counts as open there.
+      const hasModel = lastWorkspaceRef.current?.tabs.some((t) => t.id === profileSpaceId);
+      const foreignWindow = hasModel && lastWorkspaceRef.current?.windows.find(
         (w) =>
           w.id !== windowLabel() &&
           allTabIds({ root: w.splitTree, focusedPaneId: w.focusedPaneId }).includes(profileSpaceId)
@@ -3033,10 +3070,8 @@ function Workspace() {
     dispatchLayout(action);
 
     // Skip mirroring an action the frontend reducer itself no-opped on —
-    // e.g. `split_pane` moving a pane's only tab (reachable via unmirrored
-    // export/import tabs, which never get a backend-side pane to move out
-    // of). The reducer is pure and returns the SAME layout object reference
-    // for a no-op, so identity comparison is exact, no deep-equal needed.
+    // e.g. `split_pane` moving a pane's only tab. The reducer is pure and
+    // returns the SAME layout object reference for a no-op, so identity comparison is exact, no deep-equal needed.
     // React still sees the dispatch above (a harmless no-op there too) —
     // only the backend mirror is skipped: backend only sees ops the
     // frontend actually applied. `layoutRef.current` (not the `layout`
@@ -3084,11 +3119,8 @@ function Workspace() {
             ?? disconnectedProfileConnection(options.tab.connectionId);
           const builderState = tabBuilderStateCache.current.get(options.tab.id);
           const persisted = toPersistedTab(options.tab, conn, builderState);
-          if (persisted === null) {
-            unmirroredTabIdsRef.current.add(action.tabId);
-            return;
-          }
-          unmirroredTabIdsRef.current.delete(action.tabId);
+          if (persisted === null) unmirroredTabIdsRef.current.add(action.tabId);
+          else unmirroredTabIdsRef.current.delete(action.tabId);
           // Ordered on the tab, like the close below: reopening a collection
           // reuses its id, and this must not overtake the close of the tab that
           // had it (#326 review).
@@ -3098,7 +3130,6 @@ function Workspace() {
           );
           return;
         }
-        if (unmirroredTabIdsRef.current.has(action.tabId)) return;
         applyTabOp(
           [toProfileSpaceId(action.tabId, activeConnections)],
           actionToOp(action, undefined, activeConnections)
@@ -3113,10 +3144,7 @@ function Workspace() {
       // it, and the reopen behind the close (#326 review).
       case 'close_tab':
         cancelTabState(toProfileSpaceId(action.tabId, activeConnections));
-        if (unmirroredTabIdsRef.current.has(action.tabId)) {
-          unmirroredTabIdsRef.current.delete(action.tabId);
-          return;
-        }
+        unmirroredTabIdsRef.current.delete(action.tabId);
         applyTabOp(
           [toProfileSpaceId(action.tabId, activeConnections)],
           actionToOp(action, undefined, activeConnections)
@@ -3125,24 +3153,17 @@ function Workspace() {
       case 'close_many': {
         const closing = action.tabIds.map(id => toProfileSpaceId(id, activeConnections));
         cancelTabState(closing);
-        const tabIds = action.tabIds.filter(id => !unmirroredTabIdsRef.current.has(id));
         action.tabIds.forEach(id => unmirroredTabIdsRef.current.delete(id));
-        if (tabIds.length === 0) return;
-        applyTabOp(closing, actionToOp({ ...action, tabIds }, undefined, activeConnections));
+        applyTabOp(closing, actionToOp(action, undefined, activeConnections));
         return;
       }
-      case 'move_tab':
-        if (unmirroredTabIdsRef.current.has(action.tabId)) return;
-        workspaceApply(actionToOp(action, undefined, activeConnections));
-        return;
       // Ordered against both ids. A rename gives the tab a new id at once, so
       // its draft is mirrored under the new one while `rename_tab` is still on
       // its way: arriving first, that update finds no such tab and succeeds as
       // a no-op, and the rename then carries only the older draft — text lost
       // with nothing left pending to say so (#326 review).
       case 'rename_tab':
-        // The queued patch follows the tab, whether or not the rename itself is
-        // mirrored — an unmirrored tab can still have left one behind.
+        // The queued patch follows the tab.
         renameTabState(
           toProfileSpaceId(action.oldId, activeConnections),
           toProfileSpaceId(action.newId, activeConnections)
@@ -3150,7 +3171,6 @@ function Workspace() {
         if (unmirroredTabIdsRef.current.has(action.oldId)) {
           unmirroredTabIdsRef.current.delete(action.oldId);
           unmirroredTabIdsRef.current.add(action.newId);
-          return;
         }
         applyTabOp(
           [
@@ -4016,11 +4036,11 @@ function Workspace() {
           return;
         }
 
-        // IMPORTANT fix (review round 1): unmirrored tabs (export/import —
-        // `toPersistedTab` returns null for them, so they're NEVER sent to
-        // the backend and can never appear in ANY snapshot) must survive a
-        // hydrate. Captured from `layoutRef.current` (the last-committed
-        // local layout — refs stay fresh across this frozen listener,
+        // IMPORTANT fix (review round 1): unmirrored tabs (export/import) must
+        // survive a hydrate. The snapshot normally places them itself, as
+        // placeholders; one whose open_tab the backend has not applied yet is
+        // missing from it and is grafted back below. Captured from
+        // `layoutRef.current` (the last-committed local layout — refs stay fresh across this frozen listener,
         // renders keep it current) BEFORE hydrating, so each can be grafted
         // back into the pane it occupied.
         const unmirroredPlacements = tabsRef.current
@@ -4034,7 +4054,13 @@ function Workspace() {
         // connection, so a foreign tab whose profile is already connected
         // here renders live immediately instead of as a `profile:` banner.
         const foreignLayout: WorkspaceLayout = { root: winEntry.splitTree, focusedPaneId: winEntry.focusedPaneId };
-        const liveLayout = mapLayoutTabIds(foreignLayout, (id) => toLiveSpaceId(id, connections));
+        // A placeholder this window no longer has (its close is still on the
+        // way to the backend) has no tab to show, so it is folded out here too.
+        const placedModelIds = new Set(payload.workspace.tabs.map((t) => toLiveSpaceId(t.id, connections)));
+        const hydratedLayout = mapLayoutTabIds(foreignLayout, (id) => toLiveSpaceId(id, connections));
+        const liveLayout = allTabIds(hydratedLayout)
+          .filter((id) => !placedModelIds.has(id) && !tabsRef.current.some((t) => t.id === id))
+          .reduce((l, tabId) => workspaceReducer(l, { type: 'close_tab', tabId }), hydratedLayout);
         // `{mirror:false}`-equivalent: a raw hydrate, exactly like the
         // restore effect's own dispatch — never mirrored back to the
         // backend, which is where this tree just came from.
@@ -4046,11 +4072,11 @@ function Workspace() {
         // second `dispatchLayout` in this same synchronous callback is
         // applied by the reducer strictly AFTER the hydrate above, same as
         // any other same-tick multi-dispatch burst in this file), else the
-        // window's newly-focused pane. Raw `open_tab` (never mirrored —
-        // these tabs were never mirrored to begin with); `existing` inside
-        // the reducer is guaranteed null since the hydrated tree can never
-        // reference an id that was never sent to the backend.
+        // window's newly-focused pane. Raw `open_tab` (not mirrored: the
+        // tab's own open_tab is already on its way). Skipped for a tab the
+        // snapshot already places, which this would only steal focus for.
         for (const { tabId, paneId } of unmirroredPlacements) {
+          if (paneOfTab(liveLayout.root, tabId)) continue;
           const targetPaneId = findPane(liveLayout.root, paneId) ? paneId : liveLayout.focusedPaneId;
           dispatchLayout({ type: 'open_tab', tabId, paneId: targetPaneId });
         }
@@ -4061,10 +4087,9 @@ function Workspace() {
 
         // Leaving: local tabs this window's foreign tree no longer
         // references (moved/detached elsewhere) — EXCLUDING unmirrored
-        // tabs (IMPORTANT fix above: they never appear in ANY snapshot, so
-        // without this exclusion every export/import tab would look
-        // "leaving" on every single crossWindow event). `hydrate` above
-        // already replaced the whole tree (grafting unmirrored tabs back
+        // tabs (IMPORTANT fix above: a snapshot taken before their open_tab
+        // landed lacks them, and nothing but this window can close them).
+        // `hydrate` above already replaced the whole tree (grafting unmirrored tabs back
         // in), so there's nothing left to fold in the layout for the
         // REST of this set — just drop their now-orphaned entries from
         // `tabs[]` and the builder cache. Never mirrored: this window
@@ -4254,6 +4279,16 @@ function Workspace() {
           const removed = tabsRef.current.filter((t) => t.connectionId === local.id).map((t) => t.id);
           if (removed.length === 0) continue;
           const removedIds = new Set(removed);
+          // The window that disconnected closed its own tabs only, and nobody
+          // else knows this window's placeholders exist (#370).
+          const placeholders = removed.filter((id) => unmirroredTabIdsRef.current.has(id));
+          if (placeholders.length > 0) {
+            const connections = activeConnectionsRef.current;
+            applyTabOp(
+              placeholders.map((id) => toProfileSpaceId(id, connections)),
+              actionToOp({ type: 'close_many', tabIds: placeholders }, undefined, connections)
+            );
+          }
           removedIds.forEach((id) => {
             tabBuilderStateCache.current.delete(id);
             tabChatCache.current.delete(id);

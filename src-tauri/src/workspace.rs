@@ -1185,7 +1185,8 @@ pub fn load_from_file(path: &Path) -> Option<Workspace> {
 /// mid-`fs::write` left a corrupt file that `load_from_file` would then fail
 /// to parse (or fail `validate`) on every future boot, until the user
 /// deleted it by hand.
-/// The workspace as it goes to disk: every in-progress document edit dropped.
+/// The workspace as it goes to disk: every in-progress document edit dropped,
+/// and every tab that has no model.
 ///
 /// A draft has to be in the store for a tab to change window — the destination
 /// builds the tab from there — but it does not have to outlive the session, and
@@ -1197,16 +1198,34 @@ pub fn load_from_file(path: &Path) -> Option<Workspace> {
 /// So it lives in memory, where every window reads it, and stops there. A
 /// restart opens with no editors, exactly as before drafts travelled at all
 /// (#326 review).
-fn without_document_edits(ws: &Workspace) -> Workspace {
+///
+/// An export or import tab, or one on an unsaved connection, is in the layout
+/// tree only so that this tree and the window's split and fold alike (#370).
+/// Nothing could reopen it after a restart, and `validate` rejects a file that
+/// lists one id in two windows, which these may legitimately do.
+fn for_disk(ws: &Workspace) -> Workspace {
     let mut copy = ws.clone();
     for tab in &mut copy.tabs {
         tab.document_edit = None;
     }
+    let known: std::collections::HashSet<&str> = ws.tabs.iter().map(|t| t.id.as_str()).collect();
+    for win in &mut copy.windows {
+        let mut ids = Vec::new();
+        collect_tab_ids(&win.split_tree, &mut ids);
+        for id in ids.iter().filter(|id| !known.contains(id.as_str())) {
+            (win.split_tree, win.focused_pane_id) = close_tab(&win.split_tree, &win.focused_pane_id, id);
+        }
+    }
+    copy.windows.retain(|w| {
+        let mut ids = Vec::new();
+        collect_tab_ids(&w.split_tree, &mut ids);
+        w.id == "main" || !ids.is_empty()
+    });
     copy
 }
 
 pub fn save_to_file(path: &Path, ws: &Workspace) -> Result<(), String> {
-    let content = serde_json::to_string_pretty(&without_document_edits(ws))
+    let content = serde_json::to_string_pretty(&for_disk(ws))
         .map_err(|e| format!("Failed to serialize workspace: {}", e))?;
     let mut tmp_os = path.as_os_str().to_os_string();
     tmp_os.push(".tmp");
@@ -2912,7 +2931,7 @@ mod store {
                     active_tab_id: Some("a".into()),
                 },
             }],
-            tabs: vec![],
+            tabs: vec![model("a")],
         }
     }
 
@@ -2946,23 +2965,12 @@ mod store {
     fn save_to_file_keeps_document_edits_out_of_the_file() {
         let path = tmp_path("no-drafts-on-disk.json");
         let mut ws = sample_ws();
-        ws.tabs.push(TabModel {
-            id: "a".into(),
-            tab_type: "collection".into(),
-            profile_id: "p1".into(),
-            profile_name: "Profile 1".into(),
-            db: "mydb".into(),
-            collection: "mycoll".into(),
-            index_name: None,
-            last_query: Some(serde_json::json!({"filter": "{}"})),
-            last_aggregate: None,
-            builder_state: None,
-            document_edit: Some(serde_json::json!({
-                "id": "edit-1",
-                "mode": "edit",
-                "draft": "{\"ssn\":\"not for the disk\"}"
-            })),
-        });
+        ws.tabs[0].last_query = Some(serde_json::json!({"filter": "{}"}));
+        ws.tabs[0].document_edit = Some(serde_json::json!({
+            "id": "edit-1",
+            "mode": "edit",
+            "draft": "{\"ssn\":\"not for the disk\"}"
+        }));
 
         save_to_file(&path, &ws).unwrap();
         let raw = fs::read_to_string(&path).unwrap();
@@ -2979,6 +2987,64 @@ mod store {
         assert_eq!(loaded.tabs[0].document_edit, None);
         assert!(ws.tabs[0].document_edit.is_some());
 
+        let _ = fs::remove_file(&path);
+    }
+
+    fn model(id: &str) -> TabModel {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "type": "collection", "profileId": "p1", "profileName": "P", "db": "d", "collection": "c"
+        }))
+        .unwrap()
+    }
+
+    fn pane(id: &str, tab_ids: &[&str]) -> LayoutNode {
+        LayoutNode::Pane {
+            id: id.into(),
+            tab_ids: tab_ids.iter().map(|t| t.to_string()).collect(),
+            active_tab_id: tab_ids.last().map(|t| t.to_string()),
+        }
+    }
+
+    /// #370: an export tab sits in the layout tree without a tab model, so the
+    /// panes here match the window's. It ends with the session, though: the file
+    /// must hold no trace of it, nor a pane or window that held nothing else.
+    #[test]
+    fn save_to_file_leaves_out_tabs_that_have_no_model() {
+        let path = tmp_path("no-placeholders-on-disk.json");
+        let window = |id: &str, focused: &str, split_tree| WindowModel {
+            id: id.into(),
+            focused_pane_id: focused.into(),
+            split_tree,
+        };
+        let ws = Workspace {
+            revision: 5,
+            windows: vec![
+                window(
+                    "main",
+                    "pane-2",
+                    LayoutNode::Split {
+                        id: "split-1".into(),
+                        dir: "row".into(),
+                        ratio: 0.5,
+                        children: vec![pane("pane-1", &["a", "export.x"]), pane("pane-2", &["export.y"])],
+                    },
+                ),
+                // The same export open in a second window, which `validate`
+                // would take for a corrupt file.
+                window("win-1", "pane-1", pane("pane-1", &["export.x"])),
+                window("win-2", "pane-1", pane("pane-1", &["b", "export.x"])),
+            ],
+            tabs: vec![model("a"), model("b")],
+        };
+
+        save_to_file(&path, &ws).unwrap();
+
+        let loaded = load_from_file(&path).expect("the saved file must load");
+        assert_eq!(
+            loaded.windows,
+            vec![window("main", "pane-1", pane("pane-1", &["a"])), window("win-2", "pane-1", pane("pane-1", &["b"]))]
+        );
+        assert_eq!(loaded.tabs, ws.tabs);
         let _ = fs::remove_file(&path);
     }
 
@@ -3065,7 +3131,12 @@ mod store {
             apply_impl(
                 &state,
                 &path,
-                WorkspaceOp::OpenTab { tab_id: format!("t{i}"), pane_id: None, tab: None, window_id: "main".into() },
+                WorkspaceOp::OpenTab {
+                    tab_id: format!("t{i}"),
+                    pane_id: None,
+                    tab: Some(model(&format!("t{i}"))),
+                    window_id: "main".into(),
+                },
                 "main".into(),
             )
             .unwrap();
