@@ -3,6 +3,7 @@ import { screen, within } from '@testing-library/react';
 import { pickStageOperator, stageOperatorPicker } from '../../test/pipeline';
 import { renderWithProviders } from '../../test/render-with-providers';
 import { resetUpdateTabStateDebounce } from '../../workspace/workspaceStore';
+import { allPanes, workspaceReducer, type WorkspaceAction, type WorkspaceLayout } from '../../workspace/model';
 import App, { closedTabSnapshot, tabLabelFor, tabTooltipFor, type QueryTab } from '../../App';
 
 describe('collection tab labels', () => {
@@ -5062,6 +5063,199 @@ describe('App Component', () => {
     });
   });
 
+  // The backend's reducer is a port of `workspaceReducer` (golden vectors hold
+  // the two together), so replaying the ops this window mirrored gives the tree
+  // the backend holds. Its panes must match the ones on screen (#370).
+  describe('backend pane tree parity (#370)', () => {
+    type WireOp = Record<string, any>;
+    const toAction = (op: WireOp): WorkspaceAction | null => {
+      switch (op.type) {
+        case 'open_tab': return { type: 'open_tab', tabId: op.tab_id, paneId: op.pane_id };
+        case 'close_tab': return { type: 'close_tab', tabId: op.tab_id };
+        case 'close_many': return { type: 'close_many', tabIds: op.tab_ids };
+        case 'split_pane': return { type: 'split_pane', paneId: op.pane_id, dir: op.dir, side: op.side, moveTabId: op.move_tab_id };
+        case 'set_active': return { type: 'set_active', paneId: op.pane_id, tabId: op.tab_id };
+        case 'focus_pane': return { type: 'focus_pane', paneId: op.pane_id };
+        case 'rename_tab': return { type: 'rename_tab', oldId: op.old_id, newId: op.new_id };
+        case 'update_tab_state': return null;
+        default: throw new Error(`unhandled op ${op.type}`);
+      }
+    };
+
+    const EMPTY: WorkspaceLayout = { root: { kind: 'pane', id: 'pane-1', tabIds: [], activeTabId: null }, focusedPaneId: 'pane-1' };
+
+    const setup = async (options: { workspace?: any } = {}) => {
+      const ops: WireOp[] = [];
+      const calls: Array<{ cmd: string; args: any }> = [];
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        calls.push({ cmd, args });
+        if (cmd === 'workspace_apply') ops.push(args.op);
+        if (cmd === 'workspace_get') return Promise.resolve(options.workspace ?? null);
+        if (cmd === 'execute_mql_query') return Promise.resolve([JSON.stringify({ _id: '1', name: 'Ada' })]);
+        if (cmd === 'load_collection_queries') return Promise.resolve({ saved: [], history: [], default: null });
+        return Promise.resolve([]);
+      });
+      const { fireEvent, waitFor, act } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      await screen.findByTestId('mock-sidebar');
+      // Mirroring starts once the restore settles; this is its last call.
+      await waitFor(() => expect(calls.some((c) => c.cmd === 'spawn_saved_windows')).toBe(true));
+
+      const start: WorkspaceLayout = options.workspace
+        ? { root: options.workspace.windows[0].splitTree, focusedPaneId: options.workspace.windows[0].focusedPaneId }
+        : EMPTY;
+      const backendPanes = () => {
+        const layout = ops.map(toAction).reduce((l, a) => (a ? workspaceReducer(l, a) : l), start);
+        return allPanes(layout.root).map((p) => ({ id: `pane-${p.id}`, tabs: p.tabIds.length }));
+      };
+      const shownPanes = () =>
+        screen.getAllByTestId(/^pane-pane-/).map((el) => ({
+          id: el.getAttribute('data-testid'),
+          tabs: within(el).queryAllByRole('button', { name: /^Close / }).length,
+        }));
+      const expectParity = () => waitFor(() => expect(backendPanes()).toEqual(shownPanes()));
+      const palette = async (query: string, entry: string) => {
+        fireEvent.keyDown(window, { key: 'k', metaKey: true });
+        fireEvent.change(await screen.findByTestId('command-palette-input'), { target: { value: query } });
+        fireEvent.click(await screen.findByText(entry));
+      };
+      const openCollection = async () => {
+        fireEvent.click(screen.getByTestId('select-collection-btn'));
+        await screen.findByRole('button', { name: 'Close customers' });
+      };
+      const openExport = async () => {
+        await palette('Export Collection', 'Export Collection…');
+        await screen.findByRole('button', { name: 'Close Export: customers' });
+      };
+      const close = (label: string) => fireEvent.click(screen.getByRole('button', { name: `Close ${label}` }));
+      return { ops, calls, fireEvent, act, expectParity, shownPanes, palette, openCollection, openExport, close };
+    };
+
+    it('counts the Quick Start tab a fresh window opens with', async () => {
+      const app = await setup();
+      await app.expectParity();
+      await app.openCollection();
+      await app.palette('Split Right', 'Split Right');
+      expect(app.shownPanes()).toHaveLength(2);
+      await app.expectParity();
+    });
+
+    it('folds with the window when an export tab split into its own pane is closed', async () => {
+      const app = await setup();
+      await app.openCollection();
+      await app.openExport();
+      await app.palette('Split Right', 'Split Right');
+      expect(app.shownPanes()).toHaveLength(2);
+      await app.expectParity();
+
+      app.close('Export: customers');
+      expect(app.shownPanes()).toHaveLength(1);
+      await app.expectParity();
+    });
+
+    it('keeps a pane whose last persisted tab closes while an export tab is still in it', async () => {
+      const app = await setup();
+      await app.openCollection();
+      await app.palette('Split Right', 'Split Right');
+      await app.openExport();
+      app.close('customers');
+      expect(app.shownPanes()).toHaveLength(2);
+      await app.expectParity();
+    });
+
+    it('releases export tabs a previous renderer of this window left behind', async () => {
+      const app = await setup({
+        workspace: {
+          revision: 4,
+          windows: [{
+            id: 'main',
+            focusedPaneId: 'pane-2',
+            splitTree: {
+              kind: 'split', id: 'split-1', dir: 'row', ratio: 0.5,
+              children: [
+                { kind: 'pane', id: 'pane-1', tabIds: ['settings'], activeTabId: 'settings' },
+                { kind: 'pane', id: 'pane-2', tabIds: ['export.profile:p1.sales_db.customers'], activeTabId: 'export.profile:p1.sales_db.customers' },
+              ],
+            },
+          }],
+          tabs: [{ id: 'settings', type: 'settings', profileId: '', profileName: '', db: '', collection: '' }],
+        },
+      });
+      expect(app.shownPanes()).toHaveLength(1);
+      await app.expectParity();
+    });
+
+    it('keeps the pane ids of an emptied tree when Quick Start fills it', async () => {
+      const app = await setup({
+        workspace: {
+          revision: 4,
+          windows: [{ id: 'main', focusedPaneId: 'pane-3', splitTree: { kind: 'pane', id: 'pane-3', tabIds: [], activeTabId: null } }],
+          tabs: [],
+        },
+      });
+      await app.expectParity();
+    });
+
+    it('leaves Quick Start to the other window that already has it', async () => {
+      const app = await setup({
+        workspace: {
+          revision: 4,
+          windows: [
+            { id: 'main', focusedPaneId: 'pane-1', splitTree: { kind: 'pane', id: 'pane-1', tabIds: [], activeTabId: null } },
+            { id: 'win-1', focusedPaneId: 'pane-1', splitTree: { kind: 'pane', id: 'pane-1', tabIds: ['quickstart'], activeTabId: 'quickstart' } },
+          ],
+          tabs: [{ id: 'quickstart', type: 'quickstart', profileId: '', profileName: '', db: '', collection: '' }],
+        },
+      });
+      // One tab id in two windows makes the saved workspace invalid, and the
+      // next launch would drop all of it.
+      expect(app.ops.filter((op) => op.type === 'open_tab')).toEqual([]);
+      expect(app.shownPanes()).toEqual([{ id: 'pane-pane-1', tabs: 0 }]);
+      // Focusing it would spawn it a second time: `spawn_saved_windows` is
+      // already recreating that window.
+      expect(app.calls.some((c) => c.cmd === 'focus_window')).toBe(false);
+      await app.expectParity();
+    });
+
+    it('still opens an export tab that another window also has open', async () => {
+      const app = await setup();
+      await app.openCollection();
+      await app.openExport();
+      const exportId = app.ops.find((op) => op.type === 'open_tab' && !op.tab)?.tab_id;
+      expect(exportId).toBeTruthy();
+      app.close('Export: customers');
+      await app.act(async () => {
+        fireMockEvent('workspace-changed', {
+          revision: 50,
+          origin: 'win-1',
+          crossWindow: false,
+          workspace: {
+            revision: 50,
+            windows: [
+              { id: 'main', focusedPaneId: 'pane-1', splitTree: { kind: 'pane', id: 'pane-1', tabIds: [], activeTabId: null } },
+              { id: 'win-1', focusedPaneId: 'pane-1', splitTree: { kind: 'pane', id: 'pane-1', tabIds: [exportId], activeTabId: exportId } },
+            ],
+            tabs: [],
+          },
+        });
+      });
+      await app.openExport();
+      expect(app.calls.some((c) => c.cmd === 'focus_window')).toBe(false);
+    });
+
+    it('releases export tabs when another window disconnects their connection', async () => {
+      const app = await setup();
+      const live = [{ id: 'conn-1', profileId: 'p1', name: 'Prod' }];
+      await app.act(async () => { fireMockEvent('connections-changed', { connections: live }); });
+      await app.openCollection();
+      await app.openExport();
+      app.close('customers');
+      await app.act(async () => { fireMockEvent('connections-changed', { connections: [] }); });
+      expect(screen.queryByRole('button', { name: 'Close Export: customers' })).not.toBeInTheDocument();
+      await app.expectParity();
+    });
+  });
+
   describe('cross-window connection + pref coherence (Phase 3 Task 6)', () => {
     it('(a1) a quick-connect from the Quick Start pane calls set_connection_meta for the fresh id', async () => {
       const calls: any[] = [];
@@ -5091,6 +5285,50 @@ describe('App Component', () => {
           ),
         ).toBe(true);
       });
+    });
+
+    it('names the saved server on quick connect, and re-reads the profiles when that is refused (#371)', async () => {
+      const calls: any[] = [];
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        calls.push({ cmd, args });
+        if (cmd === 'load_connection_profiles') {
+          return Promise.resolve([{ id: 'p1', name: 'Prod Cluster', uri: 'mongodb://prod', ssh: null }]);
+        }
+        if (cmd === 'connect_db') return Promise.reject('This connection was changed in another window.');
+        return Promise.resolve([]);
+      });
+      const { fireEvent, waitFor } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      const card = await screen.findByTestId('conn-card-p1');
+      const loads = () => calls.filter((c) => c.cmd === 'load_connection_profiles').length;
+      const before = loads();
+      fireEvent.click(card);
+      await waitFor(() => expect(loads()).toBeGreaterThan(before));
+      expect(calls.find((c) => c.cmd === 'connect_db').args).toMatchObject({ profileId: 'p1', savedUri: 'mongodb://prod' });
+    });
+
+    it('names the saved server when a reconnect banner connects (#371)', async () => {
+      const calls: any[] = [];
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        calls.push({ cmd, args });
+        if (cmd === 'workspace_get') {
+          return Promise.resolve({
+            revision: 1,
+            windows: [{ id: 'main', focusedPaneId: 'pane-1', splitTree: { kind: 'pane', id: 'pane-1', tabIds: ['profile:p1.sales_db.customers'], activeTabId: 'profile:p1.sales_db.customers' } }],
+            tabs: [{ id: 'profile:p1.sales_db.customers', type: 'collection', profileId: 'p1', profileName: 'Prod Cluster', db: 'sales_db', collection: 'customers' }],
+          });
+        }
+        if (cmd === 'load_connection_profiles') {
+          return Promise.resolve([{ id: 'p1', name: 'Prod Cluster', uri: 'mongodb://prod', ssh: null }]);
+        }
+        if (cmd === 'connect_db') return Promise.resolve('live-1');
+        return Promise.resolve([]);
+      });
+      const { fireEvent, waitFor } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      fireEvent.click((await screen.findAllByRole('button', { name: /Reconnect Prod Cluster/ }))[0]);
+      await waitFor(() => expect(calls.some((c) => c.cmd === 'connect_db')).toBe(true));
+      expect(calls.find((c) => c.cmd === 'connect_db').args).toMatchObject({ profileId: 'p1', savedUri: 'mongodb://prod' });
     });
 
     it('(a2) connecting via the ConnectionManager dialog calls set_connection_meta for the fresh id', async () => {

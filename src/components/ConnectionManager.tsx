@@ -1101,6 +1101,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
       if (list && list.length > 0 && !selectedId) {
         setSelectedId(list[0].id);
       }
+      return list;
     } catch (err) {
       console.error('Failed to load profiles', err);
     }
@@ -1135,19 +1136,15 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     setShowEditDialog(true);
   };
 
-  const handleEditClick = (profileId: string) => {
-    const profile = profiles.find(p => p.id === profileId);
-    if (!profile) return;
-    
-    setEditMode('edit');
-
+  /** The form as it opens on a saved profile. */
+  const editorStateFor = (profile: ConnectionProfile): typeof BLANK_CONN => {
     // Extract structured fields so the form is editable for standalone/replicaSet.
     const parsed = parseUriIntoFields(profile.uri);
 
     // Restore structured SSH config persisted with the profile.
     const sshFields = profile.ssh ? sshEditorFields(profile.ssh) : {};
 
-    const opened = {
+    return {
       ...BLANK_CONN,
       name: profile.name,
       uri: profile.uri,
@@ -1164,6 +1161,14 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
       oidcRememberLogin: profile.oidc?.remember_login ?? false,
       ...sshFields,
     };
+  };
+
+  const handleEditClick = (profileId: string) => {
+    const profile = profiles.find(p => p.id === profileId);
+    if (!profile) return;
+
+    setEditMode('edit');
+    const opened = editorStateFor(profile);
     setEditorState(opened);
 
     setError(null);
@@ -1269,7 +1274,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
    * leave the editor open.
    */
   const persistEditorProfile = async (
-    tested?: { uri: string; ssh: SshConfig | null; state: typeof BLANK_CONN },
+    tested?: { connId: string; uri: string; ssh: SshConfig | null; state: typeof BLANK_CONN },
   ): Promise<ConnectionProfile | null> => {
     if (!editorState.name.trim()) {
       setError(t('errors.displayNameRequired'));
@@ -1297,7 +1302,8 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
 
     setLoading(true);
     try {
-      await invoke('save_connection_profile', { profile });
+      // The tried connection holds the profile from this write on (#371).
+      await invoke('save_connection_profile', { profile, connectionId: tested?.connId ?? null });
 
       // Update profile folder mapping
       const updatedMap = { ...profileFolderMap, [id]: editorState.folder };
@@ -1377,7 +1383,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     setError(null);
     setConnectLoginId(loginId);
     try {
-      const connId = await invoke<string>('connect_db', { uri: connectUri, ssh, oidc, loginId, profileId: saved?.id ?? null });
+      const connId = await invoke<string>('connect_db', { uri: connectUri, ssh, oidc, loginId, profileId: saved?.id ?? null, savedUri: existing?.uri ?? null });
       handedOverRef.current = null;
       // The editor was dismissed while this was in flight. There is no longer a
       // surface to offer the connection on, and `pendingSave` set now would be
@@ -1454,6 +1460,17 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
       });
     } catch (err: any) {
       if (attempt === connectAttemptRef.current) setConnectError(connectErrorText(err));
+      if (existing) {
+        // Refused when another window has changed the profile (#371). Show its
+        // current settings, so the next Connect is made on those.
+        const fresh = (await loadProfiles())?.find((p) => p.id === existing.id);
+        if (fresh && attempt === connectAttemptRef.current) {
+          const opened = editorStateFor(fresh);
+          const untouched = pristineEditorRef.current;
+          pristineEditorRef.current = JSON.stringify(opened);
+          setEditorState((prev) => (JSON.stringify(prev) === untouched ? opened : prev));
+        }
+      }
     } finally {
       // Only the attempt that is still current may release the button. An
       // abandoned one clearing it would re-enable Connect while the NEW attempt
@@ -1564,6 +1581,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
       return;
     }
     const profile = await persistEditorProfile({
+      connId: pendingSave.connId,
       uri: pendingSave.uri,
       ssh: pendingSave.ssh,
       state: pendingSave.state,
@@ -1571,13 +1589,11 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     if (!profile) return;
 
     // Checked once more, because the write above is asynchronous and another
-    // window can take the profile during it. This does NOT close the race — the
-    // profile has already been overwritten by the time we get here, and only
-    // the backend could hold it for the whole operation. What it prevents is
-    // the worse half: handing over a connection that `addActiveConnection`
-    // drops as a duplicate, which would leave this session live, unreachable
-    // and invisible. Releasing it instead keeps the backend honest (#369
-    // review; the reservation itself is filed separately).
+    // window can take the profile during it. The profile itself is safe: the
+    // backend refuses a save that would move the server of one that is open or
+    // being connected (#371). What this prevents is handing over a connection
+    // that `addActiveConnection` drops as a duplicate, which would leave this
+    // session live, unreachable and invisible (#369 review).
     if (activeConnectionsRef.current.some((c) => c.profileId === profile.id)) {
       void invoke('disconnect_db', { id: pendingSave.connId }).catch(() => {});
       setPendingSave(null);
@@ -1651,10 +1667,13 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     setError(null);
     setConnectLoginId(loginId);
     try {
-      const connId = await invoke<string>('connect_db', { uri, ssh: profile.ssh ?? null, oidc: profile.oidc ?? null, loginId, profileId: profile.id });
+      const connId = await invoke<string>('connect_db', { uri, ssh: profile.ssh ?? null, oidc: profile.oidc ?? null, loginId, profileId: profile.id, savedUri: profile.uri });
       onConnect(connId, profile.name, profile.uri, profile.id, profile.color_tag ?? undefined, profile.connection_mode ?? 'normal');
     } catch (err: any) {
       setError(describeConnectError(err, t));
+      // Refused when another window has changed the profile since this list was
+      // read (#371).
+      void loadProfiles();
     } finally {
       setLoading(false);
       setConnectLoginId(null);
