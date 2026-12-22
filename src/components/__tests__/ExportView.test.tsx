@@ -417,7 +417,7 @@ describe('ExportView', () => {
     });
     const filterInput = screen.getByTestId('query-filter-input') as HTMLTextAreaElement;
     expect(filterInput.value).toBe('{"tier":"gold"}');
-    expect(screen.getByText('1,234 matching documents')).toBeInTheDocument();
+    expect(screen.getByText(`${(1234).toLocaleString()} matching documents`)).toBeInTheDocument();
 
     fireEvent.change(filterInput, { target: { value: '{"tier":"silver"}' } });
     fireEvent.click(screen.getByTestId('export-filtered-btn'));

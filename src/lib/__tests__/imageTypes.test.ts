@@ -10,7 +10,7 @@ import { ACCEPTED_IMAGE_TYPES, MAX_IMAGE_BYTES } from '@/components/AIChatPanel'
 describe('accepted image types', () => {
   it('matches the backend allowlist exactly', () => {
     const rust = readFileSync('src-tauri/src/ai.rs', 'utf8');
-    const line = rust.split('\n').find((l) => l.includes('ALLOWED_IMAGE_TYPES'));
+    const line = rust.split(/\r?\n/).find((l) => l.includes('ALLOWED_IMAGE_TYPES'));
     expect(line, 'ALLOWED_IMAGE_TYPES not found in src-tauri/src/ai.rs').toBeTruthy();
     const backend = [...line!.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     expect([...ACCEPTED_IMAGE_TYPES].sort()).toEqual([...backend].sort());
@@ -18,7 +18,7 @@ describe('accepted image types', () => {
 
   it('matches the backend size cap', () => {
     const rust = readFileSync('src-tauri/src/ai.rs', 'utf8');
-    const line = rust.split('\n').find((l) => l.includes('MAX_IMAGE_BYTES'));
+    const line = rust.split(/\r?\n/).find((l) => l.includes('MAX_IMAGE_BYTES'));
     expect(line, 'MAX_IMAGE_BYTES not found in src-tauri/src/ai.rs').toBeTruthy();
     // e.g. `pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;`
     const expr = line!.slice(line!.indexOf('=') + 1).replace(/[;].*$/, '').trim();

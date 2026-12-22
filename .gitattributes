@@ -4,3 +4,7 @@
 src-tauri/proto/** text eol=lf
 src-tauri/src/server/pb/mqlens/** text eol=lf linguist-generated=true
 src-tauri/src/server/testdata/** text eol=lf
+
+# Vitest rewrites snapshots with LF, so a CRLF checkout shows them as modified
+# after every test run on Windows.
+*.snap text eol=lf
