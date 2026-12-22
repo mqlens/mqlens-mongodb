@@ -124,6 +124,30 @@ describe('addFilterCondition', () => {
       .toEqual({ status: { $ne: 'active' } });
   });
 
+  it('turns a date equality round when the same date is excluded, from any view', () => {
+    const d = new Date('2024-01-02T03:04:05Z');
+    const canonicalDate = { $date: { $numberLong: String(d.getTime()) } };
+    const relaxedDate = { $date: '2024-01-02T03:04:05Z' };
+    // The Tree and JSON views hand over a Date, the Table view canonical
+    // Extended JSON; the query text reads back in relaxed form.
+    for (const clicked of [d, canonicalDate]) {
+      const eq = addFilterCondition('', 'at', clicked, 'eq');
+      const ne = addFilterCondition(eq, 'at', clicked, 'ne');
+      expect(Object.keys(run(ne).at)).toEqual(['$ne']);
+      expect(run(ne)).toEqual(run(addFilterCondition('', 'at', clicked, 'ne')));
+      // Excluding it again adds nothing.
+      expect(run(addFilterCondition(ne, 'at', clicked, 'ne'))).toEqual(run(ne));
+    }
+    // Typed by hand in relaxed form, the same date is still recognised.
+    expect(Object.keys(run(addFilterCondition(`{ at: ${JSON.stringify(relaxedDate)} }`, 'at', d, 'ne')).at)).toEqual(['$ne']);
+    // A second date joins a $nin once, however often it is excluded.
+    const d2 = new Date('2025-06-07T08:09:10Z');
+    let text = addFilterCondition('', 'at', d, 'ne');
+    text = addFilterCondition(text, 'at', d2, 'ne');
+    expect(run(addFilterCondition(text, 'at', d2, 'ne'))).toEqual(run(text));
+    expect(run(text).at.$nin).toHaveLength(2);
+  });
+
   it('adds the exclusion beside other operators on the field', () => {
     expect(run(addFilterCondition('{ age: { $gt: 18 } }', 'age', 30, 'ne')))
       .toEqual({ age: { $gt: 18, $ne: 30 } });

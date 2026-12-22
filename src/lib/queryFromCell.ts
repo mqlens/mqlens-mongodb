@@ -108,7 +108,18 @@ function print(doc: QueryDoc): string {
   };
   return Object.keys(doc).length ? show(doc) : '';
 }
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+/** A value in canonical Extended JSON. The query text reads back dates in
+ *  relaxed form (`{ $date: "…Z" }`) while a clicked cell arrives canonical
+ *  (`{ $date: { $numberLong: "…" } }`), so both sides are brought to one form
+ *  before they are compared. */
+function canonical(value: unknown): unknown {
+  try {
+    return (EJSON.serialize(EJSON.deserialize({ v: value } as QueryDoc), { relaxed: false }) as QueryDoc).v;
+  } catch {
+    return value;
+  }
+}
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 
 // A field may be named like something every object inherits (`constructor`,
 // `toString`, `__proto__`). Reading it plainly would find the inherited member
