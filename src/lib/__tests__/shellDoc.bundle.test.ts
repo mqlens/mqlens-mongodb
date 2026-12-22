@@ -54,7 +54,10 @@ describe('shellDoc, bundled and minified', () => {
       ].join('\n')
     );
 
-    await run('npx', ['vite', 'build', '--config', path.join(dir, 'vite.config.mjs'), '--logLevel', 'error'], {
+    // Vite's own entry rather than `npx`, which is `npx.cmd` on Windows and
+    // cannot be spawned without a shell.
+    const vite = path.join(root, 'node_modules/vite/bin/vite.js');
+    await run(process.execPath, [vite, 'build', '--config', path.join(dir, 'vite.config.mjs'), '--logLevel', 'error'], {
       cwd: root,
       timeout: 180_000,
     });

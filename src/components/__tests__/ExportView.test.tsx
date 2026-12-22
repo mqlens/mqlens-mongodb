@@ -417,7 +417,11 @@ describe('ExportView', () => {
     });
     const filterInput = screen.getByTestId('query-filter-input') as HTMLTextAreaElement;
     expect(filterInput.value).toBe('{"tier":"gold"}');
-    expect(screen.getByText('1,234 matching documents')).toBeInTheDocument();
+    // Some locales group digits with a non-breaking space, which the default
+    // normalizer would collapse in the rendered text only.
+    expect(
+      screen.getByText(`${(1234).toLocaleString()} matching documents`, { normalizer: (text) => text }),
+    ).toBeInTheDocument();
 
     fireEvent.change(filterInput, { target: { value: '{"tier":"silver"}' } });
     fireEvent.click(screen.getByTestId('export-filtered-btn'));

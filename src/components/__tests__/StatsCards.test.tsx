@@ -46,7 +46,7 @@ describe('DbStatsCard', () => {
 
     expect(card).toHaveTextContent('Database:');
     expect(card).toHaveTextContent('sales_db');
-    expect(card).toHaveTextContent('12,345');
+    expect(card.textContent).toContain((12_345).toLocaleString());
     expect(card).toHaveTextContent('6 MB'); // dataSize
     expect(card).toHaveTextContent('9'); // indexes
   });
@@ -78,7 +78,7 @@ describe('CollStatsCard', () => {
 
     expect(card).toHaveTextContent('Collection:');
     expect(card).toHaveTextContent('sales_db.orders');
-    expect(card).toHaveTextContent('42,123');
+    expect(card.textContent).toContain((42_123).toLocaleString());
     expect(card.textContent).not.toMatch(/Capped/);
   });
 
