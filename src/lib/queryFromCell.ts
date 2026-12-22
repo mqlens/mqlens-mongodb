@@ -111,10 +111,11 @@ function print(doc: QueryDoc): string {
 /** A value in canonical Extended JSON. The query text reads back dates in
  *  relaxed form (`{ $date: "…Z" }`) while a clicked cell arrives canonical
  *  (`{ $date: { $numberLong: "…" } }`), so both sides are brought to one form
- *  before they are compared. */
+ *  before they are compared. Numbers keep their BSON type on the way, so a
+ *  NumberLong past 2^53 is not rounded into another one. */
 function canonical(value: unknown): unknown {
   try {
-    return (EJSON.serialize(EJSON.deserialize({ v: value } as QueryDoc), { relaxed: false }) as QueryDoc).v;
+    return (EJSON.serialize(EJSON.deserialize({ v: value } as QueryDoc, { relaxed: false }), { relaxed: false }) as QueryDoc).v;
   } catch {
     return value;
   }

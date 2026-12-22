@@ -148,6 +148,14 @@ describe('addFilterCondition', () => {
     expect(run(text).at.$nin).toHaveLength(2);
   });
 
+  it('tells apart large NumberLongs that differ only past 2^53 when excluding them', () => {
+    let text = addFilterCondition('', 'n', { $numberLong: '9007199254740992' }, 'ne');
+    text = addFilterCondition(text, 'n', { $numberLong: '9007199254740993' }, 'ne');
+    expect(text).toContain('"$nin" : [ NumberLong("9007199254740992"), NumberLong("9007199254740993") ]');
+    // The same one again adds nothing.
+    expect(addFilterCondition(text, 'n', { $numberLong: '9007199254740993' }, 'ne')).toBe(text);
+  });
+
   it('adds the exclusion beside other operators on the field', () => {
     expect(run(addFilterCondition('{ age: { $gt: 18 } }', 'age', 30, 'ne')))
       .toEqual({ age: { $gt: 18, $ne: 30 } });
