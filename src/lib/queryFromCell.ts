@@ -120,7 +120,27 @@ function canonical(value: unknown): unknown {
     return value;
   }
 }
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+/** MongoDB compares numbers by value whatever their type, so `5`,
+ *  `NumberLong("5")` and `5.0` are one value. Each canonical number wrapper
+ *  becomes its exact value: an integer as its digits (so large NumberLongs
+ *  stay apart), anything else as the double it is. */
+function numbersByValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(numbersByValue);
+  if (!value || typeof value !== 'object') return value;
+  const o = value as Record<string, unknown>;
+  const keys = Object.keys(o);
+  if (keys.length === 1 && typeof o[keys[0]] === 'string') {
+    const digits = o[keys[0]] as string;
+    if (keys[0] === '$numberInt' || keys[0] === '$numberLong') return { $number: BigInt(digits).toString() };
+    if (keys[0] === '$numberDouble') {
+      const n = Number(digits);
+      return { $number: Number.isInteger(n) ? BigInt(n).toString() : String(n) };
+    }
+  }
+  return Object.fromEntries(keys.map((k) => [k, numbersByValue(o[k])]));
+}
+const same = (a: unknown, b: unknown): boolean =>
+  JSON.stringify(numbersByValue(canonical(a))) === JSON.stringify(numbersByValue(canonical(b)));
 
 // A field may be named like something every object inherits (`constructor`,
 // `toString`, `__proto__`). Reading it plainly would find the inherited member

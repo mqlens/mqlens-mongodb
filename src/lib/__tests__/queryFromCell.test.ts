@@ -156,6 +156,18 @@ describe('addFilterCondition', () => {
     expect(addFilterCondition(text, 'n', { $numberLong: '9007199254740993' }, 'ne')).toBe(text);
   });
 
+  it('treats numbers of different types but the same value as one value, as MongoDB does', () => {
+    // A typed 5 and a clicked NumberLong("5") are the same value.
+    expect(Object.keys(run(addFilterCondition('{ n: 5 }', 'n', { $numberLong: '5' }, 'ne')).n)).toEqual(['$ne']);
+    expect(Object.keys(run(addFilterCondition('{ n: NumberLong("5") }', 'n', 5, 'ne')).n)).toEqual(['$ne']);
+    expect(Object.keys(run(addFilterCondition('{ n: 5 }', 'n', { $numberDouble: '5.0' }, 'ne')).n)).toEqual(['$ne']);
+    // Excluded once, it is not added again in another type.
+    const text = addFilterCondition('', 'n', 5, 'ne');
+    expect(run(addFilterCondition(text, 'n', { $numberLong: '5' }, 'ne'))).toEqual(run(text));
+    // Different values stay apart.
+    expect(Object.keys(run(addFilterCondition('{ n: 5 }', 'n', { $numberDouble: '5.5' }, 'ne')).n)).toEqual(['$eq', '$ne']);
+  });
+
   it('adds the exclusion beside other operators on the field', () => {
     expect(run(addFilterCondition('{ age: { $gt: 18 } }', 'age', 30, 'ne')))
       .toEqual({ age: { $gt: 18, $ne: 30 } });
