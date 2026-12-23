@@ -14,8 +14,14 @@ const setField = (page: Page, testId: string, text: string) => setEditorText(pag
 const jsonLine = (page: Page, text: string) => view(page).locator('[data-json-line]').filter({ hasText: text }).first();
 
 async function fromCell(page: Page, cellText: string, entry: string): Promise<void> {
-  await view(page).getByText(cellText, { exact: true }).first().click({ button: 'right' });
-  await menu(page).getByText(entry, { exact: true }).click();
+  // A right-click that lands while the view is still being replaced (seen in
+  // WebKit after switching to the table) opens no menu, so try it again.
+  const item = menu(page).getByText(entry, { exact: true });
+  await expect(async () => {
+    if (!(await item.isVisible())) await view(page).getByText(cellText, { exact: true }).first().click({ button: 'right' });
+    await expect(item).toBeVisible({ timeout: 2000 });
+  }).toPass({ timeout: 30000 });
+  await item.click();
 }
 
 test.describe('A result cell sent to the query', () => {
