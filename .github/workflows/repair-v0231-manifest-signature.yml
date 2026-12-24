@@ -1,0 +1,51 @@
+name: Repair MQLens v0.23.1 manifest signature
+on:
+  push:
+    branches: [fix/repair-v0.23.1-manifest-signature]
+    paths: [.github/workflows/repair-v0231-manifest-signature.yml]
+permissions:
+  contents: write
+concurrency: repair-v0231-manifest-signature
+jobs:
+  repair:
+    if: github.repository == 'mqlens/mqlens-mongodb' && github.ref == 'refs/heads/fix/repair-v0.23.1-manifest-signature'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify and replace only latest.json.asc
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          export GNUPGHOME="$work/gnupg"
+          mkdir "$GNUPGHOME"
+          trap 'gpgconf --kill gpg-agent >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+          cd "$work"
+          repo=mqlens/mqlens-mongodb
+          tag=mqlens-v0.23.1
+          key=8E10C09D1FEC8C8F90B1DB7E5804664906E7D373
+          gh release download "$tag" --repo "$repo" -p latest.json -p latest.json.asc
+          echo 'e035fe3a15af4079eaa119d86c358b3b792de4378365c1e2b30d540ac3d9ae09  latest.json' | sha256sum -c
+          printf '%s' "${GPG_PRIVATE_KEY:?Signing key not configured}" | base64 --decode | gpg --batch --import
+          unset GPG_PRIVATE_KEY
+          if gpg --batch --status-fd 1 --verify latest.json.asc latest.json 2>/dev/null | grep -F "[GNUPG:] VALIDSIG $key "; then
+            exit 0
+          fi
+          echo '42197970d7c5698008b75b86838bdea9d2c5d0855f57ad3bed909395e1fbd9d3  latest.json.asc' | sha256sum -c
+          mkdir replacement
+          printf '%s\n' "$GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --local-user "$key!" --armor --detach-sign --output replacement/latest.json.asc latest.json
+          unset GPG_PASSPHRASE
+          gpg --batch --verify replacement/latest.json.asc latest.json
+          mkdir before published
+          gh release download "$tag" --repo "$repo" -p latest.json -p latest.json.asc --dir before
+          cmp latest.json before/latest.json
+          cmp latest.json.asc before/latest.json.asc
+          gh release upload "$tag" --repo "$repo" replacement/latest.json.asc --clobber
+          gh release download "$tag" --repo "$repo" -p latest.json -p latest.json.asc --dir published
+          cmp latest.json published/latest.json
+          gpg --batch --verify published/latest.json.asc published/latest.json
