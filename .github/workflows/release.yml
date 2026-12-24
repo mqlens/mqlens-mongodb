@@ -410,7 +410,13 @@ jobs:
   # verify authenticity (`gpg --verify file.asc file`). Activates automatically
   # once the GPG_PRIVATE_KEY secret is set; otherwise it's a no-op.
   sign-artifacts:
-    needs: [version, build]
+    # Wait until the detached signatures can cover the final published bytes.
+    # The dev updater manifest lives on dev-channel, not this run's tag.
+    needs: [version, build, updater-manifest, sign-windows]
+    if: >-
+      ${{ !cancelled() && needs.version.outputs.release == 'true'
+          && needs.build.result == 'success' && needs.sign-windows.result == 'success'
+          && (github.ref_name != 'main' || needs.updater-manifest.result == 'success') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
