@@ -30,6 +30,8 @@ export const QuickStartConnectionList: React.FC<QuickStartConnectionListProps> =
   // Re-read whenever the groups change (a reload or a connect elsewhere).
   const lastConnected = useMemo(() => readLastConnected(), [groups]);
 
+  const toggle = (folderId: string, open: boolean) => setCollapsed((c) => ({ ...c, [folderId]: open }));
+
   const row = (p: ConnectionProfile, nested: boolean) => {
     const connected = activeIds.has(p.id);
     const connecting = connectingId === p.id;
@@ -46,28 +48,31 @@ export const QuickStartConnectionList: React.FC<QuickStartConnectionListProps> =
     const connect = () => {
       if (!disabled) onConnect(p);
     };
+    // The row stays a native table row so screen readers keep the table and its
+    // column headers; the keyboard and assistive tech use the Name cell's button,
+    // and a pointer click anywhere on the row connects too.
     return (
       <tr
         key={p.id}
-        role="button"
-        tabIndex={disabled ? -1 : 0}
-        aria-disabled={disabled}
         data-testid={`qs-conn-row-${p.id}`}
         title={connected ? t('shell:connectionCard.tooltip.alreadyConnected') : t('shell:connectionCard.tooltip.connectTo', { name: p.name })}
         onClick={connect}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            connect();
-          }
-        }}
         className={cn(
-          'border-b border-border/40 outline-none focus-visible:bg-accent/60',
+          'border-b border-border/40 focus-within:bg-accent/60',
           connected ? 'bg-success/5' : !connecting && 'cursor-pointer hover:bg-muted/40',
         )}
       >
         <td className={cn('py-1 pr-2', nested ? 'pl-8' : 'pl-2')}>
-          <span className="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            data-testid={`qs-conn-btn-${p.id}`}
+            disabled={disabled}
+            onClick={(e) => {
+              e.stopPropagation();
+              connect();
+            }}
+            className="flex w-full min-w-0 items-center gap-1.5 text-left outline-none disabled:cursor-default"
+          >
             {p.color_tag && <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: p.color_tag }} />}
             <Server size={12} className={cn('shrink-0', connected ? 'text-success' : 'text-muted-foreground')} />
             <span className="truncate">{p.name}</span>
@@ -81,7 +86,7 @@ export const QuickStartConnectionList: React.FC<QuickStartConnectionListProps> =
                 {t('shell:quickStart.list.connected')}
               </Badge>
             )}
-          </span>
+          </button>
         </td>
         <td className="truncate px-2 py-1 font-mono">{summary.server}</td>
         <td className="truncate px-2 py-1">{security || t('connections:table.none')}</td>
@@ -122,21 +127,21 @@ export const QuickStartConnectionList: React.FC<QuickStartConnectionListProps> =
             return (
               <React.Fragment key={folder.id}>
                 <tr
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={open}
                   data-testid={`qs-folder-row-${folder.id}`}
-                  onClick={() => setCollapsed((c) => ({ ...c, [folder.id]: open }))}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setCollapsed((c) => ({ ...c, [folder.id]: open }));
-                    }
-                  }}
-                  className="cursor-pointer border-b border-border/40 outline-none hover:bg-muted/40 focus-visible:bg-accent/60"
+                  onClick={() => toggle(folder.id, open)}
+                  className="cursor-pointer border-b border-border/40 hover:bg-muted/40 focus-within:bg-accent/60"
                 >
                   <td colSpan={4} className="px-2 py-1">
-                    <span className="flex min-w-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-expanded={open}
+                      data-testid={`qs-folder-btn-${folder.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggle(folder.id, open);
+                      }}
+                      className="flex w-full min-w-0 items-center gap-1.5 text-left outline-none"
+                    >
                       <ChevronRight
                         size={12}
                         className={cn('shrink-0 text-muted-foreground transition-transform duration-150', open && 'rotate-90')}
@@ -148,7 +153,7 @@ export const QuickStartConnectionList: React.FC<QuickStartConnectionListProps> =
                       )}
                       <span className="min-w-0 truncate font-medium">{folder.name}</span>
                       <span className="shrink-0 text-ui-2xs tabular-nums text-muted-foreground">({profiles.length})</span>
-                    </span>
+                    </button>
                   </td>
                 </tr>
                 {open && profiles.map((p) => row(p, true))}

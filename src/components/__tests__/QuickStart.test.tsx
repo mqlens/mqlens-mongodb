@@ -167,7 +167,7 @@ describe('QuickStart', () => {
       invokeMock.mockResolvedValue(many);
       const onQuickConnect = vi.fn();
       setup({ activeConnections: [{ profileId: 'a' }], onQuickConnect });
-      expect(await screen.findByTestId('qs-conn-row-a')).toHaveAttribute('aria-disabled', 'true');
+      expect(await screen.findByTestId('qs-conn-btn-a')).toBeDisabled();
       expect(within(screen.getByTestId('qs-conn-row-a')).getByText('Connected')).toBeInTheDocument();
       fireEvent.click(screen.getByTestId('qs-conn-row-a'));
       expect(onQuickConnect).not.toHaveBeenCalled();
@@ -197,8 +197,29 @@ describe('QuickStart', () => {
       invokeMock.mockResolvedValue(many);
       const onQuickConnect = vi.fn().mockResolvedValue(undefined);
       setup({ onQuickConnect });
-      fireEvent.keyDown(await screen.findByTestId('qs-conn-row-c'), { key: 'Enter' });
+      // A native button in the Name cell: Enter and Space press it, and the
+      // row itself keeps its table semantics.
+      const button = await screen.findByTestId('qs-conn-btn-c');
+      expect(button.tagName).toBe('BUTTON');
+      expect(screen.getByTestId('qs-conn-row-c')).not.toHaveAttribute('role');
+      button.focus();
+      expect(button).toHaveFocus();
+      fireEvent.click(button);
+      expect(onQuickConnect).toHaveBeenCalledTimes(1);
       expect(onQuickConnect).toHaveBeenCalledWith(expect.objectContaining({ id: 'c' }));
+    });
+
+    it('toggles a folder from its button, which reports whether it is open', async () => {
+      manage();
+      localStorage.setItem('mqlens_quickstart_view', 'list');
+      invokeMock.mockResolvedValue(many);
+      setup();
+      const button = await screen.findByTestId('qs-folder-btn-f-1');
+      expect(screen.getByTestId('qs-folder-row-f-1')).not.toHaveAttribute('role');
+      expect(button).toHaveAttribute('aria-expanded', 'true');
+      fireEvent.click(button);
+      expect(button).toHaveAttribute('aria-expanded', 'false');
+      expect(listIds()).toEqual(['qs-conn-row-b', 'qs-conn-row-d']);
     });
 
     it('shows tiles in the same sequence as the list', async () => {
