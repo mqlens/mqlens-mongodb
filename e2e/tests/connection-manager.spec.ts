@@ -243,4 +243,70 @@ test.describe('Connection Manager: custom order', () => {
     const rows = page.getByTestId('connection-table').locator('[data-testid^="folder-row-"]');
     await expect(rows).toHaveText([/Two/, /One/]);
   });
+
+  test('moves the picked connection with Move up / Move down, and folders from the folder menu', async ({ app, page }) => {
+    await page.addInitScript((folders) => {
+      if (!localStorage.getItem('mqlens_folders')) localStorage.setItem('mqlens_folders', JSON.stringify(folders));
+    }, FOLDERS);
+    await app.open({ profiles: PROFILES });
+    await openManager(page);
+    await expect.poll(() => names(page)).toEqual(['Alpha', 'Bravo', 'Charlie']);
+    const moveUp = page.getByRole('button', { name: /^move up$/i });
+    const moveDown = page.getByRole('button', { name: /^move down$/i });
+
+    await page.getByTestId('connection-row-p-c').click();
+    await expect(moveDown).toBeDisabled();
+    await moveUp.click();
+    await expect.poll(() => names(page)).toEqual(['Alpha', 'Charlie', 'Bravo']);
+    await moveUp.click();
+    await expect.poll(() => names(page)).toEqual(['Charlie', 'Alpha', 'Bravo']);
+    await expect(moveUp).toBeDisabled();
+    await moveDown.click();
+    await expect.poll(() => names(page)).toEqual(['Alpha', 'Charlie', 'Bravo']);
+    expect(await stored(page, 'mqlens_connection_order')).toEqual(['p-a', 'p-c', 'p-b']);
+
+    // A search turns every reorder off, the folder menu included.
+    await page.getByPlaceholder(/filter connections/i).fill('a');
+    await expect(moveUp).toBeDisabled();
+    await page.getByPlaceholder(/filter connections/i).fill('');
+
+    await page.getByTestId('folder-row-f-one').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: /move folder down/i }).click();
+    await expect
+      .poll(async () => ((await stored(page, 'mqlens_folders')) as Array<{ id: string }>).map((f) => f.id))
+      .toEqual(['f-two', 'f-one']);
+    await page.getByTestId('folder-row-f-one').click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: /move folder down/i })).toBeDisabled();
+    await page.getByRole('menuitem', { name: /move folder up/i }).click();
+    await expect
+      .poll(async () => ((await stored(page, 'mqlens_folders')) as Array<{ id: string }>).map((f) => f.id))
+      .toEqual(['f-one', 'f-two']);
+  });
+
+  test('under a column sort, a drop only moves a connection into a folder', async ({ app, page }) => {
+    await page.addInitScript((folders) => {
+      if (localStorage.getItem('mqlens_folders')) return;
+      localStorage.setItem('mqlens_folders', JSON.stringify(folders));
+      localStorage.setItem('mqlens_profile_folders', JSON.stringify({ 'p-a': 'f-one' }));
+    }, FOLDERS);
+    await app.open({ profiles: PROFILES });
+    await openManager(page);
+    await page.getByTestId('folder-row-f-one').click();
+    const header = page.getByRole('button', { name: /^name/i });
+    await header.click();
+    await header.click();
+    await expect.poll(() => names(page)).toEqual(['Alpha', 'Charlie', 'Bravo']);
+
+    // Charlie dropped on Alpha's row joins One; no order is written.
+    await page.getByTestId('connection-row-p-c').dragTo(page.getByTestId('connection-row-p-a'), { targetPosition: top });
+    await expect.poll(async () => (await stored(page, 'mqlens_profile_folders'))['p-c']).toBe('f-one');
+    // Bravo dropped on the Two header joins Two.
+    await page.getByTestId('connection-row-p-b').dragTo(page.getByTestId('folder-row-f-two'));
+    await expect.poll(async () => (await stored(page, 'mqlens_profile_folders'))['p-b']).toBe('f-two');
+    expect(await stored(page, 'mqlens_connection_order')).toBeNull();
+
+    // A third click goes back to the custom order.
+    await header.click();
+    await expect.poll(() => names(page)).toEqual(['Alpha', 'Charlie']);
+  });
 });
