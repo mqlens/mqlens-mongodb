@@ -2269,7 +2269,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
 
   const moveFolderBy = (folderId: string, step: -1 | 1) => {
     const index = folders.findIndex(f => f.id === folderId);
-    if (index === -1) return;
+    if (index === -1 || !canReorder) return;
     saveFoldersToStorage(moveFolder(folders, folderId, index + step), profileFolderMap);
   };
 
@@ -2683,11 +2683,11 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                           </tr>
                         </ContextMenuTrigger>
                         <ContextMenuContent className={NESTED_SELECT_Z}>
-                          <ContextMenuItem className={ctxItemClass} disabled={folderIndex === 0} onClick={() => moveFolderBy(folder.id, -1)}>
+                          <ContextMenuItem className={ctxItemClass} title={canReorder ? undefined : t('actions.reorderNeedsCustom')} disabled={!canReorder || folderIndex === 0} onClick={() => moveFolderBy(folder.id, -1)}>
                             <ArrowUp />
                             <span>{t('folder.moveUp')}</span>
                           </ContextMenuItem>
-                          <ContextMenuItem className={ctxItemClass} disabled={folderIndex === folders.length - 1} onClick={() => moveFolderBy(folder.id, 1)}>
+                          <ContextMenuItem className={ctxItemClass} title={canReorder ? undefined : t('actions.reorderNeedsCustom')} disabled={!canReorder || folderIndex === folders.length - 1} onClick={() => moveFolderBy(folder.id, 1)}>
                             <ArrowDown />
                             <span>{t('folder.moveDown')}</span>
                           </ContextMenuItem>

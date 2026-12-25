@@ -4816,6 +4816,29 @@ describe('custom connection order', () => {
     expect(storedFolderIds()).toEqual(['f-1', 'f-2']);
   });
 
+  it('turns the folder menu moves off while a column sort or a search is on', async () => {
+    localStorage.setItem('mqlens_folders', JSON.stringify([
+      { id: 'f-1', name: 'One', parentId: null },
+      { id: 'f-2', name: 'Two', parentId: null },
+    ]));
+    localStorage.setItem('mqlens_profile_folders', JSON.stringify({ 'p-b': 'f-2' }));
+    mount();
+    await within(await screen.findByTestId('connection-table')).findByText('Two');
+    const moveUp = async () => {
+      fireEvent.contextMenu(screen.getByText('Two'));
+      return screen.findByRole('menuitem', { name: /move folder up/i });
+    };
+    // A search hides folder One; moving Two would swap it with a hidden folder.
+    fireEvent.change(screen.getByPlaceholderText(/filter connections/i), { target: { value: 'bill' } });
+    expect(await moveUp()).toHaveAttribute('data-disabled');
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    fireEvent.change(screen.getByPlaceholderText(/filter connections/i), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /^server/i }));
+    expect(await moveUp()).toHaveAttribute('data-disabled');
+    fireEvent.click(await moveUp());
+    expect(storedFolderIds()).toEqual(['f-1', 'f-2']);
+  });
+
   it('keeps a connection’s rank when the editor moves it to another folder', async () => {
     localStorage.setItem('mqlens_folders', JSON.stringify([{ id: 'f-1', name: 'One', parentId: null }]));
     localStorage.setItem('mqlens_connection_order', JSON.stringify(['p-c', 'p-b', 'p-a']));
