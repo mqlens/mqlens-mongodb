@@ -2650,3 +2650,51 @@ describe('Sidebar: monitoring with some of its reads blocked', () => {
     });
   });
 });
+
+describe('Sidebar: folders section in the custom connection order', () => {
+  const profiles = [
+    { id: 'p-a', name: 'Alpha', uri: 'mongodb://a' },
+    { id: 'p-b', name: 'Bravo', uri: 'mongodb://b' },
+    { id: 'p-c', name: 'Charlie', uri: 'mongodb://c' },
+  ];
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'load_connection_profiles') return Promise.resolve(profiles);
+      return Promise.resolve([]);
+    });
+  });
+  const mount = () =>
+    render(
+      <Sidebar
+        onSelectCollection={() => {}}
+        onSelectIndex={() => {}}
+        activeCollection={null}
+        activeConnections={[]}
+        onOpenConnectionManager={() => {}}
+        onDisconnect={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+  const shown = () =>
+    screen.getAllByText(/^(Alpha|Bravo|Charlie)$/).map((el) => el.textContent);
+
+  it('shows the root connections in the custom order, name order when none was set', async () => {
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: /folders/i }));
+    await screen.findByText('Charlie');
+    expect(shown()).toEqual(['Alpha', 'Bravo', 'Charlie']);
+  });
+
+  it('shows the saved order and follows a reorder from another window', async () => {
+    localStorage.setItem('mqlens_connection_order', JSON.stringify(['p-c', 'p-a', 'p-b']));
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: /folders/i }));
+    await screen.findByText('Charlie');
+    expect(shown()).toEqual(['Charlie', 'Alpha', 'Bravo']);
+    localStorage.setItem('mqlens_connection_order', JSON.stringify(['p-b', 'p-c', 'p-a']));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'mqlens_connection_order' }));
+    await waitFor(() => expect(shown()).toEqual(['Bravo', 'Charlie', 'Alpha']));
+  });
+});

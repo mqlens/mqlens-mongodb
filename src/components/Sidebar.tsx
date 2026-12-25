@@ -22,10 +22,13 @@ import { type BulkDropPlan, type BulkDropStep, planBulkDrop, planOperationCount,
 import { BulkDropDialog } from './BulkDropDialog';
 import {
   type FolderNode,
+  CONNECTION_ORDER_STORAGE_KEY,
   FOLDERS_CHANGED_EVENT,
   FOLDERS_STORAGE_KEY,
   PROFILE_FOLDERS_STORAGE_KEY,
+  groupConnections,
   loadConnectionFolders,
+  loadConnectionOrder,
 } from '../lib/connectionFolders';
 import {
   type PinnedItem,
@@ -568,6 +571,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [connectionProfiles, setConnectionProfiles] = useState<ConnectionProfile[]>([]);
   const [connectionFolders, setConnectionFolders] = useState<FolderNode[]>([]);
   const [profileFolderMap, setProfileFolderMap] = useState<Record<string, string>>({});
+  const [connectionOrder, setConnectionOrder] = useState<string[]>([]);
   const [expandedProfileFolders, setExpandedProfileFolders] = useState<Record<string, boolean>>({
     'local-resources': true,
   });
@@ -633,6 +637,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const { folders, profileFolderMap: map } = loadConnectionFolders();
     setConnectionFolders(folders);
     setProfileFolderMap(map);
+    setConnectionOrder(loadConnectionOrder());
   };
 
   const reloadSavedQueryCatalog = async () => {
@@ -703,10 +708,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   useEffect(() => {
     const onFolders = () => reloadFolders();
     // Cross-window sync via the native `storage` event — see the pins
-    // effect above. Folders persist across two keys (the node list and the
-    // profile->folder map), so either one changing triggers a reload.
+    // effect above. Folders persist across three keys (the node list, the
+    // profile->folder map and the connection order), so any one changing
+    // triggers a reload.
     const onStorage = (e: StorageEvent) => {
-      if (e.key === FOLDERS_STORAGE_KEY || e.key === PROFILE_FOLDERS_STORAGE_KEY) reloadFolders();
+      if (
+        e.key === FOLDERS_STORAGE_KEY ||
+        e.key === PROFILE_FOLDERS_STORAGE_KEY ||
+        e.key === CONNECTION_ORDER_STORAGE_KEY
+      )
+        reloadFolders();
     };
     window.addEventListener(FOLDERS_CHANGED_EVENT, onFolders);
     window.addEventListener('storage', onStorage);
@@ -1480,6 +1491,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const isRowSelected = (connId: string, key: string) =>
     selection.connectionId === connId && selection.keys.has(key);
+
+  // The same folders and order as the Connection Manager and Quick Start.
+  const connectionGroups = groupConnections(connectionProfiles, connectionFolders, profileFolderMap, connectionOrder);
 
   // Shift+click ranges over the rows as the tree shows them right now, so
   // collapsed folders and filtered-out names are never swept in.
@@ -2882,11 +2896,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               {connectionProfiles.length > 0 && (
                 <div className="flex flex-col gap-0.5 pb-1">
-                  {connectionFolders.map((folder) => {
-                    const folderProfiles = connectionProfiles.filter(
-                      (p) => profileFolderMap[p.id] === folder.id,
-                    );
-                    if (folderProfiles.length === 0) return null;
+                  {connectionGroups.flatMap(({ folder, profiles: folderProfiles }) => {
+                    if (!folder || folderProfiles.length === 0) return [];
                     const isExpanded = expandedProfileFolders[folder.id] ?? false;
                     return (
                       <div key={folder.id}>
@@ -2946,8 +2957,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </div>
                     );
                   })}
-                  {connectionProfiles
-                    .filter((p) => !profileFolderMap[p.id])
+                  {(connectionGroups[connectionGroups.length - 1]?.profiles ?? [])
                     .map((profile) => {
                       const isConnected = activeConnections.some((c) => c.profileId === profile.id);
                       return (

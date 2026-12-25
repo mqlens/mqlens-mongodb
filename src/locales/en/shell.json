@@ -440,6 +440,10 @@
       "subtitle": "Your local MongoDB IDE — connect to a cluster, explore collections, and run queries without leaving your machine.",
       "title": "Welcome to MQLens"
     },
+    "list": {
+      "connected": "Connected",
+      "connecting": "Connecting…"
+    },
     "newTile": {
       "subtitle": "Add another MongoDB cluster"
     },
@@ -460,6 +464,11 @@
     "stats": {
       "activeNow": "Active now",
       "savedConnections": "Saved connections"
+    },
+    "view": {
+      "label": "View",
+      "list": "List",
+      "tiles": "Tiles"
     }
   },
   "reconnectBanner": {

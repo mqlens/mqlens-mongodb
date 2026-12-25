@@ -378,6 +378,10 @@
       "subtitle": "你的本地 MongoDB IDE —— 连接集群、浏览 Collection、运行查询，全部在本机完成。",
       "title": "欢迎使用 MQLens"
     },
+    "list": {
+      "connected": "已连接",
+      "connecting": "正在连接…"
+    },
     "newTile": {
       "subtitle": "再添加一个 MongoDB 集群"
     },
@@ -398,6 +402,11 @@
     "stats": {
       "activeNow": "当前活动",
       "savedConnections": "已保存的连接"
+    },
+    "view": {
+      "label": "视图",
+      "list": "列表",
+      "tiles": "卡片"
     }
   },
   "reconnectBanner": {
