@@ -190,3 +190,57 @@ test.describe('Pinned and favorite items', () => {
     await expect(view(page)).toContainText('Alice Smith');
   });
 });
+
+test.describe('Connection Manager: custom order', () => {
+  const PROFILES = [
+    { id: 'p-a', name: 'Alpha', uri: 'mongodb://alpha.example:27017' },
+    { id: 'p-b', name: 'Bravo', uri: 'mongodb://bravo.example:27017' },
+    { id: 'p-c', name: 'Charlie', uri: 'mongodb://charlie.example:27017' },
+  ];
+  const FOLDERS = [
+    { id: 'f-one', name: 'One', parentId: null },
+    { id: 'f-two', name: 'Two', parentId: null },
+  ];
+  const names = (page: Page) => page.getByTestId('connection-table').getByTestId('connection-row-name').allTextContents();
+  const stored = (page: Page, key: string) => page.evaluate((k) => JSON.parse(localStorage.getItem(k) ?? 'null'), key);
+  const top = { x: 20, y: 3 };
+  const bottom = (box: { height: number } | null) => ({ x: 20, y: Math.max(1, (box?.height ?? 20) - 3) });
+
+  test('reorders connections within a folder and across folders by dragging rows', async ({ app, page }) => {
+    await page.addInitScript((folders) => {
+      if (localStorage.getItem('mqlens_folders')) return;
+      localStorage.setItem('mqlens_folders', JSON.stringify(folders));
+      localStorage.setItem('mqlens_profile_folders', JSON.stringify({ 'p-a': 'f-one', 'p-b': 'f-one' }));
+    }, FOLDERS);
+    await app.open({ profiles: PROFILES });
+    await openManager(page);
+    await page.getByTestId('folder-row-f-one').click();
+    await expect.poll(() => names(page)).toEqual(['Alpha', 'Bravo', 'Charlie']);
+
+    // Within One: Bravo before Alpha.
+    await page.getByTestId('connection-row-p-b').dragTo(page.getByTestId('connection-row-p-a'), { targetPosition: top });
+    await expect.poll(() => names(page)).toEqual(['Bravo', 'Alpha', 'Charlie']);
+
+    // Across: Charlie (root) dropped below Bravo joins One between Bravo and Alpha.
+    const bravo = page.getByTestId('connection-row-p-b');
+    await page.getByTestId('connection-row-p-c').dragTo(bravo, { targetPosition: bottom(await bravo.boundingBox()) });
+    await expect.poll(() => names(page)).toEqual(['Bravo', 'Charlie', 'Alpha']);
+    expect((await stored(page, 'mqlens_profile_folders'))['p-c']).toBe('f-one');
+    expect(await stored(page, 'mqlens_connection_order')).toEqual(['p-b', 'p-c', 'p-a']);
+  });
+
+  test('reorders folders by dragging a folder row', async ({ app, page }) => {
+    await page.addInitScript((folders) => {
+      if (!localStorage.getItem('mqlens_folders')) localStorage.setItem('mqlens_folders', JSON.stringify(folders));
+    }, FOLDERS);
+    await app.open({ profiles: PROFILES });
+    await openManager(page);
+    await page.getByTestId('folder-row-f-two').dragTo(page.getByTestId('folder-row-f-one'), { targetPosition: top });
+    await expect
+      .poll(async () => ((await stored(page, 'mqlens_folders')) as Array<{ id: string }>).map((f) => f.id))
+      .toEqual(['f-two', 'f-one']);
+    // The manager draws folders in that order too.
+    const rows = page.getByTestId('connection-table').locator('[data-testid^="folder-row-"]');
+    await expect(rows).toHaveText([/Two/, /One/]);
+  });
+});

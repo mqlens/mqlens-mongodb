@@ -4250,6 +4250,8 @@ describe('the connection table', () => {
     mount();
     await screen.findByTestId('connection-table');
     fireEvent.click(screen.getByRole('button', { name: /^name/i }));
+    expect(names()).toEqual(['Analytics', 'Billing', 'Cache']);
+    fireEvent.click(screen.getByRole('button', { name: /^name/i }));
     expect(names()).toEqual(['Cache', 'Billing', 'Analytics']);
     fireEvent.click(screen.getByRole('button', { name: /last connected/i }));
     // Most recent first; never-connected last.
@@ -4685,5 +4687,257 @@ describe('the connection editor laid out as a tabbed form', () => {
     expect(screen.getByLabelText(/^proxy host$/i)).toBeDisabled();
     fireEvent.click(screen.getByLabelText(/enable socks5/i));
     expect(screen.getByLabelText(/^proxy host$/i)).toBeEnabled();
+  });
+});
+
+describe('custom connection order', () => {
+  const profiles = [
+    { id: 'p-b', name: 'Billing', uri: 'mongodb://billing.db:27017' },
+    { id: 'p-a', name: 'Analytics', uri: 'mongodb://an.db:27017' },
+    { id: 'p-c', name: 'Cache', uri: 'mongodb://localhost:27017' },
+  ];
+  let list: any[];
+  const storedOrder = () => JSON.parse(localStorage.getItem('mqlens_connection_order') ?? 'null');
+  const storedMap = () => JSON.parse(localStorage.getItem('mqlens_profile_folders') ?? '{}');
+  const storedFolderIds = () => JSON.parse(localStorage.getItem('mqlens_folders') ?? '[]').map((f: any) => f.id);
+  const names = () => within(screen.getByTestId('connection-table')).getAllByTestId('connection-row-name').map(el => el.textContent);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    list = [...profiles];
+    mockInvoke.mockImplementation((cmd: string, args: any) => {
+      if (cmd === 'load_connection_profiles') return Promise.resolve([...list]);
+      if (cmd === 'save_connection_profile') {
+        const i = list.findIndex(p => p.id === args.profile.id);
+        if (i === -1) list.push(args.profile);
+        else list[i] = args.profile;
+        return Promise.resolve();
+      }
+      return Promise.reject(new Error(`Unhandled mock: ${cmd}`));
+    });
+  });
+  const mount = () => render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
+  const pick = async (name: string) => fireEvent.click(await within(await screen.findByTestId('connection-table')).findByText(name));
+  // jsdom rows have no height, so every drop lands on the top half: "before".
+  const drag = (from: Element, to: Element) => {
+    fireEvent.dragStart(from);
+    fireEvent.dragOver(to);
+    fireEvent.drop(to);
+  };
+
+  it('opens in the custom order, which is name order until the user reorders', async () => {
+    mount();
+    await screen.findByTestId('connection-table');
+    expect(names()).toEqual(['Analytics', 'Billing', 'Cache']);
+    expect(storedOrder()).toBeNull();
+  });
+
+  it('goes back to the custom order on a third header click', async () => {
+    localStorage.setItem('mqlens_connection_order', JSON.stringify(['p-c', 'p-a', 'p-b']));
+    mount();
+    await screen.findByTestId('connection-table');
+    expect(names()).toEqual(['Cache', 'Analytics', 'Billing']);
+    const header = screen.getByRole('button', { name: /^name/i });
+    fireEvent.click(header);
+    fireEvent.click(header);
+    expect(names()).toEqual(['Cache', 'Billing', 'Analytics']);
+    fireEvent.click(header);
+    expect(names()).toEqual(['Cache', 'Analytics', 'Billing']);
+  });
+
+  it('moves the picked connection with the toolbar Move up / Move down, writing the full order', async () => {
+    mount();
+    await pick('Cache');
+    expect(screen.getByRole('button', { name: /^move down$/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /^move up$/i }));
+    expect(names()).toEqual(['Analytics', 'Cache', 'Billing']);
+    expect(storedOrder()).toEqual(['p-a', 'p-c', 'p-b']);
+    fireEvent.click(screen.getByRole('button', { name: /^move up$/i }));
+    expect(screen.getByRole('button', { name: /^move up$/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /^move down$/i }));
+    expect(names()).toEqual(['Analytics', 'Cache', 'Billing']);
+  });
+
+  it('turns Move up / Move down off while a column sort or a filter is on', async () => {
+    mount();
+    await pick('Billing');
+    expect(screen.getByRole('button', { name: /^move up$/i })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: /^server/i }));
+    expect(screen.getByRole('button', { name: /^move up$/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /^server/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^server/i }));
+    expect(screen.getByRole('button', { name: /^move up$/i })).toBeEnabled();
+    fireEvent.change(screen.getByPlaceholderText(/filter connections/i), { target: { value: 'b' } });
+    expect(screen.getByRole('button', { name: /^move up$/i })).toBeDisabled();
+  });
+
+  it('drops a connection between rows, before the row it lands on', async () => {
+    mount();
+    await screen.findByTestId('connection-table');
+    drag(screen.getByTestId('connection-row-p-c'), screen.getByTestId('connection-row-p-a'));
+    expect(names()).toEqual(['Cache', 'Analytics', 'Billing']);
+    expect(storedOrder()).toEqual(['p-c', 'p-a', 'p-b']);
+  });
+
+  it('shows an insertion line on the row a connection would land on', async () => {
+    mount();
+    await screen.findByTestId('connection-table');
+    fireEvent.dragStart(screen.getByTestId('connection-row-p-c'));
+    fireEvent.dragOver(screen.getByTestId('connection-row-p-a'));
+    expect(screen.getByTestId('connection-row-p-a')).toHaveAttribute('data-drop-position', 'before');
+    fireEvent.dragEnd(screen.getByTestId('connection-row-p-c'));
+    expect(screen.getByTestId('connection-row-p-a')).not.toHaveAttribute('data-drop-position');
+  });
+
+  it('drops a connection on a row in another folder: it takes that folder and that place', async () => {
+    localStorage.setItem('mqlens_folders', JSON.stringify([{ id: 'f-1', name: 'One', parentId: null }]));
+    localStorage.setItem('mqlens_profile_folders', JSON.stringify({ 'p-a': 'f-1', 'p-b': 'f-1' }));
+    mount();
+    fireEvent.click(await within(await screen.findByTestId('connection-table')).findByText('One'));
+    drag(screen.getByTestId('connection-row-p-c'), screen.getByTestId('connection-row-p-b'));
+    await waitFor(() => expect(storedMap()['p-c']).toBe('f-1'));
+    expect(names()).toEqual(['Analytics', 'Cache', 'Billing']);
+  });
+
+  it('reorders folders by dragging a folder onto another, and from the folder menu', async () => {
+    localStorage.setItem('mqlens_folders', JSON.stringify([
+      { id: 'f-1', name: 'One', parentId: null },
+      { id: 'f-2', name: 'Two', parentId: null },
+    ]));
+    mount();
+    await within(await screen.findByTestId('connection-table')).findByText('Two');
+    drag(screen.getByTestId('folder-row-f-2'), screen.getByTestId('folder-row-f-1'));
+    expect(storedFolderIds()).toEqual(['f-2', 'f-1']);
+    // A folder dropped on a folder never moves a connection.
+    expect(storedMap()).toEqual({});
+    fireEvent.contextMenu(screen.getByText('Two'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /move folder down/i }));
+    expect(storedFolderIds()).toEqual(['f-1', 'f-2']);
+  });
+
+  it('keeps a connection’s rank when the editor moves it to another folder', async () => {
+    localStorage.setItem('mqlens_folders', JSON.stringify([{ id: 'f-1', name: 'One', parentId: null }]));
+    localStorage.setItem('mqlens_connection_order', JSON.stringify(['p-c', 'p-b', 'p-a']));
+    mount();
+    await pick('Cache');
+    fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+    fireEvent.click(await screen.findByLabelText(/^folder$/i));
+    fireEvent.click(await screen.findByRole('option', { name: 'One' }));
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(storedMap()['p-c']).toBe('f-1'));
+    expect(storedOrder()).toEqual(['p-c', 'p-b', 'p-a']);
+  });
+
+  it('does not move other connections when a never-reordered user adds one', async () => {
+    mount();
+    await screen.findByTestId('connection-table');
+    fireEvent.click(screen.getByRole('button', { name: /new\.\.\./i }));
+    fireEvent.change(await screen.findByLabelText(/display name/i), { target: { value: 'Aardvark' } });
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(names()).toEqual(['Aardvark', 'Analytics', 'Billing', 'Cache']));
+    expect(storedOrder()).toBeNull();
+  });
+
+  it('exports in the custom order', async () => {
+    localStorage.setItem('mqlens_connection_order', JSON.stringify(['p-c', 'p-b', 'p-a']));
+    mount();
+    await screen.findByTestId('connection-table');
+    fireEvent.click(screen.getByTestId('export-all-uris-btn'));
+    const text = (await screen.findByTestId('export-uri-preview')).textContent ?? '';
+    expect(JSON.parse(text).connections.map((c: any) => c.name)).toEqual(['Cache', 'Billing', 'Analytics']);
+  });
+
+  const twoFolders = () => {
+    localStorage.setItem('mqlens_folders', JSON.stringify([
+      { id: 'f-1', name: 'One', parentId: null },
+      { id: 'f-2', name: 'Two', parentId: null },
+    ]));
+  };
+  // jsdom lays nothing out; give a row a box so a drop can land on its bottom half.
+  const withBox = (el: Element) => {
+    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({ top: 0, height: 20, bottom: 20, left: 0, right: 100, width: 100, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
+    return el;
+  };
+
+  it('draws the line under an open folder’s last row when a folder would land after it', async () => {
+    twoFolders();
+    localStorage.setItem('mqlens_profile_folders', JSON.stringify({ 'p-a': 'f-1', 'p-b': 'f-1' }));
+    mount();
+    fireEvent.click(await within(await screen.findByTestId('connection-table')).findByText('One'));
+    const one = withBox(screen.getByTestId('folder-row-f-1'));
+    fireEvent.dragStart(screen.getByTestId('folder-row-f-2'));
+    fireEvent.dragOver(one, { clientY: 18 });
+    expect(screen.getByTestId('connection-row-p-b')).toHaveAttribute('data-folder-drop-below', 'true');
+    expect(screen.getByTestId('connection-row-p-a')).not.toHaveAttribute('data-folder-drop-below');
+    fireEvent.drop(one, { clientY: 18 });
+    expect(storedFolderIds()).toEqual(['f-1', 'f-2']);
+  });
+
+  it('clears the line when a dragged folder moves on to a place it cannot land', async () => {
+    twoFolders();
+    mount();
+    await within(await screen.findByTestId('connection-table')).findByText('Two');
+    fireEvent.dragStart(screen.getByTestId('folder-row-f-2'));
+    fireEvent.dragOver(screen.getByTestId('folder-row-f-1'));
+    expect(screen.getByTestId('folder-row-f-1')).toHaveAttribute('data-drop-position', 'before');
+    fireEvent.dragOver(screen.getByTestId('connection-row-p-a'));
+    expect(screen.getByTestId('folder-row-f-1')).not.toHaveAttribute('data-drop-position');
+    // Nor over its own header.
+    fireEvent.dragOver(screen.getByTestId('folder-row-f-2'));
+    expect(screen.getByTestId('folder-row-f-2')).not.toHaveAttribute('data-drop-position');
+  });
+
+  it('moves a connection dropped on an empty folder’s placeholder into that folder', async () => {
+    twoFolders();
+    mount();
+    fireEvent.click(await within(await screen.findByTestId('connection-table')).findByText('Two'));
+    drag(screen.getByTestId('connection-row-p-c'), screen.getByTestId('folder-empty-f-2'));
+    await waitFor(() => expect(storedMap()['p-c']).toBe('f-2'));
+  });
+
+  it('turns Move up / Move down off while the folder filter hides the picked connection', async () => {
+    twoFolders();
+    localStorage.setItem('mqlens_profile_folders', JSON.stringify({ 'p-a': 'f-1', 'p-b': 'f-1' }));
+    mount();
+    fireEvent.click(await within(await screen.findByTestId('connection-table')).findByText('One'));
+    await pick('Billing');
+    expect(screen.getByRole('button', { name: /^move up$/i })).toBeEnabled();
+    fireEvent.click(screen.getByTestId('folder-filter-select'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Two' }));
+    expect(screen.getByRole('button', { name: /^move up$/i })).toBeDisabled();
+  });
+
+  it('lists a connection whose folder is gone under the Root filter, as the table shows it', async () => {
+    twoFolders();
+    localStorage.setItem('mqlens_profile_folders', JSON.stringify({ 'p-c': 'f-deleted' }));
+    mount();
+    await screen.findByTestId('connection-table');
+    expect(names()).toContain('Cache');
+    fireEvent.click(screen.getByTestId('folder-filter-select'));
+    fireEvent.click(await screen.findByRole('option', { name: /root|no folder/i }));
+    expect(names()).toEqual(['Analytics', 'Billing', 'Cache']);
+  });
+
+  it('keeps the custom order through an export and an import into empty storage', async () => {
+    localStorage.setItem('mqlens_folders', JSON.stringify([{ id: 'f-1', name: 'One', parentId: null }]));
+    localStorage.setItem('mqlens_profile_folders', JSON.stringify({ 'p-a': 'f-1', 'p-c': 'f-1' }));
+    localStorage.setItem('mqlens_connection_order', JSON.stringify(['p-c', 'p-b', 'p-a']));
+    const first = mount();
+    await screen.findByTestId('connection-table');
+    fireEvent.click(screen.getByTestId('export-all-uris-btn'));
+    const exported = (await screen.findByTestId('export-uri-preview')).textContent ?? '';
+    first.unmount();
+
+    localStorage.clear();
+    list = [];
+    mockOpenDialog.mockResolvedValue('/tmp/connections.json');
+    mockReadTextFile.mockResolvedValue(exported);
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.pointerDown(screen.getByTestId('import-uri-btn'), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByTestId('import-from-file'));
+    fireEvent.click(await screen.findByRole('button', { name: /import all/i }));
+    await waitFor(() => expect(within(screen.getByTestId('connection-table')).getAllByTestId('connection-row-name').map(el => el.textContent)).toEqual(['Cache', 'Analytics', 'Billing']));
   });
 });
