@@ -382,6 +382,10 @@
       "subtitle": "Deine lokale MongoDB-IDE — verbinde dich mit einem Cluster, erkunde Collections und führe Abfragen aus; alles läuft lokal auf deinem Rechner.",
       "title": "Willkommen bei MQLens"
     },
+    "list": {
+      "connected": "Verbunden",
+      "connecting": "Verbinde…"
+    },
     "newTile": {
       "subtitle": "Einen weiteren MongoDB-Cluster hinzufügen"
     },
@@ -402,6 +406,11 @@
     "stats": {
       "activeNow": "Aktuell aktiv",
       "savedConnections": "Gespeicherte Verbindungen"
+    },
+    "view": {
+      "label": "Ansicht",
+      "list": "Liste",
+      "tiles": "Kacheln"
     }
   },
   "reconnectBanner": {

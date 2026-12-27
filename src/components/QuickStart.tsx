@@ -15,11 +15,24 @@ import {
   Sparkles,
   BookOpen,
   ArrowRight,
+  LayoutGrid,
+  List,
 } from 'lucide-react';
 import brandMark from '../assets/mqlens-mark.png';
 import type { ConnectionProfile } from '../lib/connection';
 import { quickStartShortcutRows } from '../lib/shortcuts';
+import {
+  CONNECTION_ORDER_STORAGE_KEY,
+  FOLDERS_CHANGED_EVENT,
+  FOLDERS_STORAGE_KEY,
+  PROFILE_FOLDERS_STORAGE_KEY,
+  type FolderNode,
+  groupConnections,
+  loadConnectionFolders,
+  loadConnectionOrder,
+} from '../lib/connectionFolders';
 import { ConnectionCard } from './ConnectionCard';
+import { QuickStartConnectionList } from './QuickStartConnectionList';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -35,6 +48,17 @@ interface QuickStartProps {
   /** Bumped by App after the connection manager adds/removes a profile, to force a reload. */
   profilesRefreshKey: number;
 }
+
+/** The saved-connections view Quick Start last showed; anything else reads as tiles. */
+export const QUICKSTART_VIEW_STORAGE_KEY = 'mqlens_quickstart_view';
+type QuickStartView = 'tiles' | 'list';
+const loadQuickStartView = (): QuickStartView => {
+  try {
+    return localStorage.getItem(QUICKSTART_VIEW_STORAGE_KEY) === 'list' ? 'list' : 'tiles';
+  } catch {
+    return 'tiles';
+  }
+};
 
 const DOCS_URL = 'https://mqlens.com';
 const GITHUB_URL = 'https://github.com/mqlens/mqlens-mongodb';
@@ -70,6 +94,42 @@ export const QuickStart: React.FC<QuickStartProps> = ({
   const [profiles, setProfiles] = useState<ConnectionProfile[]>([]);
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [dataDir, setDataDir] = useState<string>('');
+  const [view, setView] = useState<QuickStartView>(loadQuickStartView);
+  // Folders and order mirror the Connection Manager; nothing here edits them.
+  const [layout, setLayout] = useState<{ folders: FolderNode[]; folderMap: Record<string, string>; order: string[] }>(
+    () => ({ folders: [], folderMap: {}, order: [] }),
+  );
+
+  const chooseView = (next: QuickStartView) => {
+    setView(next);
+    try {
+      localStorage.setItem(QUICKSTART_VIEW_STORAGE_KEY, next);
+    } catch {
+      /* the choice just isn't remembered */
+    }
+  };
+
+  useEffect(() => {
+    const reload = () => {
+      const { folders, profileFolderMap } = loadConnectionFolders();
+      setLayout({ folders, folderMap: profileFolderMap, order: loadConnectionOrder() });
+    };
+    reload();
+    const onStorage = (e: StorageEvent) => {
+      if (
+        e.key === FOLDERS_STORAGE_KEY ||
+        e.key === PROFILE_FOLDERS_STORAGE_KEY ||
+        e.key === CONNECTION_ORDER_STORAGE_KEY
+      )
+        reload();
+    };
+    window.addEventListener(FOLDERS_CHANGED_EVENT, reload);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(FOLDERS_CHANGED_EVENT, reload);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   useEffect(() => {
     appConfigDir().then(setDataDir).catch(() => {});
@@ -89,7 +149,9 @@ export const QuickStart: React.FC<QuickStartProps> = ({
     };
   }, [profilesRefreshKey]);
 
-  const sorted = [...profiles].sort((a, b) => a.name.localeCompare(b.name));
+  const groups = groupConnections(profiles, layout.folders, layout.folderMap, layout.order);
+  // Tiles show the list's sequence: folders in order, then the root.
+  const sorted = groups.flatMap((g) => g.profiles);
   const isEmpty = sorted.length === 0;
   const activeIds = new Set(activeConnections.map((c) => c.profileId));
   const activeCount = sorted.filter((p) => activeIds.has(p.id)).length;
@@ -192,10 +254,38 @@ export const QuickStart: React.FC<QuickStartProps> = ({
                       : t('quickStart.savedSection.subtitleFilled')}
                   </p>
                 </div>
-                <Button variant="outline" size="sm" className="gap-1.5" onClick={onConnect}>
-                  {t('quickStart.actions.manageConnections')}
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </Button>
+                <div className="flex items-center gap-2">
+                  {!isEmpty && (
+                    <div
+                      role="group"
+                      aria-label={t('quickStart.view.label')}
+                      className="inline-flex rounded-md border border-border p-0.5"
+                    >
+                      {([
+                        ['tiles', LayoutGrid, t('quickStart.view.tiles')],
+                        ['list', List, t('quickStart.view.list')],
+                      ] as const).map(([value, Icon, label]) => (
+                        <Button
+                          key={value}
+                          type="button"
+                          variant={view === value ? 'secondary' : 'ghost'}
+                          size="sm"
+                          className="h-7 gap-1.5 px-2"
+                          aria-pressed={view === value}
+                          data-testid={`qs-view-${value}`}
+                          onClick={() => chooseView(value)}
+                        >
+                          <Icon className="h-3.5 w-3.5" />
+                          {label}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                  <Button variant="outline" size="sm" className="gap-1.5" onClick={onConnect}>
+                    {t('quickStart.actions.manageConnections')}
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
               </div>
 
               {isEmpty ? (
@@ -225,6 +315,13 @@ export const QuickStart: React.FC<QuickStartProps> = ({
                     </div>
                   </CardContent>
                 </Card>
+              ) : view === 'list' ? (
+                <QuickStartConnectionList
+                  groups={groups}
+                  activeIds={activeIds}
+                  connectingId={connectingId}
+                  onConnect={handleQuickConnect}
+                />
               ) : (
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,240px),1fr))] gap-4">
                   {sorted.map((p) => (

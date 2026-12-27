@@ -72,8 +72,15 @@ import {
 import { cn } from '@/lib/utils';
 import {
   type FolderNode,
+  flatConnectionOrder,
+  folderOf,
   loadConnectionFolders,
+  loadConnectionOrder,
+  moveConnection,
+  moveFolder,
   saveConnectionFolders,
+  saveConnectionOrder,
+  sortByConnectionOrder,
 } from '@/lib/connectionFolders';
 import { CONNECTION_COLOR_PALETTE, colorInputValue, isPresetConnectionColor, normalizeHexColor } from '@/lib/connectionColors';
 
@@ -274,6 +281,8 @@ const TLS_OPTION_ALIASES: Record<string, string> = {
 };
 
 type TableSortKey = 'name' | 'server' | 'security' | 'lastConnected';
+/** `custom` is the user's own order (Move up / down, drag); the default, and never persisted. */
+type TableSort = { key: 'custom' } | { key: TableSortKey; dir: 1 | -1 };
 
 /** A saved SSH tunnel as the editor's SSH tab fields. */
 const sshEditorFields = (ssh: SshConfig) => ({
@@ -909,12 +918,13 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
   const [profiles, setProfiles] = useState<ConnectionProfile[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [sort, setSort] = useState<{ key: TableSortKey; dir: 1 | -1 }>({ key: 'name', dir: 1 });
+  const [sort, setSort] = useState<TableSort>({ key: 'custom' });
   const [folderFilter, setFolderFilter] = useState<string>('all');
   
   // Folder tree management states
   const [folders, setFolders] = useState<FolderNode[]>([]);
   const [profileFolderMap, setProfileFolderMap] = useState<Record<string, string>>({});
+  const [connectionOrder, setConnectionOrder] = useState<string[]>([]);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [showFolderDialog, setShowFolderDialog] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -1036,6 +1046,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     if (isOpen) {
       loadProfiles();
       loadFoldersFromStorage();
+      setSort({ key: 'custom' });
     }
   }, [isOpen]);
 
@@ -1086,6 +1097,12 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     setFolders(currentFolders);
     setExpandedFolders((prev) => ({ 'local-resources': true, ...prev }));
     setProfileFolderMap(map);
+    setConnectionOrder(loadConnectionOrder());
+  };
+
+  const saveOrderToStorage = (order: string[]) => {
+    saveConnectionOrder(order);
+    setConnectionOrder(order);
   };
 
   const saveFoldersToStorage = (updatedFolders: FolderNode[], updatedMap: Record<string, string>) => {
@@ -1804,6 +1821,9 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
         nextFolders.map((folder) => [folder.name.toLowerCase(), folder.id]),
       );
       const nextMap = { ...profileFolderMap };
+      // The connections land after the existing ones, in the file's order, so
+      // an exported custom order comes back as it was.
+      const nextOrder = flatConnectionOrder(profiles, folders, profileFolderMap, connectionOrder);
       let lastId: string | null = null;
 
       for (const connection of connections) {
@@ -1821,11 +1841,13 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
         const ensured = ensureImportFolder(connection.folder, nextFolders, folderIdsByName);
         nextFolders = ensured.folders;
         if (ensured.folderId) nextMap[profile.id] = ensured.folderId;
+        nextOrder.push(profile.id);
 
         lastId = profile.id;
       }
 
       saveFoldersToStorage(nextFolders, nextMap);
+      if (lastId) saveOrderToStorage(nextOrder);
       setExpandedFolders((prev) => {
         const next = { ...prev };
         for (const folder of nextFolders) next[folder.id] = true;
@@ -1968,10 +1990,12 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     setSeedUris(prev => ({ ...prev, ...resolved }));
   };
 
+  // The user's own order; the export keeps it, so it survives a round trip.
+  const customOrdered = sortByConnectionOrder(profiles, connectionOrder);
   const exportPreview = !exportDialog
     ? ''
     : exportDialog.mode === 'all'
-      ? buildExportAllUris(profiles.map(p => ({ ...p, uri: seeded(p.uri) })), exportOpts, { folders, profileFolderMap })
+      ? buildExportAllUris(customOrdered.map(p => ({ ...p, uri: seeded(p.uri) })), exportOpts, { folders, profileFolderMap })
       : buildExportUri(seeded(exportDialog.uri), exportOpts);
 
   const handleExportSave = async () => {
@@ -2130,13 +2154,14 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
   const filteredProfiles = useMemo(() => {
     return profiles.filter(p => {
       const matchesSearch = p.name.toLowerCase().includes(searchQuery.toLowerCase()) || p.uri.toLowerCase().includes(searchQuery.toLowerCase());
-      const mappedFolder = profileFolderMap[p.id] || '';
-      
+      // As the table groups it: a mapping to a folder that is gone counts as the root.
+      const mappedFolder = folderOf(p.id, folders, profileFolderMap);
+
       if (folderFilter === 'all') return matchesSearch;
       if (folderFilter === 'root') return matchesSearch && !mappedFolder;
       return matchesSearch && mappedFolder === folderFilter;
     });
-  }, [profiles, searchQuery, folderFilter, profileFolderMap]);
+  }, [profiles, searchQuery, folderFilter, profileFolderMap, folders]);
 
   // Re-read on open so a connect made since the last open shows.
   const lastConnected = useMemo(() => (isOpen ? readLastConnected() : {}), [isOpen]);
@@ -2150,16 +2175,28 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
       ].filter(Boolean).join(', ');
       return { profile: p, server: summary.server, security, at: lastConnected[p.id] ?? 0 };
     });
+    if (sort.key === 'custom') {
+      const rank = new Map(sortByConnectionOrder(filteredProfiles, connectionOrder).map((p, i) => [p.id, i]));
+      return rows.sort((a, b) => rank.get(a.profile.id)! - rank.get(b.profile.id)!);
+    }
+    const { key, dir } = sort;
     const value = (r: (typeof rows)[number]) =>
-      sort.key === 'name' ? r.profile.name : sort.key === 'server' ? r.server : sort.key === 'security' ? r.security : r.at;
+      key === 'name' ? r.profile.name : key === 'server' ? r.server : key === 'security' ? r.security : r.at;
     return rows.sort((a, b) => {
       const x = value(a), y = value(b);
-      return (typeof x === 'number' ? x - (y as number) : x.localeCompare(y as string, undefined, { sensitivity: 'base' })) * sort.dir;
+      return (typeof x === 'number' ? x - (y as number) : x.localeCompare(y as string, undefined, { sensitivity: 'base' })) * dir;
     });
-  }, [filteredProfiles, lastConnected, sort]);
-  // A new column starts ascending, except dates, which start with the most recent.
+  }, [filteredProfiles, lastConnected, sort, connectionOrder]);
+  // A new column starts ascending, except dates, which start with the most
+  // recent; a second click reverses it, a third goes back to the custom order.
   const sortBy = (key: TableSortKey) =>
-    setSort(prev => (prev.key === key ? { key, dir: prev.dir === 1 ? -1 : 1 } : { key, dir: key === 'lastConnected' ? -1 : 1 }));
+    setSort(prev => {
+      const first: 1 | -1 = key === 'lastConnected' ? -1 : 1;
+      if (prev.key !== key) return { key, dir: first };
+      return prev.dir === first ? { key, dir: first === 1 ? -1 : 1 } : { key: 'custom' };
+    });
+  // Reordering needs every row of a folder on screen in the custom order.
+  const canReorder = sort.key === 'custom' && searchQuery === '';
 
   const moveToFolder = (profileId: string, folderId: string) => {
     const map = { ...profileFolderMap };
@@ -2196,28 +2233,143 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     saveFoldersToStorage(folders.filter(f => f.id !== folder.id), map);
   };
 
-  // The profile being dragged; a ref, so a drop works without reading dataTransfer.
-  const dragProfileId = useRef<string | null>(null);
-  const dragProps = (profileId: string) => ({
+  /**
+   * Place connection `id` just before `targetId` (or after it), in the
+   * target's folder. The first reorder writes the full current order.
+   */
+  const placeConnection = (id: string, targetId: string, where: 'before' | 'after') => {
+    if (id === targetId) return;
+    const folderId = folderOf(targetId, folders, profileFolderMap);
+    let beforeId: string | null = targetId;
+    if (where === 'after') {
+      const rest = flatConnectionOrder(profiles, folders, profileFolderMap, connectionOrder).filter(x => x !== id);
+      beforeId = rest[rest.indexOf(targetId) + 1] ?? null;
+    }
+    saveOrderToStorage(moveConnection(connectionOrder, profiles, folders, profileFolderMap, id, beforeId));
+    if (folderOf(id, folders, profileFolderMap) !== folderId) moveToFolder(id, folderId);
+  };
+
+  // The selected connection's neighbours in its folder, in the custom order.
+  const folderSiblings = (id: string) => {
+    const folderId = folderOf(id, folders, profileFolderMap);
+    return sortByConnectionOrder(profiles, connectionOrder)
+      .filter(p => folderOf(p.id, folders, profileFolderMap) === folderId)
+      .map(p => p.id);
+  };
+  const moveSelected = (step: -1 | 1) => {
+    if (!selectedId) return;
+    const siblings = folderSiblings(selectedId);
+    const neighbour = siblings[siblings.indexOf(selectedId) + step];
+    if (neighbour) placeConnection(selectedId, neighbour, step === -1 ? 'before' : 'after');
+  };
+  const selectedSiblings = selectedId ? folderSiblings(selectedId) : [];
+  const selectedRank = selectedId ? selectedSiblings.indexOf(selectedId) : -1;
+  // Not on a connection the folder filter hides: it would move out of sight.
+  const selectedVisible = !!selectedId && filteredProfiles.some(p => p.id === selectedId);
+
+  const moveFolderBy = (folderId: string, step: -1 | 1) => {
+    const index = folders.findIndex(f => f.id === folderId);
+    if (index === -1 || !canReorder) return;
+    saveFoldersToStorage(moveFolder(folders, folderId, index + step), profileFolderMap);
+  };
+
+  // What is being dragged; a ref, so a drop works without reading dataTransfer.
+  // Folders are dragged too, so a folder dropped on a folder is not read as a
+  // connection move.
+  const dragItem = useRef<{ kind: 'profile' | 'folder'; id: string } | null>(null);
+  // Where a drop would land: the insertion line drawn above or below a row.
+  const [dropHint, setDropHint] = useState<{ id: string; where: 'before' | 'after' } | null>(null);
+  const endDrag = () => { dragItem.current = null; setDropHint(null); };
+  const dragProps = (kind: 'profile' | 'folder', id: string) => ({
     draggable: true,
     onDragStart: (e: React.DragEvent) => {
-      dragProfileId.current = profileId;
-      e.dataTransfer?.setData('text/plain', profileId);
+      dragItem.current = { kind, id };
+      e.dataTransfer?.setData('text/plain', id);
     },
-    onDragEnd: () => { dragProfileId.current = null; },
+    onDragEnd: endDrag,
   });
-  const dropProps = (folderId: string) => ({
+  const halfOf = (e: React.DragEvent): 'before' | 'after' => {
+    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    return box.height > 0 && e.clientY > box.top + box.height / 2 ? 'after' : 'before';
+  };
+  // The table itself, folder headers and an empty folder's placeholder row: a
+  // connection dropped here moves into that folder ('' = the root) and keeps
+  // its rank. Only folder headers take a dragged folder.
+  const dropProps = (folderId: string, profilesOnly = false) => ({
     'data-folder-id': folderId || 'root',
-    onDragOver: (e: React.DragEvent) => { if (dragProfileId.current) e.preventDefault(); },
+    onDragOver: (e: React.DragEvent) => {
+      const item = dragItem.current;
+      if (!item) return;
+      if (item.kind === 'folder') {
+        if (profilesOnly || !folderId || !canReorder || item.id === folderId) {
+          if (dropHint) setDropHint(null);
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        const where = halfOf(e);
+        setDropHint(h => (h?.id === folderId && h.where === where ? h : { id: folderId, where }));
+        return;
+      }
+      e.preventDefault();
+      if (dropHint) setDropHint(null);
+    },
     onDrop: (e: React.DragEvent) => {
-      const id = dragProfileId.current;
-      dragProfileId.current = null;
-      if (!id) return;
+      const item = dragItem.current;
+      endDrag();
+      if (!item) return;
       e.preventDefault();
       e.stopPropagation();
-      moveToFolder(id, folderId);
+      if (item.kind === 'profile') {
+        moveToFolder(item.id, folderId);
+        return;
+      }
+      if (profilesOnly || !folderId || !canReorder || item.id === folderId) return;
+      const rest = folders.filter(f => f.id !== item.id);
+      const at = rest.findIndex(f => f.id === folderId) + (halfOf(e) === 'after' ? 1 : 0);
+      saveFoldersToStorage(moveFolder(folders, item.id, at), profileFolderMap);
     },
   });
+  // A connection row: a connection dropped on its top or bottom half goes
+  // before or after it, in its folder; without the custom order on screen it
+  // only moves into the row's folder.
+  const rowDropProps = (profileId: string) => ({
+    'data-drop-position': dropHint?.id === profileId ? dropHint.where : undefined,
+    onDragOver: (e: React.DragEvent) => {
+      const item = dragItem.current;
+      if (!item) return;
+      // A folder cannot land on a connection row; the table root refuses it too.
+      if (item.kind !== 'profile') {
+        if (dropHint) setDropHint(null);
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (!canReorder || item.id === profileId) {
+        if (dropHint) setDropHint(null);
+        return;
+      }
+      const where = halfOf(e);
+      setDropHint(h => (h?.id === profileId && h.where === where ? h : { id: profileId, where }));
+    },
+    onDrop: (e: React.DragEvent) => {
+      const item = dragItem.current;
+      endDrag();
+      if (item?.kind !== 'profile') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (canReorder) placeConnection(item.id, profileId, halfOf(e));
+      else moveToFolder(item.id, folderOf(profileId, folders, profileFolderMap));
+    },
+  });
+  const LINE_BEFORE = 'shadow-[inset_0_2px_0_0_var(--color-primary)]';
+  const LINE_AFTER = 'shadow-[inset_0_-2px_0_0_var(--color-primary)]';
+  const dropLine = (id: string) =>
+    dropHint?.id === id && (dropHint.where === 'before' ? LINE_BEFORE : LINE_AFTER);
+  // A folder dropped after an open folder lands below all its rows, so the
+  // line goes under its last row, not under its header.
+  const folderLineBelowRows = (folderId: string, expanded: boolean) =>
+    expanded && dropHint?.id === folderId && dropHint.where === 'after';
 
   const profileMenu = (p: ConnectionProfile, row: React.ReactElement) => {
     const isActive = activeConnections.some(c => c.profileId === p.id);
@@ -2272,18 +2424,21 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
   };
 
   // The table's rows in one folder ('' for the root), in the chosen sort order.
-  const rowsInFolder = (folderId: string) => tableRows.filter(r => (profileFolderMap[r.profile.id] || '') === folderId);
+  const rowsInFolder = (folderId: string) => tableRows.filter(r => folderOf(r.profile.id, folders, profileFolderMap) === folderId);
 
-  const profileRow = ({ profile: p, server, security, at }: (typeof tableRows)[number], nested: boolean) => {
+  const profileRow = ({ profile: p, server, security, at }: (typeof tableRows)[number], nested: boolean, lineAfter = false) => {
     const isSel = p.id === selectedId;
     const isActive = activeConnections.some(c => c.profileId === p.id);
     return profileMenu(p,
       <tr
-        className={cn('cursor-default border-b border-border/40 hover:bg-muted/40', isSel && 'bg-primary/10 hover:bg-primary/15')}
+        className={cn('cursor-default border-b border-border/40 hover:bg-muted/40', isSel && 'bg-primary/10 hover:bg-primary/15', lineAfter ? LINE_AFTER : dropLine(p.id))}
         aria-selected={isSel}
+        data-testid={`connection-row-${p.id}`}
+        data-folder-drop-below={lineAfter || undefined}
         onClick={() => handleSelect(p.id)}
         onDoubleClick={handleConnectClick}
-        {...dragProps(p.id)}
+        {...dragProps('profile', p.id)}
+        {...rowDropProps(p.id)}
       >
         <td className={cn('py-1 pr-2', nested ? 'pl-8' : 'pl-2')}>
           <span className="flex min-w-0 items-center gap-1.5">
@@ -2368,6 +2523,20 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
             disabled={!selectedProfile}
             onClick={() => selectedId && handleDelete(selectedId)}
           />
+          <ToolbarButton
+            icon={ArrowUp}
+            label={t('actions.moveUp')}
+            title={canReorder ? undefined : t('actions.reorderNeedsCustom')}
+            disabled={!selectedProfile || !selectedVisible || !canReorder || selectedRank <= 0}
+            onClick={() => moveSelected(-1)}
+          />
+          <ToolbarButton
+            icon={ArrowDown}
+            label={t('actions.moveDown')}
+            title={canReorder ? undefined : t('actions.reorderNeedsCustom')}
+            disabled={!selectedProfile || !selectedVisible || !canReorder || selectedRank === -1 || selectedRank >= selectedSiblings.length - 1}
+            onClick={() => moveSelected(1)}
+          />
           <div className="mx-1 my-1.5 w-px bg-border" />
           {importUriMenu(<ToolbarButton icon={ClipboardPaste} label={t('actions.importUri')} data-testid="import-uri-toolbar-btn" />)}
           <ToolbarButton
@@ -2440,7 +2609,14 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
           </div>
 
           <ScrollArea className="min-h-0 flex-1 bg-background">
-            <table data-testid="connection-table" className="w-full table-fixed border-collapse text-ui-xs" {...dropProps('')}>
+            <table
+              data-testid="connection-table"
+              className="w-full table-fixed border-collapse text-ui-xs"
+              {...dropProps('')}
+              onDragLeave={(e) => {
+                if (dropHint && !e.currentTarget.contains(e.relatedTarget as Node | null)) setDropHint(null);
+              }}
+            >
               <colgroup>
                 <col className="w-[34%]" />
                 <col className="w-[26%]" />
@@ -2469,20 +2645,24 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {folders.map(folder => {
+                {folders.map((folder, folderIndex) => {
                   const rows = rowsInFolder(folder.id);
                   // A filter shows where its matches are: their folders open, the rest drop out.
                   const filtering = searchQuery !== '';
                   if (filtering && rows.length === 0) return null;
                   const isExpanded = filtering || expandedFolders[folder.id];
+                  const lineBelow = folderLineBelowRows(folder.id, !!isExpanded);
                   return (
                     <React.Fragment key={folder.id}>
                       <ContextMenu>
                         <ContextMenuTrigger asChild>
                           <tr
-                            className="cursor-default border-b border-border/40 hover:bg-muted/40"
+                            className={cn('cursor-default border-b border-border/40 hover:bg-muted/40', !lineBelow && dropLine(folder.id))}
                             aria-expanded={!!isExpanded}
+                            data-testid={`folder-row-${folder.id}`}
+                            data-drop-position={dropHint?.id === folder.id ? dropHint.where : undefined}
                             onClick={() => toggleFolderExpand(folder.id)}
+                            {...dragProps('folder', folder.id)}
                             {...dropProps(folder.id)}
                           >
                             <td colSpan={4} className="px-2 py-1">
@@ -2503,6 +2683,15 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                           </tr>
                         </ContextMenuTrigger>
                         <ContextMenuContent className={NESTED_SELECT_Z}>
+                          <ContextMenuItem className={ctxItemClass} title={canReorder ? undefined : t('actions.reorderNeedsCustom')} disabled={!canReorder || folderIndex === 0} onClick={() => moveFolderBy(folder.id, -1)}>
+                            <ArrowUp />
+                            <span>{t('folder.moveUp')}</span>
+                          </ContextMenuItem>
+                          <ContextMenuItem className={ctxItemClass} title={canReorder ? undefined : t('actions.reorderNeedsCustom')} disabled={!canReorder || folderIndex === folders.length - 1} onClick={() => moveFolderBy(folder.id, 1)}>
+                            <ArrowDown />
+                            <span>{t('folder.moveDown')}</span>
+                          </ContextMenuItem>
+                          <ContextMenuSeparator />
                           <ContextMenuItem className={ctxItemClass} onClick={() => handleRenameFolder(folder)}>
                             <Pencil />
                             <span>{t('folder.rename')}</span>
@@ -2513,9 +2702,14 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                           </ContextMenuItem>
                         </ContextMenuContent>
                       </ContextMenu>
-                      {isExpanded && rows.map(row => profileRow(row, true))}
+                      {isExpanded && rows.map((row, i) => profileRow(row, true, lineBelow && i === rows.length - 1))}
                       {isExpanded && rows.length === 0 && (
-                        <tr className="border-b border-border/40">
+                        <tr
+                          className={cn('border-b border-border/40', lineBelow && LINE_AFTER)}
+                          data-testid={`folder-empty-${folder.id}`}
+                          data-folder-drop-below={lineBelow || undefined}
+                          {...dropProps(folder.id, true)}
+                        >
                           <td colSpan={4} className="py-1 pl-10 text-ui-2xs italic text-muted-foreground">{t('sidebar.emptyFolder')}</td>
                         </tr>
                       )}
