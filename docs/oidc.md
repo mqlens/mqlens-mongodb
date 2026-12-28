@@ -178,6 +178,10 @@ to the identity provider, the login fails at its first request, reading the
 identity provider's configuration: you'll see "MQLens could not read your
 identity provider's configuration", before any browser opens.
 
+A login through a SOCKS5 proxy needs TLS with certificate checks on. The
+proxy decides where the connection ends up, so only a trusted certificate
+shows that the login's token reaches the host you allowed.
+
 ## SSH tunnels
 
 OIDC works over an SSH tunnel, and allowed hosts protect a tunnelled
@@ -284,6 +288,9 @@ custom list replaces the built-in defaults rather than extending them. The
 same applies over an SSH tunnel: the host to allow is still the
 deployment's own host from the connection URI, not `127.0.0.1`, and MQLens
 checks it before opening the tunnel (see **SSH tunnels** above).
+
+**"An OIDC login through a SOCKS5 proxy needs TLS with certificate checks on. Turn on TLS and turn off “Allow invalid certificates” and “Allow invalid hostnames”."**
+MQLens refused before opening a browser. See **Proxies** above.
 
 **"Your identity provider rejected the login request. Check the application registration for this deployment."**
 The identity provider itself rejected the request — commonly a
