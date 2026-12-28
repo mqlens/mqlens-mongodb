@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import { Trans, useTranslation } from 'react-i18next';
 import { invoke, Channel } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
@@ -1698,7 +1699,10 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
   };
 
   // Native file picker for TLS certificate paths.
-  const pickTlsFile = async (field: 'tlsCa' | 'tlsClientCert') => {
+  const pickTlsFile = async (
+    field: 'tlsCa' | 'tlsClientCert',
+    apply = (path: string) => setEditorState(prev => ({ ...prev, [field]: path })),
+  ) => {
     try {
       const path = await open({
         multiple: false,
@@ -1709,10 +1713,97 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
           { name: t('filePicker.allFilesFilter'), extensions: ['*'] },
         ],
       });
-      if (typeof path === 'string') setEditorState(prev => ({ ...prev, [field]: path }));
+      if (typeof path === 'string') apply(path);
     } catch {
       /* user cancelled */
     }
+  };
+
+  // "Full URI string only" ignores every field on the other tabs, so a fix that
+  // lands on one of them has to read the URI into the fields first.
+  const asFields = (s: typeof BLANK_CONN): typeof BLANK_CONN => {
+    if (s.topology !== 'uri') return s;
+    try {
+      return { ...s, ...parseUriIntoFields(s.uri) };
+    } catch {
+      return s; // a half-typed %-escape
+    }
+  };
+
+  /** Change a TLS setting, show it on its tab, and drop the error it answers. */
+  const applyTlsFix = (change: Partial<typeof BLANK_CONN>) => {
+    setEditorState(prev => ({ ...asFields(prev), ...change }));
+    setActiveEditorTab('tls');
+    setConnectError(null);
+    setTestResult(null);
+  };
+
+  /** Open a tab with the first of these fields it shows focused. */
+  const goToField = (tab: string, ...selectors: string[]) => {
+    flushSync(() => {
+      if (tab === 'auth') setEditorState(asFields);
+      setActiveEditorTab(tab);
+    });
+    selectors
+      .map((s) => document.querySelector<HTMLElement>(s))
+      .find(Boolean)
+      ?.focus();
+  };
+
+  /** The buttons that act on a diagnosed connection error (#366). */
+  const connectionFixes = (raw: string) => {
+    const info = summarizeConnectionError(raw);
+    const fields = asFields(editorState);
+    const fixes: { label: string; run: () => void }[] = [];
+    let note = '';
+    switch ('summaryKey' in info ? info.summaryKey : '') {
+      case 'errors:conn.tlsNotTrusted':
+        fixes.push(
+          { label: t('fix.useCaFile'), run: () => void pickTlsFile('tlsCa', (tlsCa) => applyTlsFix({ tlsMode: 'file', tlsCa })) },
+          // A mongodb+srv address is TLS with the switch off, which would show
+          // this setting greyed out.
+          {
+            label: t('tls.allowInvalidCerts'),
+            run: () => applyTlsFix({ tlsMode: fields.tlsMode === 'off' ? 'system' : fields.tlsMode, tlsAllowInvalidCerts: true }),
+          },
+        );
+        note = t('tls.validationWarning');
+        break;
+      case 'errors:conn.authFailed':
+        fixes.push({
+          label: t('fix.editCredentials'),
+          run: () => goToField('auth', '#auth-pass', '#auth-user', '[data-testid="auth-method-select"]'),
+        });
+        // A wrong authSource fails exactly like a wrong password, and is the
+        // last field anyone suspects.
+        if (fields.authMethod.startsWith('scram')) note = `${t('auth.authDatabase')}: ${fields.authDb || 'admin'}`;
+        break;
+      case 'errors:conn.refused':
+      case 'errors:conn.dnsFailed':
+      case 'errors:conn.selectionTimeout':
+        fixes.push({
+          label: t('fix.editServer'),
+          run: () => goToField('server', '#connection-uri', '#host-list', '[data-testid="member-host-0"]'),
+        });
+        break;
+      case 'errors:conn.handshakeClosed':
+        if (fields.tlsMode === 'off' && (fields.protocol !== 'mongodb+srv' || fields.tlsOffExplicit))
+          fixes.push({ label: t('fix.enableTls'), run: () => applyTlsFix({ tlsMode: fields.tlsCa ? 'file' : 'system' }) });
+        break;
+    }
+    if (fixes.length === 0) return null;
+    return (
+      <div className="ml-[18px] mt-1.5 flex flex-col gap-1.5" data-testid="connection-fixes">
+        {note && <div className="text-muted-foreground">{note}</div>}
+        <div className="flex flex-wrap gap-1.5">
+          {fixes.map(({ label, run }) => (
+            <Button key={label} type="button" variant="outline" size="sm" className="h-7 text-xs text-foreground" onClick={run}>
+              {label}
+            </Button>
+          ))}
+        </div>
+      </div>
+    );
   };
 
   const openEditorForImport = () => {
@@ -3962,6 +4053,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                       )}
                       {!testResult.success && (
                         <>
+                          {connectionFixes(testResult.message ?? '')}
                           <Button
                             type="button"
                             variant="link"
@@ -4012,6 +4104,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                   {hint && (
                     <div className="ml-[18px] mt-1 font-normal text-muted-foreground">{hint}</div>
                   )}
+                  {connectionFixes(connectError)}
                   <Button
                     type="button"
                     variant="link"
