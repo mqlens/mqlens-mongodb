@@ -2971,9 +2971,9 @@ async fn read_document(
     database: String,
     collection: String,
     filter: String,
-    for_display: Option<bool>,
+    as_bson: Option<bool>,
 ) -> Result<Option<String>, String> {
-    crate::db::query::read_document_impl(&state, &id, &database, &collection, &filter, for_display.unwrap_or(false)).await
+    crate::db::query::read_document_impl(&state, &id, &database, &collection, &filter, as_bson.unwrap_or(false)).await
 }
 
 #[tauri::command]

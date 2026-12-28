@@ -173,8 +173,10 @@ mod integration {
         assert_eq!(raw(1).await, doc! { "_id": 1, "meta": { "at": 3 } });
         assert_eq!(raw(2).await, odd);
         // It can be looked at as well, though History will not keep it.
-        let read = |for_display| crate::db::query::read_document_impl(&state, &id, &db, "dst", r#"{"_id":2}"#, for_display);
-        assert_eq!(read(true).await.unwrap().unwrap(), r#"{"_id":{"$numberInt":"2"},"v":{"$numberLong":"7","other":{"$numberInt":"1"}}}"#);
+        let read = |as_bson| crate::db::query::read_document_impl(&state, &id, &db, "dst", r#"{"_id":2}"#, as_bson);
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(read(true).await.unwrap().unwrap()).unwrap();
+        assert_eq!(crate::db::stored(mongodb::bson::RawDocumentBuf::from_bytes(bytes).unwrap()).unwrap(), odd);
         assert!(read(false).await.is_err());
 
         // MongoDB calls 1 and 1.0 equal, and "a" and "A" on a collection that ignores case. Neither is what was read.

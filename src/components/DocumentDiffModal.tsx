@@ -14,6 +14,8 @@ interface DocumentDiffModalProps {
   isOpen: boolean;
   left: Record<string, unknown>;
   right: Record<string, unknown>;
+  /** The documents hold BSON values already, not Extended JSON. */
+  bson?: boolean;
   onClose: () => void;
 }
 
@@ -161,9 +163,9 @@ export const DocumentDiffView: React.FC<{
   );
 };
 
-export const DocumentDiffModal: React.FC<DocumentDiffModalProps> = ({ isOpen, left, right, onClose }) => {
+export const DocumentDiffModal: React.FC<DocumentDiffModalProps> = ({ isOpen, left, right, bson, onClose }) => {
   const { t } = useTranslation('documents');
-  const diff = useMemo(() => diffDocuments(toBson(left), toBson(right)), [left, right]);
+  const diff = useMemo(() => (bson ? diffDocuments(left, right) : diffDocuments(toBson(left), toBson(right))), [left, right, bson]);
 
   useEscapeClose(isOpen, onClose);
 

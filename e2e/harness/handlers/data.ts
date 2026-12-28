@@ -6,6 +6,7 @@
 // matching, and writes are checked and then dropped, so its documents never
 // change. Only its indexes do, as in the backend. Every write passes the
 // backend's write guard first.
+import { Binary, EJSON, serialize } from 'bson';
 import type { Backend, Handler } from '../backend';
 import { generateDocuments, inferTemplate, previewDocuments } from '../generate';
 import { collectionForWrite, guardWritable, isMock } from '../lookup';
@@ -532,10 +533,11 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
     },
     // One whole document by its filter (an `_id`), whatever a tab's projection:
     // what Restore compares a History entry with.
-    read_document: ({ id, database: db, collection: coll, filter }) => {
+    read_document: ({ id, database: db, collection: coll, filter, asBson }) => {
       const where = parseJson<Doc>(filter, {}, 'filter');
       const match = isMock(state, id) ? mockMatches : matches;
       const doc = collection(id, db, coll).docs.find((d) => match(d, where));
+      if (doc && asBson) return new Binary(serialize(EJSON.parse(JSON.stringify(doc), { relaxed: false }))).toString('base64');
       return doc ? JSON.stringify(doc) : null;
     },
     // write_history/: per connection name and namespace, newest first, at most 500.

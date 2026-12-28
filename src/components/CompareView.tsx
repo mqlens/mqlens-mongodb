@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { Binary, deserialize } from 'bson';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -134,8 +135,8 @@ export const CompareView: React.FC<CompareViewProps> = ({ connectionId, database
   const show = async (row: Row) => {
     const read = async (side: Side, id: string | null): Promise<Doc> => {
       if (!id) return {};
-      const text = await invoke<string | null>('read_document', { ...side, filter: `{"_id":${id}}`, forDisplay: true });
-      return text ? (JSON.parse(text) as Doc) : {};
+      const text = await invoke<string | null>('read_document', { ...side, filter: `{"_id":${id}}`, asBson: true });
+      return text ? deserialize(Binary.createFromBase64(text).buffer, { promoteValues: false }) : {};
     };
     try {
       const [left, right] = await Promise.all([read({ id: connectionId, database, collection }, row.sourceId), read(target, row.targetId)]);
@@ -294,14 +295,14 @@ export const CompareView: React.FC<CompareViewProps> = ({ connectionId, database
               variant="outline"
               size="sm"
               className="self-start"
-              onClick={() => void load(compared!, kind, page.rows.length).then((next) => setPage({ ...next, rows: [...page.rows, ...next.rows] }), (e) => setError(String(e)))}
+              onClick={() => void load(compared!, kind, page.rows.length).then((next) => setPage((now) => (now === page ? { ...next, rows: [...page.rows, ...next.rows] } : now)), (e) => setError(String(e)))}
             >
               {t('compareView.more')}
             </Button>
           )}
         </>
       )}
-      {open && <DocumentDiffModal isOpen left={open.left} right={open.right} onClose={() => setOpen(undefined)} />}
+      {open && <DocumentDiffModal isOpen bson left={open.left} right={open.right} onClose={() => setOpen(undefined)} />}
     </div>
   );
 };

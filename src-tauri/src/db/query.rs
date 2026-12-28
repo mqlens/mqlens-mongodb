@@ -37,18 +37,19 @@ pub async fn execute_mql_query_impl(
 }
 
 /// The whole document History keeps of a write, read as stored so it can be
-/// written as [`crate::db::documents::history_json`] says. `for_display` also
-/// gives a document that text cannot insert back, for one that is only shown.
+/// written as [`crate::db::documents::history_json`] says. `as_bson` gives the
+/// document's own bytes in base64 instead: text cannot tell a sub-document that
+/// imitates an Extended JSON type from that type.
 pub async fn read_document_impl(
     state: &AppState,
     id: &str,
     database: &str,
     collection: &str,
     filter: &str,
-    for_display: bool,
+    as_bson: bool,
 ) -> Result<Option<String>, String> {
     let started = std::time::Instant::now();
-    let result = read_document_inner(state, id, database, collection, filter, for_display).await;
+    let result = read_document_inner(state, id, database, collection, filter, as_bson).await;
     crate::audit::maybe_record_result(
         state,
         Some(id),
@@ -71,7 +72,7 @@ async fn read_document_inner(
     database: &str,
     collection: &str,
     filter: &str,
-    for_display: bool,
+    as_bson: bool,
 ) -> Result<Option<String>, String> {
     let is_mock = *state
         .mocks
@@ -110,8 +111,10 @@ async fn read_document_inner(
                 .next()
         }
     };
-    if for_display {
-        return Ok(found.map(|doc| mongodb::bson::Bson::Document(doc).into_canonical_extjson().to_string()));
+    if as_bson {
+        use base64::Engine as _;
+        let bytes = found.map(|doc| mongodb::bson::RawDocumentBuf::from_document(&doc)).transpose().map_err(|e| e.to_string())?;
+        return Ok(bytes.map(|raw| base64::engine::general_purpose::STANDARD.encode(raw.as_bytes())));
     }
     found.as_ref().map(crate::db::documents::history_json).transpose()
 }

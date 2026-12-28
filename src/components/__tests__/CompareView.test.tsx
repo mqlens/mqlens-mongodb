@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Binary, serialize } from 'bson';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderWithProviders } from '../../test/render-with-providers';
@@ -53,7 +54,7 @@ describe('CompareView (#212)', () => {
       if (cmd === 'start_compare') return task('cmp', 'compare');
       if (cmd === 'start_sync') return task('sync', 'sync');
       if (cmd === 'get_comparison') return { counts, rows: [{ key: `"${args.kind}-1"`, sourceId: args.kind === 'removed' ? null : '1', targetId: args.kind === 'added' ? null : '2' }] };
-      if (cmd === 'read_document') return JSON.stringify({ _id: 1, from: args.id });
+      if (cmd === 'read_document') return new Binary(serialize({ _id: 1, meta: { $numberLong: '7', other: args.id === 'c1' ? 1 : 2 } })).toString('base64');
       throw new Error(cmd);
     });
   });
@@ -83,12 +84,40 @@ describe('CompareView (#212)', () => {
     fireEvent.click(await screen.findByRole('button', { name: '"changed-1"' }));
     await screen.findByRole('dialog');
     expect(calls('read_document')).toEqual([
-      { id: 'c1', database: 'shop', collection: 'orders', filter: '{"_id":1}', forDisplay: true },
-      { id: 'c2', database: 'shop', collection: 'orders', filter: '{"_id":2}', forDisplay: true },
+      { id: 'c1', database: 'shop', collection: 'orders', filter: '{"_id":1}', asBson: true },
+      { id: 'c2', database: 'shop', collection: 'orders', filter: '{"_id":2}', asBson: true },
     ]);
+    // Fields that imitate Extended JSON are shown, not read as a number.
+    expect(screen.getByTestId('diff-left')).toHaveTextContent('"other" : NumberInt(1)');
+    expect(screen.getByTestId('diff-right')).toHaveTextContent('"other" : NumberInt(2)');
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     fireEvent.click(screen.getByRole('tab', { name: '3 removed' }));
     expect(await screen.findByRole('button', { name: '"removed-1"' })).toBeInTheDocument();
+  });
+
+  it('drops a page that arrives after another kind was chosen, or twice', async () => {
+    counts = { ...COUNTS, changed: 450 };
+    const waiting: (() => void)[] = [];
+    const answer = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args: Record<string, number>) => {
+      if (cmd !== 'get_comparison') return answer(cmd, args);
+      if (args.skip > 0) await new Promise<void>((resolve) => waiting.push(resolve));
+      const rows = Array.from({ length: args.limit }, (_, i) => ({ key: `"${args.kind}-${args.skip + i}"`, sourceId: '1', targetId: '2' }));
+      return { counts, rows };
+    });
+    await compared();
+    const arrive = () => act(async () => waiting.splice(0).forEach((resolve) => resolve()));
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    fireEvent.click(button('Show more'));
+    await arrive();
+    const { limit } = calls('get_comparison')[0];
+    expect(screen.getAllByRole('button', { name: /^"changed-/ })).toHaveLength(2 * limit);
+
+    fireEvent.click(button('Show more'));
+    fireEvent.click(screen.getByRole('tab', { name: '3 removed' }));
+    await screen.findByRole('button', { name: '"removed-0"' });
+    await arrive();
+    expect(screen.queryByRole('button', { name: /^"changed-/ })).toBeNull();
   });
 
   it('syncs without deleting unless asked, and says what it did', async () => {
