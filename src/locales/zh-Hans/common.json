@@ -33,6 +33,7 @@
     "schema": "结构分析：{{collection}}",
     "settings": "设置",
     "tasks": "任务",
+    "transaction": "事务：{{db}}",
     "users": "用户：{{name}}",
     "validation": "校验规则：{{collection}}",
     "watch": "监听：{{target}}"

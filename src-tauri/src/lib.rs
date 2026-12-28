@@ -3428,6 +3428,17 @@ async fn delete_document(
 }
 
 #[tauri::command]
+async fn run_transaction(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    ops: Vec<db::transaction::TransactionOp>,
+    commit: bool,
+    confirmed: Option<bool>,
+) -> Result<db::transaction::TransactionResult, String> {
+    db::transaction::run_transaction_impl(&state, &id, ops, commit, confirmed.unwrap_or(false)).await
+}
+
+#[tauri::command]
 async fn delete_many(
     state: tauri::State<'_, AppState>,
     id: String,
@@ -4855,6 +4866,7 @@ pub fn run() {
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
             log_frontend_error,
+            run_transaction,
             connect_db,
             cancel_oidc_login,
             forget_oidc_login,

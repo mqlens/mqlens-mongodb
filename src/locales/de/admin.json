@@ -129,6 +129,32 @@
       "loading": "Replikatset-Status wird geladen…"
     }
   },
+  "transactionView": {
+    "add": "Operation hinzufügen",
+    "collection": "Collection",
+    "commit": "Commit",
+    "committed_one": "{{count}} Operation übernommen.",
+    "committed_other": "{{count}} Operationen übernommen.",
+    "confirmMany_one": "{{count}} Operation ändert oder löscht alle Dokumente, die ihr Filter findet.",
+    "confirmMany_other": "{{count}} Operationen ändern oder löschen alle Dokumente, die ihre Filter finden.",
+    "confirmTitle": "Diese Transaktion übernehmen?",
+    "database": "Datenbank",
+    "delete": "Löschen",
+    "document": "Dokument",
+    "filter": "Filter",
+    "hint": "Diese Operationen laufen zusammen: Entweder bleiben alle erhalten oder keine.",
+    "insert": "Einfügen",
+    "many": "Alle passenden Dokumente",
+    "operation": "Operation",
+    "remove": "Operation entfernen",
+    "result": "{{matched}} gefunden, {{changed}} geändert",
+    "rolledBack": "Operation {{number}} ist fehlgeschlagen, deshalb wurde alles zurückgesetzt.",
+    "test": "Testen",
+    "testHint": "Führt die Operationen aus, zeigt ihre Ergebnisse und setzt sie zurück",
+    "tested": "Der Test lief und wurde zurückgesetzt. Nichts wurde geändert.",
+    "unreadable": "Operation {{number}}: {{message}}",
+    "update": "Aktualisieren"
+  },
   "userManagementView": {
     "title": "Benutzerverwaltung",
     "actions": {

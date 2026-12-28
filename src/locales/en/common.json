@@ -33,6 +33,7 @@
     "schema": "Schema: {{collection}}",
     "settings": "Settings",
     "tasks": "Tasks",
+    "transaction": "Transaction: {{db}}",
     "users": "Users: {{name}}",
     "validation": "Validation: {{collection}}",
     "watch": "Watch: {{target}}"

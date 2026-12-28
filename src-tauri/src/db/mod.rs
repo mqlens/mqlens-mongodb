@@ -14,6 +14,7 @@ pub mod query;
 pub mod schema;
 pub mod stats;
 pub mod tasks;
+pub mod transaction;
 pub mod users;
 pub mod version;
 
