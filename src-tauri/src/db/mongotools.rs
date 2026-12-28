@@ -758,22 +758,25 @@ impl ToolLogin {
         Ok(Some(Self { session, client: crate::require_real_client(state, id)? }))
     }
 
-    /// A private file holding a current token, for a tool about to connect
-    /// with `uri`.
-    async fn token_file(&self, uri: &str) -> Result<tempfile::TempPath, String> {
-        self.check_hosts(uri).await?;
+    /// For a tool about to connect with `uri`: the URI to give it, and a
+    /// private file holding a current token.
+    async fn hand_over(&self, uri: &str) -> Result<(String, tempfile::TempPath), String> {
         if expires_soon(&self.session) && !self.session.renew().await {
             // The driver signs in again, in the browser if it must, when the
             // server no longer takes the old token.
             self.admin(mongodb::bson::doc! { "ping": 1 }).await?;
         }
         let held = self.session.held().ok_or("The connection holds no OIDC login")?;
-        write_token(&held.token)
+        // Last, since the login above can take minutes.
+        let options = self.check_hosts(uri).await?;
+        Ok((pin_hosts(uri, &options), write_token(&held.token)?))
     }
 
     /// The tools send the token to every member they find and know nothing of
     /// the profile's allowed hosts, so those are checked before they start.
-    async fn check_hosts(&self, uri: &str) -> Result<(), String> {
+    /// ponytail: a member added while the tool runs is not checked. Only the
+    /// allowed servers, which hold the token already, can announce one.
+    async fn check_hosts(&self, uri: &str) -> Result<mongodb::options::ClientOptions, String> {
         let options = mongodb::options::ClientOptions::parse(uri).await.map_err(|e| e.to_string())?;
         let mut hosts: Vec<String> = options.hosts.iter().map(|host| host.to_string()).collect();
         if options.direct_connection != Some(true) {
@@ -784,7 +787,7 @@ impl ToolLogin {
             }
         }
         match hosts.iter().all(|host| self.session.admits(host)) {
-            true => Ok(()),
+            true => Ok(options),
             false => Err("tools.errors.oidcHostNotAllowed".to_string()),
         }
     }
@@ -813,6 +816,18 @@ async fn keep_token_fresh(session: &Arc<OidcSession>, file: &Path, every: Durati
             written = held.token;
         }
     }
+}
+
+/// `uri` naming the hosts just checked, so that the tool does not look an SRV
+/// name up again and get others.
+fn pin_hosts(uri: &str, options: &mongodb::options::ClientOptions) -> String {
+    if !uri.starts_with("mongodb+srv://") {
+        return uri.to_string();
+    }
+    let hosts: Vec<String> = options.hosts.iter().map(|host| host.to_string()).collect();
+    let load_balanced = options.load_balanced == Some(true);
+    // No auth source from DNS: `token_file_uri` has already set it.
+    crate::discover::seed_list_uri(uri, &hosts, options.repl_set_name.as_deref(), None, load_balanced)
 }
 
 async fn wait_for_cancel(cancel: &AtomicBool) {
@@ -857,8 +872,8 @@ async fn run_tool_process(
         return spawn_tool(tasks, task_id, cancel, tool_path, args, uri, direct_connection, None).await;
     };
     let tool_uri = prepare_tool_uri(&uri, direct_connection);
-    let file = tokio::select! {
-        file = login.token_file(&tool_uri) => file?,
+    let (uri, file) = tokio::select! {
+        handed = login.hand_over(&tool_uri) => handed?,
         _ = wait_for_cancel(cancel) => return Ok(ToolOutcome::Cancelled),
     };
     tokio::select! {
@@ -1579,7 +1594,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tool = token_recording_tool(dir.path());
         let (state, _) =
-            signed_in_state("the-token", "mongodb://127.0.0.1:1/?directConnection=true&authMechanism=MONGODB-OIDC");
+            signed_in_state("the-token", "mongodb://bob@127.0.0.1:1/?directConnection=true&authMechanism=MONGODB-OIDC");
 
         let task = run_dump(&state, &tool).await;
 
@@ -1609,6 +1624,23 @@ mod tests {
 
         assert_eq!(task.error.as_deref(), Some("tools.errors.oidcHostNotAllowed"));
         assert!(!dir.path().join("token").exists(), "the tool never ran");
+    }
+
+    #[test]
+    fn the_tool_gets_the_hosts_that_were_checked_and_not_an_srv_name() {
+        let host = |name: &str| mongodb::options::ServerAddress::parse(name).unwrap();
+        let options = mongodb::options::ClientOptions::builder()
+            .hosts(vec![host("a.corp:27017"), host("b.corp:27018")])
+            .repl_set_name("rs0".to_string())
+            .build();
+        let pinned = pin_hosts("mongodb+srv://bob@db.corp/?authSource=$external&authMechanism=MONGODB-OIDC", &options);
+        assert!(pinned.starts_with("mongodb://bob@a.corp:27017,b.corp:27018/?"), "{pinned}");
+        for kept in ["authSource=$external", "authMechanism=MONGODB-OIDC", "replicaSet=rs0", "tls=true"] {
+            assert!(pinned.contains(kept), "{kept} in {pinned}");
+        }
+
+        let plain = "mongodb://a.corp/?authMechanism=MONGODB-OIDC";
+        assert_eq!(pin_hosts(plain, &options), plain);
     }
 
     #[tokio::test]

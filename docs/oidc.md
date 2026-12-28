@@ -229,7 +229,9 @@ have no browser login of their own, but they can read a token from a file:
   it expires, using the refresh token. If your identity provider issues no
   refresh token, a dump or restore that outlasts the token fails.
 - If the token has already run out when you start and can't be refreshed, a
-  browser login may open first.
+  browser login opens first.
+- If it is about to run out and can't be refreshed, the tool starts with it
+  and fails when it runs out. Disconnect and connect again first.
 
 The tools don't know your **Allowed hosts**, so MQLens checks the
 deployment's hosts against them before it starts a tool.
