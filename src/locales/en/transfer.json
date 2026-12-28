@@ -18,6 +18,7 @@
     "identical_other": "{{count}} identical",
     "ignore": "Ignore fields",
     "insert": "Insert added",
+    "insertWhole": "New documents are inserted whole, including ignored fields ({{fields}}).",
     "key": "Match by",
     "more": "Show more",
     "none": "Nothing here.",

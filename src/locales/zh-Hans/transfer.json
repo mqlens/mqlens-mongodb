@@ -15,6 +15,7 @@
     "identical_other": "{{count}} 个相同",
     "ignore": "忽略字段",
     "insert": "插入新增文档",
+    "insertWhole": "新增文档将完整插入，包括忽略的字段（{{fields}}）。",
     "key": "匹配字段",
     "more": "显示更多",
     "none": "此处没有内容。",

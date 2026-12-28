@@ -18,6 +18,7 @@
     "identical_other": "{{count}} identisch",
     "ignore": "Felder ignorieren",
     "insert": "Neue einfügen",
+    "insertWhole": "Neue Dokumente werden vollständig eingefügt, auch mit ignorierten Feldern ({{fields}}).",
     "key": "Abgleichen nach",
     "more": "Mehr anzeigen",
     "none": "Hier gibt es nichts.",

@@ -106,6 +106,16 @@ describe('CompareView (#212)', () => {
     expect(screen.queryByRole('button', { name: 'Sync…' })).toBeNull();
   });
 
+  it('says that new documents are inserted with their ignored fields', async () => {
+    renderWithProviders(<Host mode="normal" />);
+    fireEvent.change(screen.getByLabelText('Ignore fields'), { target: { value: 'secret' } });
+    fireEvent.click(button('Compare'));
+    await screen.findByRole('progressbar');
+    act(() => finish({ status: 'completed' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Sync…' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('New documents are inserted whole, including ignored fields (secret).');
+  });
+
   it.each(['normal', 'confirm_destructive'] as const)('deletes only after the collection name is typed (%s)', async (mode) => {
     await compared(mode);
     fireEvent.click(screen.getByLabelText(/^Delete/));

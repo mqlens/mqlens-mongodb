@@ -155,7 +155,10 @@ export const CompareView: React.FC<CompareViewProps> = ({ connectionId, database
     if (!compared || !planned) return;
     const to = connections.find((c) => c.id === target.id);
     const title = t('compareView.confirmTitle');
-    const message = t('compareView.confirm', { ...planned, collection: `${target.database}.${target.collection}`, connection: to?.name ?? '' });
+    const message = [
+      t('compareView.confirm', { ...planned, collection: `${target.database}.${target.collection}`, connection: to?.name ?? '' }),
+      ...(planned.insert > 0 && ignore.trim() ? [t('compareView.insertWhole', { fields: ignore.trim() })] : []),
+    ].join(' ');
     const typed = planned.delete > 0 || (planned.update > 0 && to?.mode === 'confirm_destructive');
     const agreed = typed
       ? await confirmByTypedName(

@@ -16,7 +16,7 @@ use mongodb::error::{Error, ErrorKind, WriteFailure};
 use mongodb::Collection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -53,7 +53,8 @@ pub struct CompareRequest {
     pub key: String,
     /// Extended JSON. A document is compared when either side matches it.
     pub filter: Option<String>,
-    /// Dotted paths that neither count as a difference nor get written.
+    /// Dotted paths that do not count as a difference and that an update leaves
+    /// alone. A new document is inserted whole, these included.
     #[serde(default)]
     pub ignore: Vec<String>,
 }
@@ -251,6 +252,32 @@ fn read_error(side: &Side, e: Error) -> String {
     format!("Could not read {}: {e}", side.name())
 }
 
+/// Files a document MongoDB returned for the `wanted` keys under its key.
+///
+/// MongoDB can see a match where the bytes differ: a collection that ignores
+/// case, or a decimal equal to an integer. Read as "missing", such a document's
+/// twin would be deleted, so the comparison stops instead.
+fn file_under(
+    found: &mut HashMap<Vec<u8>, Document>,
+    wanted: &HashSet<Vec<u8>>,
+    doc: Document,
+    field: &str,
+    side: &Side,
+) -> Result<(), String> {
+    let value = key_of(&doc, field, side)?;
+    let key = lookup_key(value)?;
+    if !wanted.contains(&key) {
+        return Err(format!(
+            "{} has \"{field}\" {value}, which MongoDB matches to a value written differently on the other side. These collections cannot be compared by this field.",
+            side.name()
+        ));
+    }
+    match found.insert(key, doc) {
+        Some(_) => Err(duplicate_key(field, side)),
+        None => Ok(()),
+    }
+}
+
 /// The documents whose `field` is one of `keys`, by that field.
 async fn lookup(
     coll: &Collection<Document>,
@@ -259,12 +286,10 @@ async fn lookup(
     keys: Vec<Bson>,
 ) -> Result<HashMap<Vec<u8>, Document>, String> {
     let mut found = HashMap::new();
+    let wanted = keys.iter().map(lookup_key).collect::<Result<HashSet<_>, _>>()?;
     let mut cursor = coll.find(doc! { field: { "$in": keys } }).await.map_err(|e| read_error(side, e))?;
     while let Some(doc) = cursor.try_next().await.map_err(|e| read_error(side, e))? {
-        let key = lookup_key(key_of(&doc, field, side)?)?;
-        if found.insert(key, doc).is_some() {
-            return Err(duplicate_key(field, side));
-        }
+        file_under(&mut found, &wanted, doc, field, side)?;
     }
     Ok(found)
 }
@@ -357,7 +382,7 @@ impl Comparer<'_> {
                 done.extend(doc.get("_id").cloned());
             }
         }
-        let done = done.iter().map(lookup_key).collect::<Result<std::collections::HashSet<_>, _>>()?;
+        let done = done.iter().map(lookup_key).collect::<Result<HashSet<_>, _>>()?;
         for (doc, key) in batch.iter().zip(&keys) {
             match others.get(&lookup_key(key)?) {
                 None => self.record(key, None, Some(doc))?,
@@ -767,6 +792,20 @@ mod tests {
         assert_ne!(key(Bson::Int32(1)), key(Bson::String("1".into())));
         // A float this large stands for many integers.
         assert_ne!(key(Bson::Int64(i64::MAX)), key(Bson::Double(i64::MAX as f64)));
+    }
+
+    /// Taking such a document for a missing one would delete its twin.
+    #[test]
+    fn a_match_only_mongodb_sees_stops_the_comparison() {
+        let side = request("_id", &[]).source;
+        let file = |asked: Bson, got: Bson| {
+            let wanted = HashSet::from([lookup_key(&asked).unwrap()]);
+            file_under(&mut HashMap::new(), &wanted, doc! { "_id": got }, "_id", &side)
+        };
+        assert!(file(1.into(), 1.0.into()).is_ok());
+        // A case-insensitive collection, and an equal number of a type not normalised here.
+        assert!(file("a".into(), "A".into()).unwrap_err().contains("d.c"));
+        assert!(file(1.into(), Bson::Decimal128("1".parse().unwrap())).is_err());
     }
 
     #[test]
