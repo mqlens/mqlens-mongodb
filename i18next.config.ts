@@ -164,6 +164,7 @@ export default defineConfig({
       // template literal keyed off runtime data, not a string literal the
       // extractor's static analysis can see.
       'shell:tools.errors.oidcUnsupportedByDatabaseTools',
+      'shell:tools.errors.oidcHostNotAllowed',
       'errors:conn.tlsNotTrusted',
       'errors:conn.tlsNotTrustedHint',
       'errors:conn.authFailed',
