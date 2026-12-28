@@ -2228,4 +2228,59 @@ mod integration {
         assert!(list_custom_roles_impl(&state, &id, "admin").await.unwrap().iter().all(|r| r.role != role));
         cleanup(&state, &id, &db).await;
     }
+
+    // Every read and bulk write over a filter compares strings as the chosen
+    // collation does, so the rows, their count and what a Delete Many removes
+    // are one set.
+    #[tokio::test]
+    async fn it_collation_applies_to_every_query_real() {
+        use crate::db::{aggregate::*, documents::*, query::*};
+        let Some((state, id, db)) = connect().await else {
+            return;
+        };
+        let docs = ["bob", "BOB", "Alice", "x10", "x9"].map(|n| doc! { "n": n });
+        seed(&state, &id, &db, "people", docs.to_vec()).await;
+        let c = Some(r#"{"locale":"en","strength":2,"numericOrdering":true}"#);
+        let bob = r#"{"n":"Bob"}"#;
+
+        let found = execute_mql_query_collated(&state, &id, &db, "people", bob, "{}", "{}", 10, 0, c);
+        assert_eq!(found.await.unwrap().len(), 2);
+        let plain = execute_mql_query_impl(&state, &id, &db, "people", bob, "{}", "{}", 10, 0);
+        assert_eq!(plain.await.unwrap().len(), 0);
+
+        let xs = r#"{"n":{"$regex":"^x"}}"#;
+        let sorted = execute_mql_query_collated(
+            &state, &id, &db, "people", xs, r#"{"n":1}"#, r#"{"_id":0}"#, 10, 0, c,
+        );
+        assert_eq!(sorted.await.unwrap(), [r#"{"n":"x9"}"#, r#"{"n":"x10"}"#]);
+
+        assert_eq!(count_documents_collated(&state, &id, &db, "people", bob, c).await.unwrap(), 2);
+        let pipeline = r#"[{"$match":{"n":"Bob"}}]"#;
+        let rows = execute_aggregate_collated(&state, &id, &db, "people", pipeline, false, c);
+        assert_eq!(rows.await.unwrap().len(), 2);
+
+        let plan = explain_mql_query_collated(&state, &id, &db, "people", bob, c).await.unwrap();
+        assert!(plan.contains(r#""strength": 2"#), "{plan}");
+        let plan = explain_aggregate_query_collated(&state, &id, &db, "people", pipeline, c);
+        let plan = plan.await.unwrap();
+        assert!(plan.contains(r#""strength": 2"#), "{plan}");
+
+        let sampled = crate::db::export::sample_export_fields_impl(&state, &id, &db, "people", bob, "", c);
+        assert!(sampled.await.unwrap().contains(&"n".to_string()));
+        let options = crate::db::export::options::ExportOptions {
+            collation: c.map(str::to_string),
+            ..Default::default()
+        };
+        let preview = crate::db::export::preview_export_impl(
+            &state, &id, &db, "people", "ndjson", bob, "{}", "{}", "", Some(options),
+        );
+        assert_eq!(preview.await.unwrap().lines().count(), 2);
+
+        let set = r#"{"$set":{"seen":true}}"#;
+        let updated = update_many_collated(&state, &id, &db, "people", bob, set, true, c);
+        assert_eq!(updated.await.unwrap(), 2);
+        let deleted = delete_many_collated(&state, &id, &db, "people", bob, true, c);
+        assert_eq!(deleted.await.unwrap(), 2);
+        cleanup(&state, &id, &db).await;
+    }
 }

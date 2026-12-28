@@ -618,4 +618,35 @@ mod tests {
             ])
         );
     }
+
+    // The protocol has no field for a collation. Running without it would
+    // return, count or delete a different set of documents than asked for.
+    #[tokio::test]
+    async fn a_collation_is_refused_rather_than_dropped() {
+        use crate::db::{aggregate::*, documents::*, query::*};
+        let env = Env::new().await;
+        let (state, id) = connected(&env).await;
+        let c = Some(r#"{"locale":"en","strength":2}"#);
+        let (db, coll) = ("orders", "customers");
+        let set = r#"{"$set":{"a":1}}"#;
+
+        let refusals = [
+            execute_mql_query_collated(&state, &id, db, coll, "{}", "", "", 5, 0, c).await.err(),
+            count_documents_collated(&state, &id, db, coll, r#"{"a":1}"#, c).await.err(),
+            explain_mql_query_collated(&state, &id, db, coll, "{}", c).await.err(),
+            execute_aggregate_collated(&state, &id, db, coll, "[]", false, c).await.err(),
+            explain_aggregate_query_collated(&state, &id, db, coll, "[]", c).await.err(),
+            delete_many_collated(&state, &id, db, coll, r#"{"a":1}"#, true, c).await.err(),
+            update_many_collated(&state, &id, db, coll, r#"{"a":1}"#, set, true, c).await.err(),
+        ];
+
+        for (i, refusal) in refusals.into_iter().enumerate() {
+            assert_eq!(
+                refusal.as_deref(),
+                Some("Collation is not supported over MQLens Server yet"),
+                "call {i}"
+            );
+        }
+        env.fake.with(|s| assert!(s.last_find.is_none() && s.last_aggregate.is_none()));
+    }
 }
