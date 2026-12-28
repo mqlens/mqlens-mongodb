@@ -659,7 +659,10 @@ pub(crate) async fn replace_exactly(target: &Collection<RawDocumentBuf>, read: &
     match target.find_one_and_replace(exactly(read), raw).await? {
         None => Ok(0),
         Some(taken) if is_same(&taken, read) => Ok(1),
-        Some(taken) => target.replace_one(exactly(new), taken).await.map(|_| 0),
+        Some(taken) => match target.replace_one(exactly(new), taken).await {
+            Ok(r) if r.matched_count == 1 => Ok(0),
+            _ => Err(not_put_back()),
+        },
     }
 }
 
@@ -668,8 +671,15 @@ pub(crate) async fn delete_exactly(target: &Collection<RawDocumentBuf>, read: &D
     match target.find_one_and_delete(exactly(read)).await? {
         None => Ok(0),
         Some(taken) if is_same(&taken, read) => Ok(1),
-        Some(taken) => target.insert_one(taken).await.map(|_| 0),
+        Some(taken) => target.insert_one(taken).await.map(|_| 0).map_err(|_| not_put_back()),
     }
+}
+
+/// Ends the sync. The driver's own error can quote the document, and the
+/// activity log keeps this one.
+fn not_put_back() -> Error {
+    // `Error::custom` would not show its text.
+    std::io::Error::other("A document changed while it was being synced, and its new version could not be put back").into()
 }
 
 fn raw(doc: &Document) -> Result<RawDocumentBuf, String> {

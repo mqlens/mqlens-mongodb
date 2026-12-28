@@ -187,6 +187,12 @@ mod integration {
             assert_eq!(crate::db::compare::delete_exactly(&raw, &now).await.unwrap(), 1);
         }
 
+        // The server fills in an empty timestamp, so what was written cannot be found again to undo it. That is said, not counted as skipped.
+        coll("ci").insert_one(doc! { "_id": 1, "v": 1.0 }).await.unwrap();
+        let empty = mongodb::bson::Timestamp { time: 0, increment: 0 };
+        let lost = crate::db::compare::replace_exactly(&coll("ci").clone_with_type(), &doc! { "_id": 1, "v": 1 }, &doc! { "_id": 1, "at": empty }).await;
+        assert!(lost.unwrap_err().to_string().contains("could not be put back"));
+
         // Two documents outside the filter may share a value; one that a compared document shares it with may not.
         coll("src").drop().await.unwrap();
         coll("dst").drop().await.unwrap();
