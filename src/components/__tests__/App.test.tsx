@@ -1073,6 +1073,71 @@ describe('App Component', () => {
     });
   });
 
+  // Results, their count, the plan and a bulk write all select by one
+  // comparison: a Delete Many without it would remove other documents.
+  it('carries the collation of a query to every call made for its tab', async () => {
+    const collation = JSON.stringify({ locale: 'en', strength: 2 });
+    const calls: { cmd: string; args: any }[] = [];
+    mockInvoke.mockImplementation((cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === 'load_collection_queries')
+        return Promise.resolve({
+          saved: [], history: [],
+          default: { queryType: 'find', filter: { name: 'john' }, collation: JSON.parse(collation) },
+        });
+      if (cmd === 'execute_mql_query') return Promise.resolve([JSON.stringify({ _id: '1', name: 'John Doe' })]);
+      if (cmd === 'count_documents' || cmd === 'delete_many' || cmd === 'update_many') return Promise.resolve(2);
+      if (cmd === 'explain_mql_query') return Promise.resolve('{}');
+      return Promise.resolve([]);
+    });
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+    expect(await screen.findByText(/"John Doe"/)).toBeInTheDocument();
+    expect(screen.getByTestId('collation-btn')).toHaveTextContent('en · 2');
+    const sent = (cmd: string) => calls.filter((c) => c.cmd === cmd).map((c) => c.args.collation);
+    await waitFor(() => expect(sent('count_documents')).toEqual([collation]));
+
+    fireEvent.pointerDown(screen.getByTestId('bulk-write-menu-btn'), { button: 0, pointerType: 'mouse' });
+    fireEvent.click(screen.getByTestId('delete-many-btn'));
+    const confirm = await screen.findByTestId('dialog-confirm');
+    // The confirmation says how the filter will be compared.
+    expect(confirm.closest('[role="dialog"]')).toHaveTextContent('en · 2');
+    fireEvent.click(confirm);
+    await waitFor(() => expect(sent('delete_many')).toEqual([collation]));
+    // The rows are read again after the write, the same way.
+    await waitFor(() => expect(sent('execute_mql_query')).toEqual([collation, collation]));
+    expect(sent('count_documents')).toEqual([collation, collation]);
+    const history = calls.find((c) => c.cmd === 'record_history');
+    expect(history?.args.entry.query.collation).toEqual(JSON.parse(collation));
+  });
+
+  it('counts again when only the collation changed', async () => {
+    const counts: any[] = [];
+    mockInvoke.mockImplementation((cmd, args) => {
+      if (cmd === 'load_collection_queries')
+        return Promise.resolve({
+          saved: [], history: [], default: { queryType: 'find', filter: { a: 'b' }, collation: { locale: 'en' } },
+        });
+      if (cmd === 'execute_mql_query') return Promise.resolve([JSON.stringify({ _id: '1', name: 'John Doe' })]);
+      if (cmd === 'count_documents') {
+        counts.push(args.collation);
+        return Promise.resolve(counts.length);
+      }
+      return Promise.resolve([]);
+    });
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+    await waitFor(() => expect(counts).toEqual(['{"locale":"en"}']));
+    fireEvent.click(screen.getByTestId('collation-btn'));
+    fireEvent.click(await screen.findByTestId('collation-clear'));
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    await waitFor(() => expect(counts).toEqual(['{"locale":"en"}', undefined]));
+  });
+
   it('delete-many on a confirm_destructive connection requires a typed collection-name match before invoking (#188 Task 3)', async () => {
     const calls: any[] = [];
     mockInvoke.mockImplementation((cmd, args) => {

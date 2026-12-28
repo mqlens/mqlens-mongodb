@@ -18,10 +18,13 @@ use options::ExportOptions;
 
 use crate::state::LockExt;
 use crate::{mock_db, AppState, TaskInfo};
+use crate::db::collation::collation_for;
 use crate::db::tasks::{fail_task, finish_task, now_ms, update_task};
 use crate::write_guard::stage_is_disallowed;
 use futures::stream::{Stream, StreamExt};
+use mongodb::action::Action;
 use mongodb::bson::{doc, Document};
+use mongodb::options::Collation;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use tokio::io::AsyncWriteExt;
@@ -54,6 +57,7 @@ enum ExportSource {
 async fn open_export_cursor(
     coll: &mongodb::Collection<Document>,
     source: &ExportSource,
+    collation: Option<Collation>,
 ) -> Result<mongodb::Cursor<mongodb::bson::RawDocumentBuf>, String> {
     let coll = coll.clone_with_type::<mongodb::bson::RawDocumentBuf>();
     match source {
@@ -77,10 +81,14 @@ async fn open_export_cursor(
             if let Some(limit) = limit {
                 builder = builder.limit(*limit);
             }
-            builder.await.map_err(|e| format!("Export query failed: {}", e))
+            builder
+                .optional(collation, |find, c| find.collation(c))
+                .await
+                .map_err(|e| format!("Export query failed: {}", e))
         }
         ExportSource::Aggregate { stages } => coll
             .aggregate(stages.clone())
+            .optional(collation, |aggregate, c| aggregate.collation(c))
             .with_type::<mongodb::bson::RawDocumentBuf>()
             .await
             .map_err(|e| format!("Aggregation failed: {}", e)),
@@ -91,7 +99,8 @@ async fn open_export_cursor(
 /// through MQLens Server. Both yield documents to the same writers.
 #[derive(Clone)]
 enum ExportReader {
-    Local(mongodb::Collection<Document>),
+    /// The collection, and the collation every read of it uses.
+    Local(mongodb::Collection<Document>, Option<Collation>),
     Remote(crate::server::ops::export::ExportFrom),
 }
 
@@ -100,8 +109,8 @@ type DocStream = std::pin::Pin<Box<dyn Stream<Item = Result<Document, String>> +
 impl ExportReader {
     async fn open(&self, source: &ExportSource) -> Result<DocStream, String> {
         match self {
-            ExportReader::Local(coll) => {
-                let cursor = open_export_cursor(coll, source).await?;
+            ExportReader::Local(coll, collation) => {
+                let cursor = open_export_cursor(coll, source, collation.clone()).await?;
                 Ok(Box::pin(cursor.map(|r| {
                     r.map_err(|e| format!("Cursor read error: {}", e))
                         .and_then(crate::db::stored)
@@ -125,7 +134,9 @@ impl ExportReader {
 
     async fn count(&self, source: &ExportSource) -> Result<u64, String> {
         match self {
-            ExportReader::Local(coll) => count_export_source(coll, source).await,
+            ExportReader::Local(coll, collation) => {
+                count_export_source(coll, source, collation.clone()).await
+            }
             ExportReader::Remote(from) => match source {
                 ExportSource::Find {
                     filter,
@@ -171,6 +182,7 @@ fn count_of(doc: &Document) -> u64 {
 async fn count_export_source(
     coll: &mongodb::Collection<Document>,
     source: &ExportSource,
+    collation: Option<Collation>,
 ) -> Result<u64, String> {
     match source {
         ExportSource::Find {
@@ -181,6 +193,7 @@ async fn count_export_source(
         } => {
             let n = coll
                 .count_documents(filter.clone())
+                .optional(collation, |count, c| count.collation(c))
                 .await
                 .map_err(|e| format!("Count failed: {}", e))?;
             Ok(clamp_count(n, *skip, *limit))
@@ -190,6 +203,7 @@ async fn count_export_source(
             counting.push(doc! { "$count": "n" });
             let mut cursor = coll
                 .aggregate(counting)
+                .optional(collation, |aggregate, c| aggregate.collation(c))
                 .await
                 .map_err(|e| format!("Count failed: {}", e))?;
             match cursor.next().await {
@@ -570,6 +584,7 @@ async fn start_export_task(
 ) -> Result<TaskInfo, String> {
     let format = validate_format_and_path(format, path)?;
     options::validate_options(&format, &options)?;
+    let collation = collation_for(state, id, options.collation.as_deref())?;
 
     let is_mock = {
         let mocks = state.mocks.lock_safe()?;
@@ -588,6 +603,7 @@ async fn start_export_task(
         Some(match crate::server::remote::route(state, id)? {
             crate::server::remote::Route::Local(client) => ExportReader::Local(
                 client.database(database).collection::<Document>(collection),
+                collation,
             ),
             crate::server::remote::Route::Remote(conn) => {
                 let command = match kind {
@@ -847,6 +863,7 @@ pub async fn sample_export_fields_impl(
     collection: &str,
     filter: &str,
     pipeline: &str,
+    collation: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let docs = collect_source_docs(
         "sample_export_fields",
@@ -859,6 +876,7 @@ pub async fn sample_export_fields_impl(
         "{}",
         pipeline,
         FIELD_SAMPLE_SIZE as i64,
+        collation,
     )
     .await?;
 
@@ -882,9 +900,11 @@ async fn collect_source_docs(
     projection: &str,
     pipeline: &str,
     limit: i64,
+    collation: Option<&str>,
 ) -> Result<Vec<Document>, String> {
     use futures::stream::StreamExt;
 
+    let collation = collation_for(state, id, collation)?;
     let docs: Vec<Document> = if crate::connection_is_mock(state, id)? {
         let pipeline_trimmed = pipeline.trim();
         if !pipeline_trimmed.is_empty() && pipeline_trimmed != "[]" {
@@ -898,6 +918,7 @@ async fn collect_source_docs(
         let reader = match crate::server::remote::route(state, id)? {
             crate::server::remote::Route::Local(client) => ExportReader::Local(
                 client.database(database).collection::<Document>(collection),
+                collation,
             ),
             crate::server::remote::Route::Remote(conn) => ExportReader::Remote(
                 crate::server::ops::export::ExportFrom::new(
@@ -1003,6 +1024,7 @@ pub async fn preview_export_impl(
     pipeline: &str,
     options: Option<options::ExportOptions>,
 ) -> Result<String, String> {
+    let options = options.unwrap_or_default();
     let docs = collect_source_docs(
         "preview_export",
         state,
@@ -1014,9 +1036,9 @@ pub async fn preview_export_impl(
         projection,
         pipeline,
         PREVIEW_DOCS,
+        options.collation.as_deref(),
     )
     .await?;
-    let options = options.unwrap_or_default();
     format_docs_to_string(&docs, &format.trim().to_lowercase(), &options)
 }
 
