@@ -120,6 +120,34 @@ describe('TransactionView (#213)', () => {
     expect(runs()).toEqual([]);
   });
 
+  // Strict JSON goes as typed, like the document editor sends it, so 1.0 stays a double.
+  it.each([
+    ['{"n": 1.0, "big": 12345678901234567890}', '{"n": 1.0, "big": 12345678901234567890}'],
+    ['{"n": Long("5"), "d": NumberDecimal("1.10")}', '{"n": {"$numberLong":"5"}, "d": {"$numberDecimal":"1.10"}}'],
+    ['{ at: ISODate("2026-01-02T03:04:05Z"), n: Long("5"), d: NumberDecimal("1.10"), big: 1234567890123456789 }',
+      '{"at":{"$date":{"$numberLong":"1767323045000"}},"n":{"$numberLong":"5"},"d":{"$numberDecimal":"1.10"},"big":{"$numberLong":"1234567890123456789"}}'],
+  ])('keeps the number types of %s', async (typed, sent) => {
+    show();
+    add();
+    set(0, 'Collection', 'orders');
+    set(0, 'Document', typed);
+    fireEvent.click(screen.getByRole('button', { name: 'Test' }));
+    await waitFor(() => expect(runs()).toHaveLength(1));
+    expect(runs()[0].ops[0].document).toBe(sent);
+  });
+
+  it('names the collections a commit writes many documents in, and does nothing when it is refused', async () => {
+    show();
+    queueTwo();
+    set(1, 'Database', 'archive');
+    fireEvent.click(screen.getByLabelText('All matching documents'));
+    fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('archive.carts');
+    fireEvent.click(screen.getByTestId('dialog-cancel'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(runs()).toEqual([]);
+  });
+
   it('removes an operation', () => {
     show();
     queueTwo();

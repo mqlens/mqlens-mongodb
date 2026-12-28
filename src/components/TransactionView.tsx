@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { useDialogs } from './dialogs/DialogProvider';
 import type { CollectionInfo } from './Sidebar';
-import { parseShellJson } from '../lib/shellDoc';
+import { parseShellJson, shellToEjson } from '../lib/shellDoc';
 import { confirmByTypedName } from '../lib/typedNameConfirm';
 
 interface TransactionViewProps {
@@ -86,11 +86,20 @@ export const TransactionView: React.FC<TransactionViewProps> = ({ connectionId, 
 
   /** Shell text as Extended JSON. The brace is required: text without one can read as `{}`, which matches everything. */
   const toEjson = (text: string, orPipeline: boolean) => {
-    const value = parseShellJson(text);
-    if (!text.includes('{') || typeof value !== 'object' || (Array.isArray(value) && !orPipeline)) {
+    let value: unknown;
+    let sent: string;
+    try {
+      // JSON goes as typed, so 1.0 stays a double and a long integer keeps its digits.
+      sent = shellToEjson(text);
+      value = JSON.parse(sent);
+    } catch {
+      value = parseShellJson(text);
+      sent = JSON.stringify(value);
+    }
+    if (!text.includes('{') || typeof value !== 'object' || value === null || (Array.isArray(value) && !orPipeline)) {
       throw new Error(t('documents:editModal.errors.mustBeObject'));
     }
-    return JSON.stringify(value);
+    return sent;
   };
 
   const run = async (commit: boolean) => {
@@ -115,11 +124,11 @@ export const TransactionView: React.FC<TransactionViewProps> = ({ connectionId, 
       setError((e as Error).message);
       return;
     }
-    const many = ops.filter((op) => op.type !== 'insert' && op.many).length;
+    const many = ops.filter((op) => op.type !== 'insert' && op.many);
     let confirmed = false;
-    if (commit && many > 0) {
+    if (commit && many.length > 0) {
       const title = t('transactionView.confirmTitle');
-      const message = t('transactionView.confirmMany', { count: many });
+      const message = [t('transactionView.confirmMany', { count: many.length }), ...new Set(many.map((op) => `${op.database.trim()}.${op.collection.trim()}`))].join('\n');
       confirmed =
         connectionMode === 'confirm_destructive'
           ? await confirmByTypedName(

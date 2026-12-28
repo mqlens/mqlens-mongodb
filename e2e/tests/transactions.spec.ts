@@ -73,6 +73,28 @@ test.describe('Transactions', () => {
     expect(await names(page)).toEqual([]);
   });
 
+  test('an update of many asks first, and leaves the data alone when it is refused or cannot be read', async ({ app, page }) => {
+    await openTransaction(app, page);
+    await queue(page, '{}');
+    await op(page, 1).getByLabel('Operation', { exact: true }).selectOption('update');
+    await op(page, 1).getByLabel('Update', { exact: true }).fill('{ $set: { name: ');
+    await page.getByRole('button', { name: 'Test', exact: true }).click();
+    await expect(page.getByRole('alert')).toContainText('Operation 2');
+    expect(await app.calls('run_transaction')).toHaveLength(0);
+
+    await op(page, 1).getByLabel('Update', { exact: true }).fill('{ $set: { name: "Same" } }');
+    await op(page, 1).getByLabel('All matching documents').check();
+    await page.getByRole('button', { name: 'Commit', exact: true }).click();
+    await expect(page.getByRole('dialog')).toContainText('sales_db.customers');
+    await page.getByTestId('dialog-cancel').click();
+    expect(await app.calls('run_transaction')).toHaveLength(0);
+
+    await page.getByRole('button', { name: 'Commit', exact: true }).click();
+    await page.getByTestId('dialog-confirm').click();
+    await expect(page.getByRole('status')).toContainText('Committed 2 operations.');
+    expect(new Set(await names(page))).toEqual(new Set(['Same']));
+  });
+
   test('a standalone server says it has no transactions, and the tab comes back once', async ({ app, page }) => {
     await openTransaction(app, page, {});
     await queue(page, '{}');
