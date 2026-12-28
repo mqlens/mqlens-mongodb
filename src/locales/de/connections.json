@@ -154,6 +154,7 @@
   "editor": {
     "duplicateTitle": "Verbindung duplizieren",
     "editTitle": "Verbindung bearbeiten",
+    "inUse": "In Verwendung",
     "newTitle": "Neue Verbindung",
     "tabsAria": "Bereiche der Verbindungseinstellungen"
   },
@@ -299,6 +300,7 @@
   "tabs": {
     "advanced": "Erweitert",
     "auth": "Authentifizierung",
+    "options": "Treiberoptionen",
     "proxy": "Proxy",
     "server": "Server",
     "ssh": "SSH-Tunnel",

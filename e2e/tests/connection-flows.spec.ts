@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
 import { SAMPLE_SERVER, type ProfileSeed, type Seed } from '../harness/seed';
-import { callFrom, STAGING_URI } from '../helpers';
+import { callFrom, STAGING_URI, openFoldedTab } from '../helpers';
 
 // The Connection Manager past its everyday flows (#396): connecting a saved
 // profile from its editor, imports in every format, saved auth settings read
@@ -239,7 +239,7 @@ test.describe('Saved connection settings', () => {
     await editProfile(page, 'TLS');
     await editorTab(page, 'Authentication').click();
     await expect.poll(() => inputValues(page)).toContain('sales');
-    await editorTab(page, 'TLS / SSL').click();
+    await openFoldedTab(page, 'TLS / SSL');
     await expect(page.getByLabel('Use TLS/SSL to connect')).toBeChecked();
     await expect(page.getByLabel(/operating system/)).toBeChecked();
     expect(await save()).toContain('tls=true');
@@ -413,12 +413,12 @@ test.describe('Editor settings added for parity', () => {
     ]);
     await editProfile(page, 'Kerberos');
 
-    await editorTab(page, 'TLS / SSL').click();
+    await openFoldedTab(page, 'TLS / SSL');
     await page.getByLabel('Use TLS/SSL to connect').check();
     await page.getByLabel(/client certificate/i).fill('/certs/client.pem');
     await page.getByLabel(/key passphrase/i).fill("it's(secret)");
 
-    await editorTab(page, 'SSH Tunnel').click();
+    await openFoldedTab(page, 'SSH Tunnel');
     await page.getByLabel(/enable ssh tunnel/i).check();
     await page.getByTestId('ssh-reuse-select').click();
     await page.getByRole('option', { name: /Bastion/ }).click();

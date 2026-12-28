@@ -126,7 +126,7 @@ export default defineConfig({
       'connections:tabs.tls',
       'connections:tabs.ssh',
       'connections:tabs.proxy',
-      'connections:tabs.advanced',
+      'connections:tabs.options',
       'connections:connectionMode.normal.label',
       'connections:connectionMode.normal.description',
       'connections:connectionMode.readOnly.label',

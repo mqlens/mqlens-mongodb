@@ -144,3 +144,10 @@ export async function openInNewTab(page: Page, collection: string): Promise<void
 export async function switchTab(page: Page, label: string): Promise<void> {
   await page.getByTestId('workspace-tab-strip').getByText(label).first().click();
 }
+
+/** Show one of the connection editor's tabs under Advanced, unfolding that first when it is folded. */
+export async function openFoldedTab(page: Page, name: string): Promise<void> {
+  const advanced = page.getByRole('button', { name: 'Advanced', exact: true });
+  if ((await advanced.getAttribute('aria-expanded')) === 'false') await advanced.click();
+  await page.getByRole('button', { name, exact: true }).click();
+}
