@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Binary, serialize } from 'bson';
+import { Binary, Double, Int32, serialize } from 'bson';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderWithProviders } from '../../test/render-with-providers';
@@ -54,7 +54,7 @@ describe('CompareView (#212)', () => {
       if (cmd === 'start_compare') return task('cmp', 'compare');
       if (cmd === 'start_sync') return task('sync', 'sync');
       if (cmd === 'get_comparison') return { counts, rows: [{ key: `"${args.kind}-1"`, sourceId: args.kind === 'removed' ? null : '1', targetId: args.kind === 'added' ? null : '2' }] };
-      if (cmd === 'read_document') return new Binary(serialize({ _id: 1, meta: { $numberLong: '7', other: args.id === 'c1' ? 1 : 2 } })).toString('base64');
+      if (cmd === 'read_document') return new Binary(serialize({ _id: 1, meta: { $numberLong: '7', other: args.id === 'c1' ? 1 : 2 }, type: args.id === 'c1' ? new Int32(1) : new Double(1), same: 'x' })).toString('base64');
       throw new Error(cmd);
     });
   });
@@ -90,6 +90,8 @@ describe('CompareView (#212)', () => {
     // Fields that imitate Extended JSON are shown, not read as a number.
     expect(screen.getByTestId('diff-left')).toHaveTextContent('"other" : NumberInt(1)');
     expect(screen.getByTestId('diff-right')).toHaveTextContent('"other" : NumberInt(2)');
+    // The number's type is a difference to the comparison, so it is one here.
+    expect(screen.getByTestId('diff-summary')).toHaveTextContent('2 changed');
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     fireEvent.click(screen.getByRole('tab', { name: '3 removed' }));
     expect(await screen.findByRole('button', { name: '"removed-1"' })).toBeInTheDocument();

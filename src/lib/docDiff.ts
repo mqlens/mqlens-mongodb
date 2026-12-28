@@ -1,12 +1,17 @@
-import { ObjectId, Long, Decimal128, Int32, Double, Binary, Timestamp } from 'bson';
+import { ObjectId, Long, Decimal128, Int32, Double, Binary, Timestamp, serialize } from 'bson';
 
 // A value is a "container" (recurse into it) only when it is a plain object or
 // array. BSON wrappers (ObjectId, Date, Long, …) are leaf scalars: we diff them
 // by value, never by walking their internal fields.
 export type ValueKind = 'object' | 'array' | 'scalar';
 
+/** A regular expression, a min or max key and the like. A stored field named `_bsontype` does not make one. */
+const isOtherBsonType = (val: unknown): boolean =>
+  typeof val === 'object' && val !== null && (val instanceof RegExp || ('_bsontype' in val && !Object.prototype.hasOwnProperty.call(val, '_bsontype')));
+
 export function isBsonScalar(val: unknown): boolean {
   return (
+    isOtherBsonType(val) ||
     val instanceof ObjectId ||
     val instanceof Date ||
     val instanceof Long ||
@@ -67,8 +72,16 @@ export function bsonEqual(a: unknown, b: unknown): boolean {
     return a.sub_type === b.sub_type && a.toString('base64') === b.toString('base64');
   }
 
+  if (isOtherBsonType(a) && isOtherBsonType(b)) return sameBytes(a, b);
+
   // Anything else (mismatched kinds, distinct primitives) is unequal.
   return false;
+}
+
+/** Whether two values are stored alike, number type included: the rule a collection comparison uses. */
+export function sameBytes(a: unknown, b: unknown): boolean {
+  const [x, y] = [a, b].map((v) => serialize({ v }));
+  return x.length === y.length && x.every((byte, i) => byte === y[i]);
 }
 
 export type DiffStatus = 'unchanged' | 'changed' | 'added' | 'removed' | 'gap';
@@ -105,12 +118,12 @@ interface Counts { added: number; removed: number; changed: number; }
 
 // Walk both objects in parallel for a single (object) level, emitting aligned
 // left/right scalar lines. Nested containers are handled in Task 3.
-export function diffDocuments(leftDoc: unknown, rightDoc: unknown): DocDiff {
+export function diffDocuments(leftDoc: unknown, rightDoc: unknown, same = bsonEqual): DocDiff {
   const left: DiffLine[] = [];
   const right: DiffLine[] = [];
   const counts = { added: 0, removed: 0, changed: 0 };
 
-  walkLevel(leftDoc, rightDoc, '', 0, left, right, counts);
+  walkLevel(leftDoc, rightDoc, '', 0, left, right, counts, same);
 
   return {
     left,
@@ -129,6 +142,7 @@ function walkLevel(
   left: DiffLine[],
   right: DiffLine[],
   counts: Counts,
+  same: typeof bsonEqual,
 ): void {
   const lArr = Array.isArray(lv);
   const rArr = Array.isArray(rv);
@@ -188,7 +202,7 @@ function walkLevel(
       right.push({ path, keyLabel: key, depth, status: 'unchanged', kind: bKind, bracket, childCount: bChildren });
 
       const beforeChanged = counts.changed, beforeAdded = counts.added, beforeRemoved = counts.removed;
-      walkLevel(a, b, path, depth + 1, left, right, counts);
+      walkLevel(a, b, path, depth + 1, left, right, counts, same);
 
       // Close lines.
       left.push({ path, keyLabel: '', depth, status: 'unchanged', kind: aKind, bracket: closeBracket });
@@ -209,7 +223,7 @@ function walkLevel(
     }
 
     // Scalar-vs-scalar, or kind mismatch (scalar<->container): single line, no recurse.
-    const equal = aKind === 'scalar' && bKind === 'scalar' && bsonEqual(a, b);
+    const equal = aKind === 'scalar' && bKind === 'scalar' && same(a, b);
     if (!equal) counts.changed++;
     const status: DiffStatus = equal ? 'unchanged' : 'changed';
     left.push({ path, keyLabel: key, depth, status, kind: 'scalar', value: a });

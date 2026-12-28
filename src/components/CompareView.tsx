@@ -136,7 +136,7 @@ export const CompareView: React.FC<CompareViewProps> = ({ connectionId, database
     const read = async (side: Side, id: string | null): Promise<Doc> => {
       if (!id) return {};
       const text = await invoke<string | null>('read_document', { ...side, filter: `{"_id":${id}}`, asBson: true });
-      return text ? deserialize(Binary.createFromBase64(text).buffer, { promoteValues: false }) : {};
+      return text ? deserialize(Binary.createFromBase64(text).buffer, { promoteValues: false, bsonRegExp: true }) : {};
     };
     try {
       const [left, right] = await Promise.all([read({ id: connectionId, database, collection }, row.sourceId), read(target, row.targetId)]);
