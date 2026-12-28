@@ -81,6 +81,22 @@ test.describe('The query bar', () => {
     await expect.poll(() => getEditorText(page, sort)).toBe('');
   });
 
+  test('keeps the projection and the sort on one line, however they are typed', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await view(page).getByTestId('query-options-toggle').click();
+    const options = view(page).getByTestId('query-options-section');
+    for (const field of ['projection-query-input', 'sort-query-input']) {
+      const editor = options.getByTestId(field);
+      await setEditorText(page, editor, '{\n  name: 1,\n  tier: 1\n}');
+      await expect.poll(() => getEditorText(page, editor)).toBe('{  name: 1,  tier: 1}');
+      // The caret stays where it was, so what is typed next lands there.
+      await page.keyboard.press('ControlOrMeta+End');
+      await page.keyboard.press('Shift+Enter');
+      await page.keyboard.type(' ');
+      await expect.poll(() => getEditorText(page, editor)).toBe('{  name: 1,  tier: 1} ');
+    }
+  });
+
   // #260: a formatted query was joined into one line, then cut off.
   test('keeps a multi-line query on its own lines, grows to show it, and scrolls past the cap', async ({ app, page }) => {
     await openCustomers(app, page);
