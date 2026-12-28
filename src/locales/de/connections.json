@@ -199,6 +199,12 @@
     "selectCertificateTitle": "Zertifikatsdatei auswählen",
     "textFilter": "Text"
   },
+  "fix": {
+    "editCredentials": "Zugangsdaten bearbeiten",
+    "editServer": "Server bearbeiten",
+    "enableTls": "TLS aktivieren",
+    "useCaFile": "CA-Datei verwenden…"
+  },
   "folder": {
     "closeDialogAria": "Ordnerdialog schließen",
     "delete": "Ordner löschen",

@@ -24,6 +24,10 @@ function kindToMonaco(monaco: Monaco, kind: CompletionKind) {
   }
 }
 
+/** `text` with its comments gone; strings and regexes are matched so `"http://…"` and `/\//` stay whole. */
+const withoutComments = (text: string) =>
+  text.replace(/("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|`(?:\\.|[^`\\])*`?|(?<=[:(,[=](?:\s|\/\*(?:(?!\*\/)[\s\S])*\*\/|\/\/.*\n)*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/)|\/\/.*|\/\*[\s\S]*?(?:\*\/|$)/g, '$1');
+
 export function registerMongoCompletionProvider(monaco: Monaco) {
   if (registered) return;
   registered = true;
@@ -73,12 +77,13 @@ export function registerMongoCompletionProvider(monaco: Monaco) {
       });
       const fields = meta.getFields(textUpToCursor);
       const schema = meta.getSchema(textUpToCursor);
-      // A shell query often spans lines (`find({` above, `ti` here), so the
-      // shell's context comes from all the text before the cursor; the token
-      // and its range stay on this line.
+      // A query often spans lines (`find({` above, `ti` here), so the context
+      // comes from all the text before the cursor; the token and its range stay
+      // on this line. Not for a pipeline typed whole: getCompletions looks for
+      // `$group` anywhere in the text, and would find an earlier stage's.
       const items = getCompletions({
         surface: meta.surface, textAfterCursor, token,
-        textBeforeCursor: meta.surface === 'shell' ? textUpToCursor : textBeforeCursor,
+        textBeforeCursor: meta.surface === 'aggStage' ? textBeforeCursor : withoutComments(textUpToCursor),
         fields, schema, collections: meta.getCollections?.(),
         stageOperator: meta.getStageOperator?.(), shellSyntax: meta.getShellSyntax?.(),
       });

@@ -114,6 +114,8 @@ export async function dismissHoverCards(page: Page): Promise<void> {
 export async function pickStageOperator(page: Page, stage: Locator, operator: string): Promise<void> {
   await stage.getByRole('combobox', { name: /operator/i }).click();
   await page.getByRole('option', { name: new RegExp(`^\\${operator}\\s`) }).click();
+  // The pick hands focus to the stage's editor a moment later; a form filled before that types into the editor.
+  await expect(stage.locator('.monaco-editor.focused')).toBeVisible();
 }
 
 const sidebar = (page: Page) => page.getByRole('complementary');
