@@ -322,8 +322,8 @@ mod tests {
             update("not json, hunter2"),
         ]));
         let logged = crate::audit::redact_text(&audit_args(&list));
-        assert!(logged.contains("Ada"), "{logged}");
-        assert!(!logged.contains("hunter2"), "{logged}");
+        assert!(logged.contains("Ada"));
+        assert!(!logged.contains("hunter2"));
     }
 
     #[tokio::test]
