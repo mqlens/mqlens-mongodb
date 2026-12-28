@@ -229,6 +229,7 @@
     "viewModes": {
       "chart": "图表",
       "json": "JSON",
+      "map": "地图",
       "rawJson": "原始 JSON",
       "table": "表格",
       "tree": "树形",
@@ -487,6 +488,17 @@
       "resetSkip": "重置跳过",
       "showOptions": "显示投影、排序、跳过和限制"
     }
+  },
+  "mapView": {
+    "attribution": "© OpenStreetMap 贡献者",
+    "close": "关闭",
+    "empty": "这些结果中没有位置信息。地图会显示 GeoJSON 值和 [经度, 纬度] 数对。",
+    "field": "位置字段",
+    "marker_other": "{{count}} 个位置",
+    "selected_other": "{{count}} 个文档",
+    "shown": "{{total}} 个文档中的 {{shown}} 个",
+    "streetMap": "街道地图",
+    "streetMapHint": "从 openstreetmap.org 加载地图图像，该服务随后可以看到您的 IP 地址和您查看的区域。您的文档绝不会被发送。"
   },
   "schemaView": {
     "empty": {

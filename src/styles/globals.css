@@ -267,3 +267,50 @@
   animation-timing-function: linear;
   animation-fill-mode: forwards;
 }
+
+/* Map view (#210). The background is an outline drawn from theme colours. */
+.map-canvas.leaflet-container {
+  background: hsl(var(--background));
+  font: inherit;
+}
+.map-canvas .map-land {
+  fill: hsl(var(--muted));
+  fill-opacity: 1;
+  stroke: hsl(var(--border));
+  stroke-width: 1;
+}
+.map-canvas .map-borders {
+  fill: none;
+  stroke: hsl(var(--border));
+  stroke-width: 0.75;
+}
+.map-canvas .map-shape {
+  fill: hsl(var(--primary));
+  fill-opacity: 0.2;
+  stroke: hsl(var(--primary));
+  stroke-width: 2;
+}
+.map-canvas path.map-shape[fill='none'] {
+  fill: none;
+}
+.map-canvas .map-point,
+.map-canvas .map-cluster {
+  border: 2px solid hsl(var(--background));
+  border-radius: 9999px;
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+.map-canvas .map-cluster {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+}
+.map-canvas .leaflet-bar a,
+.map-canvas .leaflet-control-scale-line {
+  border-color: hsl(var(--border));
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  text-shadow: none;
+}

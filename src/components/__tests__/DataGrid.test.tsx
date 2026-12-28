@@ -479,6 +479,14 @@ describe('DataGrid Component', () => {
     expect(screen.getByTestId('chart-view')).toBeTruthy();
   });
 
+  it('offers the map only for results that hold a place', () => {
+    const { rerender } = render(<DataGrid documents={[{ name: 'a' }]} />);
+    expect(screen.getByLabelText('Map')).toBeDisabled();
+    rerender(<DataGrid documents={[{ at: { type: 'Point', coordinates: [1, 2] } }]} />);
+    fireEvent.click(screen.getByLabelText('Map'));
+    expect(screen.getByTestId('map-canvas')).toBeInTheDocument();
+  });
+
   it('opens a context menu on right-click and fires document actions', () => {
     const onEditDocument = vi.fn();
     render(<DataGrid documents={mockDocuments} onEditDocument={onEditDocument} onDeleteDocument={() => {}} />);

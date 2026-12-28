@@ -2,8 +2,10 @@ import React, { useState, useMemo, useEffect, useContext } from 'react';
 import { useTranslation, Trans } from 'react-i18next';
 import { DocumentViewerContext } from './DocumentViewer';
 import { List } from 'react-window';
-import { Table, Braces, ChevronRight, ChevronDown, ListFilter, Copy, Check, Edit, Trash2, Plus, PencilLine, Table2, BarChart3, Lightbulb, GitCompareArrows, AlertTriangle, ArrowUp, ArrowDown, EyeOff, Eye, ArrowLeft, ArrowRight, Filter, FilterX, Columns3, ArrowUpNarrowWide, ArrowDownWideNarrow } from 'lucide-react';
+import { Table, Braces, ChevronRight, ChevronDown, ListFilter, Copy, Check, Edit, Trash2, Plus, PencilLine, Table2, BarChart3, MapPin, Lightbulb, GitCompareArrows, AlertTriangle, ArrowUp, ArrowDown, EyeOff, Eye, ArrowLeft, ArrowRight, Filter, FilterX, Columns3, ArrowUpNarrowWide, ArrowDownWideNarrow } from 'lucide-react';
 import { ChartView } from './ChartView';
+import { MapView } from './MapView';
+import { geoFields } from '../lib/geo';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import { DocumentDiffModal } from './DocumentDiffModal';
 import Editor from '@monaco-editor/react';
@@ -150,7 +152,7 @@ interface DataGridProps {
 
 const WRITE_COMMANDS = ['insert_document', 'update_document', 'update_many', 'delete_document', 'delete_many'];
 
-export type ViewMode = 'table' | 'tree' | 'json' | 'chart';
+export type ViewMode = 'table' | 'tree' | 'json' | 'chart' | 'map';
 
 /** Which pane of the results area is showing. */
 export type ResultsTab = 'results' | 'explain' | 'query';
@@ -1496,6 +1498,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
       }
     });
   }, [documents]);
+  const hasPlaces = useMemo(() => geoFields(parsedDocs).length > 0, [parsedDocs]);
 
   const jsonDocs = useMemo(
     () => usePlainJson
@@ -2910,6 +2913,21 @@ export const DataGrid: React.FC<DataGridProps> = ({
                 <BarChart3 size={12} />
                 <span>{t('dataGrid.viewModes.chart')}</span>
               </button>
+
+              <button
+                role="button"
+                aria-label={t('dataGrid.viewModes.map')}
+                onClick={() => setViewMode('map')}
+                disabled={!hasPlaces && viewMode !== 'map'}
+                title={hasPlaces ? undefined : t('mapView.empty')}
+                className={cn(
+                  'flex cursor-pointer items-center gap-1.5 rounded px-2 py-1 text-[11px] font-medium transition-all disabled:cursor-not-allowed disabled:opacity-50',
+                  viewMode === 'map' ? 'bg-accent text-primary' : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <MapPin size={12} />
+                <span>{t('dataGrid.viewModes.map')}</span>
+              </button>
             </div>
             </>
           ) : activeTab === 'explain' ? (
@@ -3058,6 +3076,8 @@ export const DataGrid: React.FC<DataGridProps> = ({
           </div>
         ) : viewMode === 'chart' ? (
           <ChartView documents={parsedDocs} columns={columns} density={density} />
+        ) : viewMode === 'map' ? (
+          <MapView documents={parsedDocs} onEditDocument={isReadOnly ? undefined : onEditDocument} />
         ) : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {viewMode === 'table' && (

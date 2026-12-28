@@ -25,6 +25,8 @@ export interface BehaviorSettings {
   autoConvertObjectId: boolean;
   /** A bare ObjectId typed into the query field runs as `{ _id: ObjectId(…) }`. */
   defaultIdSearch: boolean;
+  /** The map view's street background, fetched from OpenStreetMap. Off, the map asks nobody for anything. */
+  streetMap: boolean;
 }
 
 export const DEFAULT_BEHAVIOR_SETTINGS: BehaviorSettings = {
@@ -33,11 +35,12 @@ export const DEFAULT_BEHAVIOR_SETTINGS: BehaviorSettings = {
   expandCollectionsOnDbOpen: false,
   autoConvertObjectId: true,
   defaultIdSearch: true,
+  streetMap: false,
 };
 
 function normalize(raw: unknown): BehaviorSettings {
   const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const bool = (key: 'expandCollectionsOnDbOpen' | 'autoConvertObjectId' | 'defaultIdSearch'): boolean =>
+  const bool = (key: 'expandCollectionsOnDbOpen' | 'autoConvertObjectId' | 'defaultIdSearch' | 'streetMap'): boolean =>
     typeof src[key] === 'boolean' ? (src[key] as boolean) : DEFAULT_BEHAVIOR_SETTINGS[key];
   return {
     defaultViewMode: (DEFAULT_VIEW_MODE_OPTIONS as readonly unknown[]).includes(src.defaultViewMode)
@@ -49,6 +52,7 @@ function normalize(raw: unknown): BehaviorSettings {
     expandCollectionsOnDbOpen: bool('expandCollectionsOnDbOpen'),
     autoConvertObjectId: bool('autoConvertObjectId'),
     defaultIdSearch: bool('defaultIdSearch'),
+    streetMap: bool('streetMap'),
   };
 }
 

@@ -682,6 +682,7 @@ describe('SettingsView Component', () => {
       expandCollectionsOnDbOpen: true,
       autoConvertObjectId: true,
       defaultIdSearch: false,
+      streetMap: false,
     });
   });
 });

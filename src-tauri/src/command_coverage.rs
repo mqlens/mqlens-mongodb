@@ -68,6 +68,8 @@ pub(crate) const READ_COMMANDS: &[&str] = &[
 const LOCAL_COMMANDS: &[&str] = &[
     // Appends an uncaught-frontend-error report to a local log file; no DB.
     "log_frontend_error",
+    // Fetches a public OpenStreetMap tile for the map view; no DB.
+    "map_tile",
     "connect_db",
     "forget_oidc_login", // vault-only token deletion, no database I/O
     "cancel_oidc_login", // flips an in-process OIDC login's cancel flag; no DB I/O
