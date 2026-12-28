@@ -74,6 +74,10 @@ describe('registerMongoCompletionProvider', () => {
     // The Query field keeps its line breaks (#260), so the field an operator
     // belongs to can be on a line above it.
     { surface: 'filter' as const, lines: ['{ visits: {', '  $g'], label: '$gte' },
+    // A comment above is not part of the query, but `//` inside a string is no comment.
+    { surface: 'filter' as const, lines: ['{', '  // example: {', '  ti'], label: 'tier' },
+    { surface: 'filter' as const, lines: ['{ /* example: {', '*/', '  ti'], label: 'tier' },
+    { surface: 'filter' as const, lines: ['{ site: "http://a.b", visits: {', '  $g'], label: '$gte' },
   ])('reads a $surface query that spans lines as one, replacing only the word on the cursor line', async ({ surface, lines, label }) => {
     vi.resetModules();
     const mod = await import('../monacoMongo');
@@ -96,8 +100,8 @@ describe('registerMongoCompletionProvider', () => {
     };
     mod.setModelMeta(uri, { surface, getFields: () => ['tier'], getSchema: () => new Map([['tier', { type: 'string' }]]), getShellSyntax: () => true });
 
-    const { suggestions } = provider.provideCompletionItems(model, { lineNumber: 2, column: 5 });
+    const { suggestions } = provider.provideCompletionItems(model, { lineNumber: lines.length, column: 5 });
     const item = suggestions.find((s) => s.label === label);
-    expect(item?.range).toMatchObject({ startLineNumber: 2, startColumn: 3, endColumn: 5 });
+    expect(item?.range).toMatchObject({ startLineNumber: lines.length, startColumn: 3, endColumn: 5 });
   });
 });

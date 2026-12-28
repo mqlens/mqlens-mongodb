@@ -24,6 +24,10 @@ function kindToMonaco(monaco: Monaco, kind: CompletionKind) {
   }
 }
 
+/** `text` with its comments gone; the strings are matched so `"http://…"` stays whole. */
+const withoutComments = (text: string) =>
+  text.replace(/("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)|\/\/.*|\/\*[\s\S]*?(?:\*\/|$)/g, '$1');
+
 export function registerMongoCompletionProvider(monaco: Monaco) {
   if (registered) return;
   registered = true;
@@ -79,7 +83,7 @@ export function registerMongoCompletionProvider(monaco: Monaco) {
       // `$group` anywhere in the text, and would find an earlier stage's.
       const items = getCompletions({
         surface: meta.surface, textAfterCursor, token,
-        textBeforeCursor: meta.surface === 'aggStage' ? textBeforeCursor : textUpToCursor,
+        textBeforeCursor: meta.surface === 'aggStage' ? textBeforeCursor : withoutComments(textUpToCursor),
         fields, schema, collections: meta.getCollections?.(),
         stageOperator: meta.getStageOperator?.(), shellSyntax: meta.getShellSyntax?.(),
       });
