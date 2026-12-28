@@ -64,6 +64,7 @@
     "methodLdap": "LDAP (PLAIN)",
     "methodNone": "None (Guest Access)",
     "methodOidc": "OIDC (browser login)",
+    "methodPassword": "Username and password",
     "methodScram1": "SCRAM-SHA-1",
     "methodScram256": "SCRAM-SHA-256 (Default)",
     "methodX509": "x.509 Client Certificate",
@@ -169,7 +170,8 @@
     "folderNameExists": "A folder with this name already exists",
     "folderNameRequired": "Folder name is required",
     "importFileEmpty": "File is empty",
-    "importNoUriFound": "No mongodb:// or mongodb+srv:// URI found in file"
+    "importNoUriFound": "No mongodb:// or mongodb+srv:// URI found in file",
+    "uriNotRecognised": "This is not a MongoDB connection string. One starts with mongodb:// or mongodb+srv://."
   },
   "export": {
     "allDescription_one": "Exporting {{count}} saved connection as JSON (including folder structure). Compatible with MQLens import and Studio 3T-style connection files.",
@@ -229,6 +231,7 @@
     "discoverNoSsh": "Discover is not available through an SSH tunnel, which reaches one host only.",
     "discoverTitle": "Ask a member for the replica set name and the full member list",
     "displayName": "Display Name",
+    "enterManually": "Enter details manually",
     "folder": "Folder",
     "fromUri": "From URI…",
     "fromUriHelp": "Fill in this form from a connection string.",
@@ -243,6 +246,7 @@
     "noColor": "No color",
     "parseIntoFields": "Parse into form fields",
     "parseUriTitle": "Fill the Server and Auth form fields from this URI so you can edit them",
+    "pasteUriHelp": "MQLens connects with this string exactly as written.",
     "pickCustomColor": "Pick a custom color",
     "removeMember": "Remove {{host}}",
     "replicaSetName": "Replica Set Name",

@@ -645,6 +645,7 @@ describe('SSH agent auth in the editor (issue #130)', () => {
 
   const openSshTab = async () => {
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.click(screen.getByRole('button', { name: /ssh tunnel/i }));
     fireEvent.click(screen.getByLabelText(/enable ssh tunnel/i));
   };
@@ -806,6 +807,7 @@ describe('ConnectionManager Component', () => {
     // Click "New..."
     const newBtn = await screen.findByRole('button', { name: /new\.\.\./i });
     fireEvent.click(newBtn);
+    fireEvent.click(await screen.findByTestId('enter-manually'));
 
     // Verify Connection Edit Dialog nested modal is visible
     expect(screen.getByText('New Connection')).toBeInTheDocument();
@@ -905,6 +907,7 @@ describe('ConnectionManager Component', () => {
     // Open edit dialog
     const newBtn = await screen.findByRole('button', { name: /new\.\.\./i });
     fireEvent.click(newBtn);
+    fireEvent.click(await screen.findByTestId('enter-manually'));
 
     await pickSelectOption('topology-select', /full uri string only/i);
     const uriInput = screen.getByLabelText(/connection uri/i);
@@ -959,6 +962,7 @@ describe('ConnectionManager Component', () => {
     // Open edit dialog
     const newBtn = await screen.findByRole('button', { name: /new\.\.\./i });
     fireEvent.click(newBtn);
+    fireEvent.click(await screen.findByTestId('enter-manually'));
 
     await pickSelectOption('topology-select', /full uri string only/i);
     const uriInput = screen.getByLabelText(/connection uri/i);
@@ -1117,6 +1121,7 @@ describe('ConnectionManager Component', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.change(screen.getByLabelText(/display name/i), { target: { value: 'Prod' } });
     await pickSelectOption('topology-select', /full uri string only/i);
     fireEvent.change(screen.getByLabelText(/connection uri/i), { target: { value: 'mongodb://prod' } });
@@ -1156,6 +1161,7 @@ describe('ConnectionManager Component', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.change(screen.getByLabelText(/display name/i), { target: { value: 'Custom' } });
     await pickSelectOption('topology-select', /full uri string only/i);
     fireEvent.change(screen.getByLabelText(/connection uri/i), { target: { value: 'mongodb://custom' } });
@@ -1260,6 +1266,7 @@ describe('MCP opt-in flag (#98)', () => {
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
 
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.change(screen.getByLabelText(/display name/i), { target: { value: 'Agent DB' } });
     await pickSelectOption('topology-select', /full uri string only/i);
     fireEvent.change(screen.getByLabelText(/connection uri/i), { target: { value: 'mongodb://agent' } });
@@ -1361,6 +1368,7 @@ describe('Connection mode segmented control (#188 Task 1)', () => {
 
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
 
     expect(screen.getByTestId('connection-mode-normal')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('connection-mode-read_only')).toHaveAttribute('aria-pressed', 'false');
@@ -1375,6 +1383,7 @@ describe('Connection mode segmented control (#188 Task 1)', () => {
 
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
 
     fireEvent.click(screen.getByTestId('connection-mode-read_only'));
 
@@ -1395,6 +1404,7 @@ describe('Connection mode segmented control (#188 Task 1)', () => {
 
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.change(screen.getByLabelText(/display name/i), { target: { value: 'Prod' } });
     await pickSelectOption('topology-select', /full uri string only/i);
     fireEvent.change(screen.getByLabelText(/connection uri/i), { target: { value: 'mongodb://prod' } });
@@ -1466,6 +1476,7 @@ describe('connecting before saving (#364)', () => {
   /** Open the editor on a blank connection and point it at `uri`. */
   const openEditorWith = async (uri: string) => {
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     await pickSelectOption('topology-select', /full uri string only/i);
     fireEvent.change(screen.getByLabelText(/connection uri/i), { target: { value: uri } });
   };
@@ -1679,6 +1690,7 @@ describe('the save offer cannot strand or misdescribe a connection (#369 review)
 
   const openEditorWith = async (uri: string) => {
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     await pickSelectOption('topology-select', /full uri string only/i);
     fireEvent.change(screen.getByLabelText(/connection uri/i), { target: { value: uri } });
   };
@@ -2559,6 +2571,7 @@ describe('URI import and export', () => {
 
   const openImportMenu = async () => {
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.pointerDown(screen.getByTestId('import-uri-btn'), { button: 0, ctrlKey: false });
   };
 
@@ -2830,6 +2843,7 @@ describe('OIDC auth method and URI round-trip (#430)', () => {
 
   const openAuthTab = async () => {
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.click(screen.getByRole('button', { name: /^authentication$/i }));
   };
 
@@ -2979,6 +2993,7 @@ describe('OIDC auth method and URI round-trip (#430)', () => {
     });
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.change(screen.getByLabelText(/display name/i), { target: { value: 'Plain' } });
     fireEvent.click(screen.getByRole('button', { name: /save/i }));
     await waitFor(() => {
@@ -3299,6 +3314,7 @@ describe('waiting-for-browser-login UI (#430 Task 15)', () => {
 
   const openEditorWith = async (uri: string) => {
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     await pickSelectOption('topology-select', /full uri string only/i);
     fireEvent.change(screen.getByLabelText(/connection uri/i), { target: { value: uri } });
   };
@@ -3645,6 +3661,7 @@ describe('waiting-for-browser-login UI (#430 Task 15)', () => {
     });
     render(<ConnectionManager isOpen onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.change(screen.getByTestId('host-list'), { target: { value: 'mongo.corp.example.com:27017' } });
     fireEvent.click(screen.getByRole('button', { name: /^authentication$/i }));
     await pickSelectOption('auth-method-select', /oidc \(browser login\)/i);
@@ -3748,6 +3765,7 @@ describe('OIDC refresh-token persistence (#439)', () => {
     });
     render(<ConnectionManager isOpen onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.click(screen.getByRole('button', { name: /^authentication$/i }));
     await pickSelectOption('auth-method-select', /oidc \(browser login\)/i);
     const toggle = screen.getByRole('checkbox', { name: 'Remember login in encrypted vault' });
@@ -3894,6 +3912,7 @@ describe('URI options survive an edit and are editable on the Advanced tab', () 
 
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.click(screen.getByRole('button', { name: /^advanced$/i }));
 
     await pickSelectOption('read-preference-select', /^nearest$/i);
@@ -3952,6 +3971,7 @@ describe('replica set and sharded members', () => {
     });
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     return () => savedProfile;
   };
 
@@ -3998,6 +4018,7 @@ describe('replica set and sharded members', () => {
 
     // Another editor is open by the time connection A's reply comes back.
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     await pickSelectOption('topology-select', /^replica set$/i);
     fireEvent.change(screen.getByTestId('member-host-0'), { target: { value: 'seed-b.example' } });
     await act(async () => reply({ set_name: 'rs-a', hosts: ['a.example:27017'], arbiters: [] }));
@@ -4062,6 +4083,7 @@ describe('Discover cannot be steered by what a server reports', () => {
     });
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     await pickSelectOption('topology-select', /^replica set$/i);
     fireEvent.click(screen.getByRole('button', { name: /discover/i }));
 
@@ -4073,6 +4095,7 @@ describe('Discover cannot be steered by what a server reports', () => {
     mockInvoke.mockImplementation((cmd: string) => (cmd === 'load_connection_profiles' ? Promise.resolve([]) : Promise.reject(new Error(cmd))));
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     await pickSelectOption('topology-select', /^replica set$/i);
     fireEvent.click(screen.getByRole('button', { name: /ssh tunnel/i }));
     fireEvent.click(screen.getByLabelText(/enable ssh tunnel/i));
@@ -4422,6 +4445,7 @@ describe("reusing another connection's SSH tunnel", () => {
 
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.click(screen.getByRole('button', { name: /^ssh tunnel$/i }));
     fireEvent.click(screen.getByLabelText(/enable ssh tunnel/i));
     await pickSelectOption('ssh-reuse-select', /orders \(ops@bastion\.example:2222\)/i);
@@ -4553,6 +4577,7 @@ describe('the connection editor laid out as a tabbed form', () => {
   const openNew = async () => {
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.change(screen.getByLabelText(/display name/i), { target: { value: 'Edited' } });
   };
   const save = async () => {
@@ -4599,6 +4624,7 @@ describe('the connection editor laid out as a tabbed form', () => {
     const onClose = vi.fn();
     render(<ConnectionManager isOpen={true} onClose={onClose} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.click(screen.getByRole('button', { name: /color tag/i }));
     await screen.findByTestId('color-swatch-blue');
     fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
@@ -4856,6 +4882,7 @@ describe('custom connection order', () => {
     mount();
     await screen.findByTestId('connection-table');
     fireEvent.click(screen.getByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.change(await screen.findByLabelText(/display name/i), { target: { value: 'Aardvark' } });
     fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
     await waitFor(() => expect(names()).toEqual(['Aardvark', 'Analytics', 'Billing', 'Cache']));
@@ -4958,9 +4985,137 @@ describe('custom connection order', () => {
     mockReadTextFile.mockResolvedValue(exported);
     mount();
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(await screen.findByTestId('enter-manually'));
     fireEvent.pointerDown(screen.getByTestId('import-uri-btn'), { button: 0, ctrlKey: false });
     fireEvent.click(await screen.findByTestId('import-from-file'));
     fireEvent.click(await screen.findByRole('button', { name: /import all/i }));
     await waitFor(() => expect(within(screen.getByTestId('connection-table')).getAllByTestId('connection-row-name').map(el => el.textContent)).toEqual(['Cache', 'Analytics', 'Billing']));
+  });
+});
+
+describe('adding a connection from its connection string (#365)', () => {
+  const calls: { cmd: string; args: any }[] = [];
+
+  beforeEach(() => {
+    localStorage.clear();
+    calls.length = 0;
+    mockInvoke.mockReset();
+    mockInvoke.mockImplementation((cmd: string, args: any) => {
+      calls.push({ cmd, args });
+      if (cmd === 'load_connection_profiles')
+        return Promise.resolve([{ id: 'p-1', name: 'Saved', uri: 'mongodb://saved.example:27017' }]);
+      if (cmd === 'connect_db') return Promise.resolve('conn-1');
+      return Promise.resolve(null);
+    });
+  });
+
+  const openNew = async () => {
+    render(<ConnectionManager isOpen onClose={() => {}} onConnect={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    return screen.getByLabelText('Connection URI');
+  };
+  const paste = (value: string) =>
+    fireEvent.change(screen.getByLabelText('Connection URI'), { target: { value } });
+
+  it('opens on the connection string alone, ready to paste into', async () => {
+    expect(await openNew()).toHaveFocus();
+    expect(screen.getByLabelText('Connection URI')).toHaveValue('');
+    expect(screen.queryByRole('button', { name: 'Authentication' })).toBeNull();
+    expect(screen.queryByTestId('host-list')).toBeNull();
+    expect(screen.getByTestId('editor-connect-btn')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Test Connection' })).toBeDisabled();
+    expect(screen.queryByTestId('uri-understood')).toBeNull();
+  });
+
+  it('shows what it read, without the password', async () => {
+    await openNew();
+    paste('mongodb://bob:hunter2@a.example:27017,b.example:27018/shop?replicaSet=rs0&authMechanism=SCRAM-SHA-1');
+    const read = screen.getByTestId('uri-understood');
+    expect(read).toHaveTextContent('Replica Set');
+    expect(read).toHaveTextContent('a.example:27017, b.example:27018');
+    expect(read).toHaveTextContent('SCRAM-SHA-1');
+    expect(read).toHaveTextContent('Authentication Database');
+    expect(read).toHaveTextContent('shop');
+    expect(read).not.toHaveTextContent('hunter2');
+  });
+
+  it('names a login that leaves the mechanism to the server as just that', async () => {
+    await openNew();
+    paste('mongodb+srv://bob:hunter2@cluster0.example.net');
+    const read = screen.getByTestId('uri-understood');
+    expect(read).toHaveTextContent('Username and password');
+    expect(read).not.toHaveTextContent('SCRAM');
+    expect(read).toHaveTextContent(/mongodb\+srv/);
+  });
+
+  it('leaves out the authentication database when nobody signs in', async () => {
+    await openNew();
+    paste('mongodb://localhost:27017');
+    expect(screen.getByTestId('uri-understood')).not.toHaveTextContent('Authentication Database');
+  });
+
+  it('connects on exactly the string that was pasted', async () => {
+    await openNew();
+    paste('mongodb://trial/?retryWrites=false&zlibCompressionLevel=3');
+    fireEvent.click(screen.getByTestId('editor-connect-btn'));
+    await waitFor(() => expect(calls.find((c) => c.cmd === 'connect_db')?.args.uri).toBe('mongodb://trial/?retryWrites=false&zlibCompressionLevel=3'));
+  });
+
+  it('connects on Enter', async () => {
+    const field = await openNew();
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(calls.some((c) => c.cmd === 'connect_db')).toBe(false);
+    paste('mongodb://trial:27017');
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'connect_db')).toBe(true));
+  });
+
+  it('takes the connection string out of a pasted command', async () => {
+    await openNew();
+    paste('mongosh "mongodb://trial:27017/shop"');
+    expect(screen.getByLabelText('Connection URI')).toHaveValue('mongodb://trial:27017/shop');
+  });
+
+  it('says so when the text is not a connection string', async () => {
+    await openNew();
+    paste('trial:27017');
+    expect(screen.getByTestId('uri-not-understood')).toBeInTheDocument();
+    expect(screen.getByTestId('editor-connect-btn')).toBeDisabled();
+  });
+
+  it('keeps taking keystrokes after the password is typed, and hides it on leaving', async () => {
+    const field = await openNew();
+    fireEvent.focus(field);
+    paste('mongodb://bob:hunter2@');
+    expect(field).not.toHaveAttribute('readonly');
+    expect(field).toHaveValue('mongodb://bob:hunter2@');
+    fireEvent.blur(field);
+    expect((field as HTMLInputElement).value).not.toContain('hunter2');
+  });
+
+  it('survives a half-typed escape', async () => {
+    await openNew();
+    paste('mongodb://bob:p%4@trial');
+    expect(screen.getByTestId('uri-not-understood')).toBeInTheDocument();
+  });
+
+  it('carries the string into the form when entering details by hand', async () => {
+    await openNew();
+    paste('mongodb://a.example:27018');
+    fireEvent.click(screen.getByRole('button', { name: 'Enter details manually' }));
+    expect(screen.getByTestId('host-list')).toHaveValue('a.example:27018');
+    expect(screen.getByRole('button', { name: 'Authentication' })).toBeInTheDocument();
+  });
+
+  it('opens the blank form when there is no string to carry', async () => {
+    await openNew();
+    fireEvent.click(screen.getByRole('button', { name: 'Enter details manually' }));
+    expect(screen.getByTestId('host-list')).toHaveValue('localhost:27017');
+  });
+
+  it('still opens a saved connection on the form', async () => {
+    render(<ConnectionManager isOpen onClose={() => {}} onConnect={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: /^edit/i }));
+    expect(screen.getByTestId('host-list')).toHaveValue('saved.example:27017');
   });
 });

@@ -953,6 +953,8 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
   const [activeEditorTab, setActiveEditorTab] = useState('server');
   const [showPassword, setShowPassword] = useState(false);
   const [revealUri, setRevealUri] = useState(false);
+  // A new connection opens on its connection string alone (#365).
+  const [pasteFirst, setPasteFirst] = useState(false);
   const [revealDetailUri, setRevealDetailUri] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1137,9 +1139,11 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     setEditorState({
       ...BLANK_CONN,
       name: 'New Connection',
-      hosts: [{ host: 'localhost', port: '27017' }],
+      topology: 'uri',
+      uri: '',
       folder: defaultFolder,
     });
+    setPasteFirst(true);
     setError(null);
     setTestResult(null);
     setPendingSave(null);
@@ -1715,9 +1719,91 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     }
   };
 
+  /** The connection string, with its password masked unless it is being edited. */
+  const uriInput = (props?: React.ComponentProps<typeof Input>) => {
+    const masked = maskUriPassword(editorState.uri);
+    const hasSecret = masked !== editorState.uri;
+    const showMasked = hasSecret && !revealUri;
+    return (
+      <div className="relative">
+        <Input
+          id="connection-uri"
+          type="text"
+          value={showMasked ? masked : editorState.uri}
+          readOnly={showMasked}
+          // Shown while it is being edited, so typing past the password does not
+          // lock the field, and hidden again on leaving.
+          onFocus={() => setRevealUri(true)}
+          onBlur={() => setRevealUri(false)}
+          onChange={e => setEditorState(prev => ({ ...prev, uri: e.target.value, topology: 'uri' }))}
+          placeholder="mongodb://user:password@host:27017"
+          className="font-mono pr-9"
+          {...props}
+        />
+        {hasSecret && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="absolute right-0 top-0 h-full w-8"
+            aria-label={revealUri ? t('actions.hidePassword') : t('actions.showPassword')}
+            title={revealUri ? t('actions.hidePassword') : t('form.showPasswordToEdit')}
+            // Keeps the focus where it is: a blur would hide the password first,
+            // and the click would then show it again.
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => setRevealUri(v => !v)}
+            tabIndex={-1}
+          >
+            {revealUri ? <EyeOff size={13} /> : <Eye size={13} />}
+          </Button>
+        )}
+      </div>
+    );
+  };
+
+  /** What the pasted connection string says, or null while it does not read as one (#365). */
+  const readPastedUri = () => {
+    if (!resolveImportUri(editorState.uri).ok) return null;
+    try {
+      return parseUriIntoFields(editorState.uri);
+    } catch {
+      return null; // a half-typed %-escape
+    }
+  };
+
+  // Typing never matches here, only a paste of something around the string,
+  // such as `mongosh "mongodb://…"` or a line of a .env file.
+  const handlePastedUri = (text: string) => {
+    const found = /^\s*mongodb/i.test(text) ? null : resolveImportUri(text);
+    setEditorState(prev => ({ ...prev, uri: found?.ok ? found.uri : text.trim() }));
+  };
+
+  const pasteView = pasteFirst && editMode === 'new' && editorState.topology === 'uri';
+  const pastedUri = pasteView ? readPastedUri() : null;
+
+  const authMethodLabel = (method: string) => ({
+    none: t('auth.methodNone'),
+    'scram-1': t('auth.methodScram1'),
+    // The form fills this in for a string that names no mechanism, where the
+    // server and the driver settle it between them.
+    'scram-256': /[?&;]authMechanism=/i.test(editorState.uri) ? t('auth.methodScram256') : t('auth.methodPassword'),
+    x509: t('auth.methodX509'),
+    kerberos: t('auth.methodKerberos'),
+    ldap: t('auth.methodLdap'),
+    aws: t('auth.methodAws'),
+    oidc: t('auth.methodOidc'),
+  })[method] ?? method;
+
+  /** Leave the connection string for the form, taking what it said along. */
+  const enterDetailsManually = () => {
+    setPasteFirst(false);
+    setEditorState(prev => ({ ...prev, topology: BLANK_CONN.topology, ...pastedUri }));
+  };
+
   const openEditorForImport = () => {
     if (showEditDialog) return;
     setEditMode('new');
+    setPasteFirst(false);
     const defaultFolder = folders.length > 0 ? folders[0].id : '';
     setEditorState({
       ...BLANK_CONN,
@@ -2844,6 +2930,11 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
       <Dialog open={showEditDialog} onOpenChange={(open) => { if (!open) closeEditor(); }}>
         <DraggableDialogContent
           resetKey={showEditDialog}
+          onOpenAutoFocus={(e) => {
+            if (!pasteView) return;
+            e.preventDefault();
+            document.getElementById('connection-uri')?.focus();
+          }}
           defaultWidth={780}
           defaultHeight={600}
           minWidth={560}
@@ -2982,7 +3073,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
             </section>
 
             <div className="flex min-h-0 flex-1 flex-col">
-            {!pendingSave && (
+            {!pendingSave && !pasteView && (
               <nav className="flex shrink-0 flex-wrap border-b border-border px-3" aria-label={t('editor.tabsAria')}>
                 {TABS.map(tab => (
                   <button
@@ -3003,7 +3094,52 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
             {!pendingSave && (
             <ScrollArea className="min-h-0 flex-1">
             <div className="flex flex-col gap-2 px-4 py-3">
-              {activeEditorTab === 'server' && (
+              {pasteView && (
+                <>
+                  <FormRow label={t('form.connectionUriLabel')} htmlFor="connection-uri">
+                    {uriInput({
+                      onChange: (e) => handlePastedUri(e.target.value),
+                      onKeyDown: (e) => { if (e.key === 'Enter' && pastedUri && !loading && !testing && !connecting) void handleEditorConnect(); },
+                    })}
+                    {!pastedUri && editorState.uri ? (
+                      <p className="m-0 text-ui-2xs text-destructive" data-testid="uri-not-understood">{t('errors.uriNotRecognised')}</p>
+                    ) : (
+                      <p className={helpTextClass}>{t('form.pasteUriHelp')}</p>
+                    )}
+                  </FormRow>
+                  {pastedUri && (
+                    <dl className="m-0 grid grid-cols-[minmax(110px,160px)_minmax(0,1fr)] gap-x-3 gap-y-1 text-ui-xs" data-testid="uri-understood">
+                      {[
+                        [t('form.connectionType'), pastedUri.protocol === 'mongodb+srv' ? t('form.topologySrv')
+                          : pastedUri.topology === 'replicaSet' ? t('form.topologyReplicaSet')
+                          : pastedUri.topology === 'sharded' ? t('form.topologySharded')
+                          : t('form.topologyStandalone')],
+                        [t('form.hostList'), hostsToText(pastedUri.hosts, pastedUri.protocol === 'mongodb+srv')],
+                        [t('auth.method'), authMethodLabel(pastedUri.authMethod)],
+                        ...(pastedUri.authMethod.startsWith('scram') ? [[t('auth.authDatabase'), pastedUri.authDb]] : []),
+                      ].map(([label, value]) => (
+                        <React.Fragment key={label}>
+                          <dt className="text-muted-foreground">{label}</dt>
+                          <dd className="m-0 break-words">{value}</dd>
+                        </React.Fragment>
+                      ))}
+                    </dl>
+                  )}
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Button type="button" variant="outline" size="sm" className="h-7 text-xs" data-testid="enter-manually" onClick={enterDetailsManually}>
+                      {t('form.enterManually')}
+                    </Button>
+                    {importUriMenu(
+                      <Button type="button" variant="outline" size="sm" className="h-7 text-xs" data-testid="import-uri-btn">
+                        <ClipboardPaste size={12} />
+                        <span>{t('actions.import')}</span>
+                      </Button>,
+                    )}
+                  </div>
+                </>
+              )}
+
+              {activeEditorTab === 'server' && !pasteView && (
                 <>
                   <FormRow label={t('form.connectionType')}>
                     <Select
@@ -3030,39 +3166,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
 
                   {editorState.topology === 'uri' && (
                   <FormRow label={t('form.connectionUriLabel')} htmlFor="connection-uri">
-                    {(() => {
-                      const masked = maskUriPassword(editorState.uri);
-                      const hasSecret = masked !== editorState.uri;
-                      const showMasked = hasSecret && !revealUri;
-                      return (
-                        <div className="relative">
-                          <Input
-                            id="connection-uri"
-                            type="text"
-                            value={showMasked ? masked : editorState.uri}
-                            readOnly={showMasked}
-                            onFocus={() => { if (hasSecret) setRevealUri(true); }}
-                            onChange={e => setEditorState(prev => ({ ...prev, uri: e.target.value, topology: 'uri' }))}
-                            placeholder="mongodb://localhost:27017"
-                            className="font-mono pr-9"
-                          />
-                          {hasSecret && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              className="absolute right-0 top-0 h-full w-8"
-                              aria-label={revealUri ? t('actions.hidePassword') : t('actions.showPassword')}
-                              title={revealUri ? t('actions.hidePassword') : t('form.showPasswordToEdit')}
-                              onClick={() => setRevealUri(v => !v)}
-                              tabIndex={-1}
-                            >
-                              {revealUri ? <EyeOff size={13} /> : <Eye size={13} />}
-                            </Button>
-                          )}
-                        </div>
-                      );
-                    })()}
+                    {uriInput()}
                     <Button
                       type="button"
                       variant="outline"
@@ -4068,7 +4172,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
               <div className="flex gap-2">
                 {!pendingSave && (
                   <>
-                    <Button variant="outline" size="sm" onClick={runTestStepSequence} disabled={testing || connecting}>
+                    <Button variant="outline" size="sm" onClick={runTestStepSequence} disabled={testing || connecting || (pasteView && !pastedUri)}>
                       <RefreshCw size={11} className={testing ? 'animate-spin' : ''} />
                       <span>{t('actions.testConnection')}</span>
                     </Button>
@@ -4110,7 +4214,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                       </>
                     )}
                     <Button variant="outline" size="sm" onClick={closeEditor}>{t('common:cancel')}</Button>
-                    <Button variant="outline" size="sm" onClick={handleSave} disabled={loading || testing || connecting}>
+                    <Button variant="outline" size="sm" onClick={handleSave} disabled={loading || testing || connecting || (pasteView && !pastedUri)}>
                       <Check size={11} />
                       <span>{t('common:save')}</span>
                     </Button>
@@ -4118,7 +4222,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                       size="sm"
                       data-testid="editor-connect-btn"
                       onClick={handleEditorConnect}
-                      disabled={loading || testing || connecting}
+                      disabled={loading || testing || connecting || (pasteView && !pastedUri)}
                     >
                       <Play size={11} fill="currentColor" />
                       <span>{connecting ? t('actions.connecting') : t('actions.connect')}</span>

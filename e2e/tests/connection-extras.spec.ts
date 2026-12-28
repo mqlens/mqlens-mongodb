@@ -15,6 +15,7 @@ async function openManager(page: Page): Promise<void> {
 
 async function newConnection(page: Page, name: string, host: string): Promise<void> {
   await button(page, 'New...').click();
+  await page.getByTestId('enter-manually').click();
   await page.getByLabel('Display Name').fill(name);
   await page.getByTestId('host-list').fill(host);
 }
@@ -86,6 +87,7 @@ test.describe('Connection editor checks', () => {
     await app.open();
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     await expect(page.getByRole('heading', { name: 'New Connection' })).toBeVisible();
 
     await page.keyboard.press('Escape');
@@ -125,6 +127,7 @@ test.describe('Connection Manager actions', () => {
     });
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
 
     await page.getByTestId('import-uri-btn').click();
     await page.getByTestId('import-paste-manually').click();

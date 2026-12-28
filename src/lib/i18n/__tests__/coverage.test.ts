@@ -114,7 +114,7 @@ const EXEMPT_HITS: Record<string, string[]> = {
   'src/components/ConnectionManager.tsx': [
     // <Trans> fallback children for auth.externalNote — never rendered.
     'jsx: Authenticates against the',
-    'placeholder="mongodb://localhost:27017"',
+    'placeholder="mongodb://user:password@host:27017"',
     'placeholder="rs0"',
     'placeholder="admin"',
     'placeholder="••••••••"',

@@ -7,7 +7,8 @@ your **system browser**. You never paste or store a token.
 
 ## Setting it up in MQLens
 
-1. Open the connection editor and go to the **Authentication** tab.
+1. Open the connection editor, choose **Enter details manually** for a new
+   connection, and go to the **Authentication** tab.
 2. Choose **OIDC (browser login)**.
 3. **Username** is optional — a principal hint for your identity provider,
    not a credential. There's no password field.
