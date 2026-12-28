@@ -49,6 +49,13 @@ describe('geoFields', () => {
   });
 });
 
+describe('geoFields in a mixed list', () => {
+  it('counts a field as GeoJSON if any of its places is, whichever comes last', () => {
+    const docs = [{ range: [1, 2], stops: [{ type: 'Point', coordinates: [2, 48] }, { lng: 3, lat: 49 }] }];
+    expect(geoFields(docs)).toEqual(['stops', 'range']);
+  });
+});
+
 describe('geoFeatures', () => {
   it('keeps each shape with the position of its document, and skips documents without one', () => {
     const line = { type: 'LineString', coordinates: [[0, 0], [1, 1]] };

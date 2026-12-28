@@ -71,8 +71,9 @@ const idOf = (keys: string[]) => JSON.stringify(keys);
 export function geoFields(docs: Doc[]): GeoField[] {
   const found = new Map<string, GeoField & { geoJson: number; pairs: number }>();
   for (const doc of docs) {
-    // Once per document, however long its lists are.
-    for (const [id, { keys, geoJson }] of new Map(placesIn(doc).map((place) => [idOf(place.keys), place]))) {
+    // Once per document, however long its lists are. The last one counts, so GeoJSON goes last.
+    const places = placesIn(doc).sort((a, b) => Number(a.geoJson) - Number(b.geoJson));
+    for (const [id, { keys, geoJson }] of new Map(places.map((place) => [idOf(place.keys), place]))) {
       const label = keys.map((key) => (key.includes('.') ? JSON.stringify(key) : key)).join('.');
       const seen = found.get(id) ?? { id, label, geoJson: 0, pairs: 0 };
       seen[geoJson ? 'geoJson' : 'pairs'] += 1;
