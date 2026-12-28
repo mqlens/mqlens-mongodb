@@ -51,7 +51,8 @@ interface QueryEditorProps {
   /** Roomier single-line field (taller row, larger font) for the primary query
    *  input, which carries almost all of the typing. */
   large?: boolean;
-  /** Wrap and grow this field with its content independently of visual size. */
+  /** Wrap this field, keep its line breaks and grow it with its content,
+   *  independently of visual size. */
   growWithContent?: boolean;
   /** Focuses the editor each time it changes to a new non-zero value. */
   focusToken?: number;
@@ -159,10 +160,12 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
   }, [focusToken]);
 
   // Callers hand a single-line field pretty-printed JSON (the visual builder, a
-  // saved query, a history entry). Flattening it here means the editor never
-  // rewrites text it was given — and never reports a reflowed copy back through
-  // onChange, which the builder syncs its rules from.
-  const shownValue = singleLine ? toSingleLine(value) : value;
+  // saved query, a history entry). A field that grows has the rows to show it as
+  // it is (#260); one fixed to a single row gets it flattened. Doing that here
+  // means the editor never rewrites text it was given — and never reports a
+  // reflowed copy back through onChange, which the builder syncs its rules from.
+  const oneLineOnly = singleLine && !growable;
+  const shownValue = oneLineOnly ? toSingleLine(value) : value;
   // The parent's value goes into the model through this, not through the
   // library's `value` prop, whose late write turned `{ tie` into `{ t}e` and
   // left completions nothing to match.
@@ -276,6 +279,8 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
             () => onRunRef.current?.(),
             '!suggestWidgetVisible && !renameInputVisible && !inSnippetMode',
           );
+        }
+        if (oneLineOnly) {
           // Typing can still break the line: a multi-line paste, Shift+Enter.
           // Join the lines back up, but not from inside this event — editing
           // the model while Monaco delivers its change re-enters that delivery.

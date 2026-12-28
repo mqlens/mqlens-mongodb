@@ -193,6 +193,7 @@
       "hideOptions": "Projektion, Sortierung, Skip und Limit ausblenden",
       "moreOptions": "Mehr Optionen",
       "optionsSet": "Projektion, Sortierung, Skip oder Limit ist gesetzt",
+      "queryKeys": "Die Eingabetaste führt die Abfrage aus. Umschalt+Eingabetaste beginnt eine neue Zeile.",
       "quickSortDirection": "Sortierrichtung umschalten",
       "resetLimit": "Limit zurücksetzen",
       "resetSkip": "Skip zurücksetzen",

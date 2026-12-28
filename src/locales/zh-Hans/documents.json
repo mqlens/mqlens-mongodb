@@ -482,6 +482,7 @@
       "hideOptions": "隐藏投影、排序、跳过和限制",
       "moreOptions": "更多选项",
       "optionsSet": "已设置投影、排序、跳过或限制",
+      "queryKeys": "按 Enter 运行查询，按 Shift+Enter 换行。",
       "quickSortDirection": "快速切换排序方向",
       "resetLimit": "重置限制",
       "resetSkip": "重置跳过",

@@ -500,6 +500,7 @@
       "hideOptions": "Hide projection, sort, skip and limit",
       "moreOptions": "More Options",
       "optionsSet": "Projection, sort, skip or limit is set",
+      "queryKeys": "Enter runs the query. Shift+Enter starts a new line.",
       "quickSortDirection": "Quick Sort Direction",
       "resetLimit": "Reset Limit",
       "resetSkip": "Reset Skip",
