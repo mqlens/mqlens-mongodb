@@ -25,6 +25,7 @@ use std::collections::HashSet;
 /// doesn't need a connection-mode check. Never blocked by
 /// `read_only`/`confirm_destructive`, and never should be.
 pub(crate) const READ_COMMANDS: &[&str] = &[
+    "start_compare",
     "start_dump_task", // mongodump reads the DB, writes only to a local file
     "get_mongodb_version",
     "list_databases",
@@ -66,6 +67,7 @@ pub(crate) const READ_COMMANDS: &[&str] = &[
 /// and pure local computation (formatting already-fetched docs, generating
 /// documents from a template with no DB round-trip).
 const LOCAL_COMMANDS: &[&str] = &[
+    "get_comparison", // reads a finished comparison from memory
     // Appends an uncaught-frontend-error report to a local log file; no DB.
     "log_frontend_error",
     "connect_db",
@@ -223,6 +225,7 @@ const LOCAL_COMMANDS: &[&str] = &[
 ///   `confirm_destructive` limitation this implies (arbitrary shell input
 ///   can't be gated per-command).
 pub(crate) const GUARDED_WRITE_COMMANDS: &[&str] = &[
+    "start_sync",
     "start_restore_task",
     "start_mongosh_session",
     "run_mongosh_command",

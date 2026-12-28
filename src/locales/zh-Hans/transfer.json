@@ -1,4 +1,30 @@
 {
+  "compareView": {
+    "added_other": "{{count}} 个新增",
+    "cancel": "取消",
+    "changed_other": "{{count}} 个已更改",
+    "collection": "集合",
+    "compare": "比较",
+    "confirm": "在 {{connection}} 的 {{collection}} 中插入 {{insert}} 个、更新 {{update}} 个并删除 {{delete}} 个文档？比较之后更改过的文档将保持不变。",
+    "confirmTitle": "同步这些差异？",
+    "connection": "比较对象",
+    "database": "数据库",
+    "delete": "删除多余文档",
+    "filter": "筛选器",
+    "hint": "将 {{source}} 与另一个集合比较。同步之前不会写入任何内容。",
+    "identical_other": "{{count}} 个相同",
+    "ignore": "忽略字段",
+    "insert": "插入新增文档",
+    "key": "匹配字段",
+    "more": "显示更多",
+    "none": "此处没有内容。",
+    "removed_other": "{{count}} 个已移除",
+    "skippedHint": "跳过的文档在比较后发生了更改。请再次比较以查看剩余差异。",
+    "sync": "同步",
+    "syncButton": "同步…",
+    "truncated": "仅列出并同步前 100,000 个差异。请先同步再重新比较，或缩小筛选范围。",
+    "update": "更新已更改文档"
+  },
   "copyToDialog": {
     "actions": {
       "cancel": "取消",

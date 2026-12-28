@@ -68,6 +68,7 @@ import {
   type RestoreOptionsUi,
 } from './components/RestoreView';
 import { CopyToDialog } from './components/CopyToDialog';
+import { CompareView } from './components/CompareView';
 import { SchemaView } from './components/SchemaView';
 import { workspaceReducer, createInitialLayout, findPane, paneOfTab, allPanes, allTabIds, mapLayoutTabIds, type WorkspaceAction, type WorkspaceLayout } from './workspace/model';
 import { WorkspaceRoot } from './workspace/WorkspaceRoot';
@@ -145,7 +146,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { FolderCode, KeyRound, Radio, X, ChevronsRight, XSquare, Play, Settings, Terminal, Rocket, Download, Upload, Table2, Eye, HardDrive, Activity, Copy, Users, ListChecks, DatabaseBackup, DatabaseZap, ShieldCheck, ExternalLink, MoveRight, Wand2, Lock, ShieldAlert, ScrollText } from 'lucide-react';
+import { FolderCode, GitCompareArrows, KeyRound, Radio, X, ChevronsRight, XSquare, Play, Settings, Terminal, Rocket, Download, Upload, Table2, Eye, HardDrive, Activity, Copy, Users, ListChecks, DatabaseBackup, DatabaseZap, ShieldCheck, ExternalLink, MoveRight, Wand2, Lock, ShieldAlert, ScrollText } from 'lucide-react';
 import logoMark from './assets/logo-mark.svg';
 import { getBehaviorSettings, useBehaviorSettings } from './lib/behaviorSettings';
 import { loadTabColors, saveTabColor, TAB_COLORS, tabColorCss, type TabColorId } from './lib/tabColors';
@@ -191,7 +192,7 @@ const newEditId = (): string =>
 
 export interface QueryTab {
   id: string;
-  type: 'collection' | 'index' | 'indexes' | 'shell' | 'settings' | 'quickstart' | 'export' | 'import' | 'tasks' | 'activity' | 'schema' | 'create-view' | 'gridfs' | 'monitoring' | 'users' | 'dump' | 'restore' | 'validation' | 'generate' | 'watch';
+  type: 'collection' | 'index' | 'indexes' | 'shell' | 'settings' | 'quickstart' | 'export' | 'import' | 'tasks' | 'activity' | 'schema' | 'create-view' | 'gridfs' | 'monitoring' | 'users' | 'dump' | 'restore' | 'validation' | 'compare' | 'generate' | 'watch';
   connectionId: string;
   db: string;
   collection: string;
@@ -397,6 +398,7 @@ const TAB_COMMANDS: Partial<Record<string, string>> = {
   'create-view': 'create_view',
   gridfs: 'list_gridfs_files',
   validation: 'set_validator',
+  compare: 'start_compare',
   users: 'list_users',
   export: 'start_collection_export',
   import: 'start_import_task',
@@ -530,6 +532,8 @@ const tabIconFor = (tab: QueryTab, isActive: boolean): React.ReactNode => {
       return <DatabaseZap size={size} className={className} />;
     case 'validation':
       return <ShieldCheck size={size} className={className} />;
+    case 'compare':
+      return <GitCompareArrows size={size} className={className} />;
     case 'generate':
       return <Wand2 size={size} className={className} />;
     default:
@@ -585,6 +589,8 @@ export const tabLabelFor = (
       return t('tabs.restore', { name: connectionName(tab.connectionId) });
     case 'validation':
       return t('tabs.validation', { collection: tab.collection });
+    case 'compare':
+      return t('tabs.compare', { collection: tab.collection });
     case 'generate':
       return t('tabs.generate', { name: tab.collection || tab.db });
     default: {
@@ -644,6 +650,7 @@ const CONNECTION_TAB_TYPES = new Set<QueryTab['type']>([
   'dump',
   'restore',
   'validation',
+  'compare',
   'generate',
 ]);
 
@@ -2434,13 +2441,13 @@ function Workspace() {
     dispatchWorkspace({ type: 'open_tab', tabId });
   };
 
-  // #93: open a Validation Rules tab for a collection.
-  const handleOpenValidationTab = (connectionId: string, db: string, collection: string) => {
-    const tabId = `validation.${connectionId}.${db}.${collection}`;
+  // Open a collection's Validation Rules (#93) or Compare (#212) tab.
+  const handleOpenCollectionToolTab = (type: 'validation' | 'compare', connectionId: string, db: string, collection: string) => {
+    const tabId = `${type}.${connectionId}.${db}.${collection}`;
     if (!tabs.some(t => t.id === tabId)) {
       const newTab: QueryTab = {
         id: tabId,
-        type: 'validation',
+        type,
         connectionId,
         db,
         collection,
@@ -5511,6 +5518,17 @@ function Workspace() {
             }}
           />
         )}
+        {tab.type === 'compare' && (
+          <CompareView
+            connectionId={tab.connectionId}
+            database={tab.db}
+            collection={tab.collection}
+            connections={activeConnections.filter((c) => !isCommandBlocked(c.id, 'start_compare'))}
+            tasks={exportTasks}
+            onTaskStarted={(task) => insertExportTasks([task])}
+            onCancel={(id) => void handleCancelTask(id)}
+          />
+        )}
         {tab.type === 'validation' && (
           <ValidationRulesView
             connectionId={tab.connectionId}
@@ -5851,7 +5869,8 @@ function Workspace() {
           onOpenMonitoring={handleOpenMonitoringTab}
           onOpenUsers={handleOpenUsersTab}
           onAnalyzeSchema={handleOpenSchemaTab}
-          onEditValidation={handleOpenValidationTab}
+          onEditValidation={(...where) => handleOpenCollectionToolTab('validation', ...where)}
+          onCompare={(...where) => handleOpenCollectionToolTab('compare', ...where)}
           onCreateView={handleOpenCreateViewTab}
           onOpenGridfs={handleOpenGridfsTab}
           onOpenDump={handleOpenDumpTab}

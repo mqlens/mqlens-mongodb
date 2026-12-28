@@ -180,6 +180,8 @@ const ALLOWED_IDENTICAL_VALUES = new Set([
   // admin namespace (Task 3): loanwords, product names, technical unit
   // abbreviations and pure-interpolation fragments, identical spelling in
   // both languages.
+  'transfer:compareView.collection', // Collection — MongoDB term, kept
+  'transfer:compareView.filter', // Filter — the same word in German
   'admin:monitoringView.title', // Monitoring — established German loanword for ops/infra monitoring
   'admin:monitoringView.tabs.opsCount_one', // " ({{count}})" — punctuation + interpolation only
   'admin:monitoringView.tabs.opsCount_other', // " ({{count}})" — punctuation + interpolation only

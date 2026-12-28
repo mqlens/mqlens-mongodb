@@ -142,6 +142,8 @@ pub struct AppState {
     /// buffers are polled rather than emitted — see `change_streams`.
     pub change_streams: Mutex<HashMap<String, Arc<crate::change_streams::LiveStream>>>,
     pub shell_tab_state: Mutex<HashMap<String, serde_json::Value>>,
+    /// The latest collection comparisons, oldest first, for viewing and syncing.
+    pub comparisons: Arc<Mutex<Vec<Arc<crate::db::compare::Comparison>>>>,
     /// Windows that have been closed, so a mongosh start still in flight for
     /// one of them can stop the child it just spawned.
     ///
@@ -256,6 +258,7 @@ impl AppState {
             mock_indexes: Mutex::new(HashMap::new()),
             mongosh_sessions: Mutex::new(HashMap::new()),
             change_streams: Mutex::new(HashMap::new()),
+            comparisons: Arc::new(Mutex::new(Vec::new())),
             shell_tab_state: Mutex::new(HashMap::new()),
             closed_windows: Mutex::new(HashSet::new()),
             tasks: Arc::new(Mutex::new(HashMap::new())),

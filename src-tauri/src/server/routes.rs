@@ -47,6 +47,7 @@ pub(crate) struct CommandRoute {
 }
 
 const TASKS: &str = "Long-running tasks are not available on MQLens Server connections yet";
+const COMPARE: &str = "Comparing and syncing collections is not available on MQLens Server connections yet";
 const INDEX_OPTIONS: &str =
     "Hiding an index and making it unique in place are not available on MQLens Server connections yet";
 
@@ -233,6 +234,8 @@ pub(crate) const ROUTES: &[CommandRoute] = &[
             adapter: true,
         },
     },
+    CommandRoute { command: "start_compare", serve: Serve::Deferred { reason: COMPARE } },
+    CommandRoute { command: "start_sync", serve: Serve::Deferred { reason: COMPARE } },
     // Export
     CommandRoute {
         command: "start_collection_export",

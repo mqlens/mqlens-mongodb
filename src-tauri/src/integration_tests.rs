@@ -59,6 +59,86 @@ mod integration {
         let _ = disconnect_db_impl(state, id).await;
     }
 
+    #[tokio::test]
+    async fn it_compares_and_syncs_two_collections_real() {
+        use crate::db::compare::{get_comparison_impl, start_compare_impl, start_sync_impl, CompareRequest, DiffKind, Side, SyncChoice};
+        let Some((state, id, db)) = connect().await else { return };
+        let coll = |name: &str| client_of(&state, &id).database(&db).collection::<Document>(name);
+        let side = |name: &str| Side { id: id.clone(), database: db.clone(), collection: name.into() };
+        let request = |key: &str, filter: Option<&str>, ignore: &[&str]| CompareRequest {
+            source: side("src"), target: side("dst"), key: key.into(),
+            filter: filter.map(String::from), ignore: ignore.iter().map(|s| s.to_string()).collect(),
+        };
+        let compare = |request: CompareRequest| async {
+            let task = start_compare_impl(&state, request).await.unwrap();
+            wait_for_task(&state, &task.id).await
+        };
+        let counts = |task: &str| {
+            let c = get_comparison_impl(&state, task, DiffKind::Added, 0, 10).unwrap().counts;
+            (c.added, c.changed, c.removed, c.identical)
+        };
+        let all = SyncChoice { insert: true, update: true, delete: true };
+
+        // More than one batch is the same on both sides; then one of each difference, and a race.
+        let same: Vec<Document> = (1000..1450).map(|n| doc! { "_id": n, "n": n }).collect();
+        seed(&state, &id, &db, "src", [same.clone(), vec![
+            doc! { "_id": 1, "n": 1, "at": 1 }, doc! { "_id": 2, "n": 2, "at": 1 }, doc! { "_id": 4, "n": 4 },
+            doc! { "_id": 5, "a": 1, "b": 2 }, doc! { "_id": 6, "n": "new" },
+        ]].concat()).await;
+        seed(&state, &id, &db, "dst", [same, vec![
+            doc! { "_id": 2, "n": 0, "at": 9 }, doc! { "_id": 3, "n": 3 }, doc! { "_id": 4.0, "n": 4 },
+            doc! { "_id": 5, "b": 2, "a": 1 }, doc! { "_id": 6, "n": "old" }, doc! { "_id": 7, "n": 7 },
+        ]].concat()).await;
+        // 1 is added; 2, 4 (an id of another number type) and 6 changed; 3 and 7 removed.
+        let task = compare(request("_id", None, &["at"])).await;
+        assert_eq!(task.status, "completed", "{:?}", task.error);
+        assert_eq!(counts(&task.id), (1, 3, 2, 451));
+        assert_eq!(coll("dst").count_documents(doc! {}).await.unwrap(), 456, "comparing writes nothing");
+
+        coll("dst").update_one(doc! { "_id": 6 }, doc! { "$set": { "n": "mine" } }).await.unwrap();
+        coll("dst").update_one(doc! { "_id": 7 }, doc! { "$set": { "n": "mine" } }).await.unwrap();
+        let sync = start_sync_impl(&state, &task.id, all, true).await.unwrap();
+        let sync = wait_for_task(&state, &sync.id).await;
+        assert_eq!(sync.status, "completed", "{:?}", sync.error);
+        assert_eq!(sync.message, "Inserted 1, updated 2, deleted 1, skipped 2, failed 0");
+        let find = |key: i32| { let coll = coll("dst"); async move { coll.find_one(doc! { "_id": key }).await.unwrap() } };
+        assert_eq!(find(1).await, Some(doc! { "_id": 1, "n": 1, "at": 1 }));
+        assert_eq!(find(2).await, Some(doc! { "_id": 2, "n": 2, "at": 9 }), "an ignored field keeps the target's value");
+        assert_eq!(find(3).await, None);
+        assert_eq!(find(4).await, Some(doc! { "_id": 4.0, "n": 4 }), "an update never changes an _id");
+        assert_eq!(find(6).await, Some(doc! { "_id": 6, "n": "mine" }), "changed since the comparison: left alone");
+        assert_eq!(find(7).await, Some(doc! { "_id": 7, "n": "mine" }));
+        // A comparison is used once.
+        assert!(start_sync_impl(&state, &task.id, all, true).await.is_err());
+
+        // A document that only one side's filter matches is a change, never an extra.
+        coll("src").drop().await.unwrap();
+        coll("dst").drop().await.unwrap();
+        seed(&state, &id, &db, "src", vec![doc! { "_id": 1, "sku": "a", "on": false }, doc! { "_id": 2, "sku": "b", "on": true }]).await;
+        seed(&state, &id, &db, "dst", vec![doc! { "_id": 11, "sku": "a", "on": true }, doc! { "_id": 12, "sku": "b", "on": true }]).await;
+        let task = compare(request("sku", Some(r#"{"on":true}"#), &[])).await;
+        assert_eq!(counts(&task.id), (0, 1, 0, 1));
+        let sync = start_sync_impl(&state, &task.id, all, true).await.unwrap();
+        assert_eq!(wait_for_task(&state, &sync.id).await.message, "Inserted 0, updated 1, deleted 0, skipped 0, failed 0");
+        assert_eq!(find(11).await, Some(doc! { "_id": 11, "sku": "a", "on": false }));
+
+        // An insert the target's own _id is in the way of is reported, not forced.
+        coll("src").insert_one(doc! { "_id": 11, "sku": "c" }).await.unwrap();
+        let task = compare(request("sku", None, &[])).await;
+        let sync = start_sync_impl(&state, &task.id, all, true).await.unwrap();
+        let sync = wait_for_task(&state, &sync.id).await;
+        assert_eq!(sync.message, "Inserted 0, updated 0, deleted 0, skipped 0, failed 1");
+        assert!(sync.summary.unwrap().failed[0].error.contains("E11000"));
+
+        // A field that does not tell documents apart is refused.
+        coll("dst").insert_one(doc! { "_id": 13, "sku": "b" }).await.unwrap();
+        assert!(compare(request("sku", None, &[])).await.error.unwrap().contains("share the same \"sku\""));
+        coll("dst").delete_one(doc! { "_id": 13 }).await.unwrap();
+        coll("dst").insert_one(doc! { "_id": 14 }).await.unwrap();
+        assert!(compare(request("sku", None, &[])).await.error.unwrap().contains("no single value in \"sku\""));
+        cleanup(&state, &id, &db).await;
+    }
+
     /// Wait for a task to stop running.
     ///
     /// A DEADLINE, not a fixed number of polls. These tasks copy and index real

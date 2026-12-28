@@ -3124,6 +3124,35 @@ async fn preflight_copy(
 }
 
 #[tauri::command]
+async fn start_compare(
+    state: tauri::State<'_, AppState>,
+    request: db::compare::CompareRequest,
+) -> Result<TaskInfo, String> {
+    db::compare::start_compare_impl(&state, request).await
+}
+
+#[tauri::command]
+async fn get_comparison(
+    state: tauri::State<'_, AppState>,
+    task_id: String,
+    kind: db::compare::DiffKind,
+    skip: usize,
+    limit: usize,
+) -> Result<db::compare::ComparisonPage, String> {
+    db::compare::get_comparison_impl(&state, &task_id, kind, skip, limit)
+}
+
+#[tauri::command]
+async fn start_sync(
+    state: tauri::State<'_, AppState>,
+    task_id: String,
+    choice: db::compare::SyncChoice,
+    confirmed: Option<bool>,
+) -> Result<TaskInfo, String> {
+    db::compare::start_sync_impl(&state, &task_id, choice, confirmed.unwrap_or(false)).await
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn start_collection_copy(
     state: tauri::State<'_, AppState>,
@@ -4855,6 +4884,9 @@ pub fn run() {
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
             log_frontend_error,
+            start_compare,
+            get_comparison,
+            start_sync,
             connect_db,
             cancel_oidc_login,
             forget_oidc_login,
