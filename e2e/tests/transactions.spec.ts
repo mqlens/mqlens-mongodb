@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
 import type { Seed } from '../harness/seed';
-import { connectStaging, dismissHoverCards, STAGING_URI, view } from '../helpers';
+import { callFrom, connectStaging, dismissHoverCards, STAGING_URI, view } from '../helpers';
 
 // Writes queued and run as one transaction (#213).
 
@@ -11,9 +11,9 @@ const customers = (page: Page) =>
   page.evaluate((uri) => window.__MQLENS_E2E__!.state.servers[uri].databases.sales_db.customers.docs as Array<Record<string, unknown>>, STAGING_URI);
 const names = async (page: Page) => (await customers(page)).map((doc) => doc.name);
 
-async function openTransaction(app: App, page: Page, seed: Seed = REPLICA_SET, profile = {}): Promise<void> {
+async function openTransaction(app: App, page: Page, seed: Seed = REPLICA_SET, profile = {}, database = 'sales_db'): Promise<void> {
   await connectStaging(app, page, seed, profile);
-  await page.getByRole('complementary').getByRole('button', { name: 'Database sales_db' }).click({ button: 'right' });
+  await page.getByRole('complementary').getByRole('button', { name: `Database ${database}` }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'New Transaction', exact: true }).click();
   await dismissHoverCards(page);
 }
@@ -105,5 +105,32 @@ test.describe('Transactions', () => {
     await expect(view(page).getByTestId('transaction-view')).toHaveCount(1);
     // The queue is still there.
     await expect(op(page, 1)).toBeVisible();
+  });
+
+  test('a queue follows its database to a new name', async ({ app, page }) => {
+    await openTransaction(app, page, REPLICA_SET, {}, 'user_analytics');
+    await queue(page, '{ name: "Zed" }');
+    await page.getByRole('complementary').getByRole('button', { name: 'Database user_analytics' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Rename Database', exact: true }).click();
+    await page.getByTestId('dialog-input').fill('analytics');
+    await page.getByTestId('dialog-confirm').click();
+    await callFrom(app, 'rename_database', () => page.getByTestId('dialog-confirm').click());
+    await expect(op(page, 0).getByLabel('Database')).toHaveValue('analytics');
+    await expect(op(page, 1).getByLabel('Filter')).toHaveValue('{ name: "Zed" }');
+  });
+
+  test('only a document is sent, and an empty ObjectId() or Date() makes a new value', async ({ app, page }) => {
+    await openTransaction(app, page);
+    await queue(page, '{ name: "Zed" }');
+    await op(page, 0).getByLabel('Document').fill('["Zed"]');
+    await page.getByRole('button', { name: 'Commit', exact: true }).click();
+    await expect(page.getByRole('alert')).toContainText('Operation 1');
+    expect(await app.calls('run_transaction')).toHaveLength(0);
+
+    await op(page, 0).getByLabel('Document').fill('{ name: "Amy", ref: ObjectId(), at: ISODate() }');
+    await page.getByRole('button', { name: 'Commit', exact: true }).click();
+    await expect(page.getByRole('status')).toContainText('Committed 2 operations.');
+    const amy = (await customers(page)).find((doc) => doc.name === 'Amy');
+    expect(amy).toMatchObject({ ref: { $oid: expect.stringMatching(/^[0-9a-f]{24}$/) }, at: { $date: expect.anything() } });
   });
 });
