@@ -5043,6 +5043,17 @@ describe('the folded editor tabs (#368)', () => {
     expect(screen.queryByTestId('advanced-in-use')).toBeNull();
   });
 
+  it('folds again when a connection string is imported next', async () => {
+    await open({ uri: 'mongodb://h:27017/?tls=true' });
+    expect(tab('TLS / SSL')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { readText: async () => 'mongodb://h2:27017' } } }));
+    fireEvent.pointerDown(await screen.findByTestId('import-uri-toolbar-btn'), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByTestId('import-from-clipboard'));
+    expect(await screen.findByRole('button', { name: 'Advanced' })).toHaveAttribute('aria-expanded', 'false');
+    vi.unstubAllGlobals();
+  });
+
   it('unfolds on a copy of a profile too, and folds again for a new connection', async () => {
     await open({ uri: 'mongodb://h:27017/?tls=true' }, 'Duplicate');
     expect(tab('TLS / SSL')).toBeInTheDocument();

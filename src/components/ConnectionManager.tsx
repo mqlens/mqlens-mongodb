@@ -1785,6 +1785,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     setImportError(null);
     setTesting(false);
     setActiveEditorTab('server');
+    setAdvancedOpen(false);
     setShowEditDialog(true);
   };
 
