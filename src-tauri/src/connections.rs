@@ -1171,7 +1171,7 @@ pub async fn run_connection_test_with_oidc(
     };
     emit(PhaseUpdate::ok(TestPhase::Parse));
 
-    let (target_host, target_port) = probe_target(uri, &parsed);
+    let mut targets = probe_targets(uri, &parsed);
 
     // Phase 2: Resolve the host. With an SSH tunnel the Mongo host is reached
     // remotely (resolved on the far side), so this phase auto-passes.
@@ -1179,22 +1179,22 @@ pub async fn run_connection_test_with_oidc(
     if ssh_enabled {
         emit(PhaseUpdate::ok(TestPhase::Resolve));
     } else {
-        match tokio::net::lookup_host((target_host.as_str(), target_port)).await {
-            Ok(mut addrs) => {
-                if addrs.next().is_some() {
-                    emit(PhaseUpdate::ok(TestPhase::Resolve));
-                } else {
-                    let msg = format!("Host did not resolve: {}", target_host);
-                    emit(PhaseUpdate::fail(TestPhase::Resolve, msg.clone()));
-                    return Err(msg);
-                }
+        let looked_up = futures::future::join_all(targets.into_iter().map(|(host, port)| async move {
+            match tokio::net::lookup_host((host.as_str(), port)).await.map(|mut addrs| addrs.next().is_some()) {
+                Ok(true) => Ok((host, port)),
+                Ok(false) => Err(format!("Host did not resolve: {host}")),
+                Err(e) => Err(format!("Host did not resolve: {host} ({e})")),
             }
-            Err(e) => {
-                let msg = format!("Host did not resolve: {} ({})", target_host, e);
-                emit(PhaseUpdate::fail(TestPhase::Resolve, msg.clone()));
-                return Err(msg);
-            }
+        }))
+        .await;
+        let (resolved, failed): (Vec<_>, Vec<_>) = looked_up.into_iter().partition(Result::is_ok);
+        targets = resolved.into_iter().flatten().collect();
+        if targets.is_empty() {
+            let msg = failed.into_iter().find_map(Result::err).unwrap_or_default();
+            emit(PhaseUpdate::fail(TestPhase::Resolve, msg.clone()));
+            return Err(msg);
         }
+        emit(PhaseUpdate::ok(TestPhase::Resolve));
     }
 
     // Through an SSH tunnel the driver sees only 127.0.0.1, so an OIDC
@@ -1227,7 +1227,8 @@ pub async fn run_connection_test_with_oidc(
             return Err(e);
         }
         let cfg = ssh.expect("ssh_enabled implies ssh is Some");
-        match crate::ssh_tunnel::open_tunnel(cfg, target_host.clone(), target_port).await {
+        let (target_host, target_port) = crate::ssh_tunnel::extract_target_host_port(uri);
+        match crate::ssh_tunnel::open_tunnel(cfg, target_host, target_port).await {
             Ok(t) => {
                 effective_uri = crate::ssh_tunnel::rewrite_uri_hosts(uri, "127.0.0.1", t.local_port);
                 _tunnel = Some(t);
@@ -1238,24 +1239,20 @@ pub async fn run_connection_test_with_oidc(
             }
         }
     } else {
-        let addr = format!("{}:{}", target_host, target_port);
-        let attempt = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            tokio::net::TcpStream::connect(&addr),
-        )
-        .await;
-        match attempt {
-            Ok(Ok(_stream)) => {}
-            Ok(Err(e)) => {
-                let msg = format!("Could not connect to {}: {}", addr, e);
-                emit(PhaseUpdate::fail(TestPhase::Connect, msg.clone()));
-                return Err(msg);
-            }
-            Err(_) => {
-                let msg = format!("Could not connect to {}: timed out", addr);
-                emit(PhaseUpdate::fail(TestPhase::Connect, msg.clone()));
-                return Err(msg);
-            }
+        // One reachable member is enough: the driver finds the rest itself.
+        let attempts = targets.iter().map(|(host, port)| {
+            Box::pin(async move {
+                let connect = tokio::net::TcpStream::connect((host.as_str(), *port));
+                match tokio::time::timeout(std::time::Duration::from_secs(5), connect).await {
+                    Ok(Ok(_stream)) => Ok(()),
+                    Ok(Err(e)) => Err(format!("Could not connect to {host}:{port}: {e}")),
+                    Err(_) => Err(format!("Could not connect to {host}:{port}: timed out")),
+                }
+            })
+        });
+        if let Err(msg) = futures::future::select_ok(attempts).await {
+            emit(PhaseUpdate::fail(TestPhase::Connect, msg.clone()));
+            return Err(msg);
         }
     }
     emit(PhaseUpdate::ok(TestPhase::Connect));
@@ -1329,17 +1326,25 @@ pub async fn run_connection_test_with_oidc(
     // the login's entry removed.
 }
 
-/// The first address a connection opens, so what Resolve and Connect check:
-/// the SOCKS5 proxy, or the first member the driver knows. Never an SRV name,
-/// which has no address of its own.
-fn probe_target(uri: &str, options: &mongodb::options::ClientOptions) -> (String, u16) {
+/// The addresses a connection can open first, so what Resolve and Connect
+/// check: the SOCKS5 proxy, or every member the driver knows. Never an SRV
+/// name, which has no address of its own. Never empty.
+fn probe_targets(uri: &str, options: &mongodb::options::ClientOptions) -> Vec<(String, u16)> {
     if let Some(proxy) = &options.socks5_proxy {
-        return (proxy.host.clone(), proxy.port.unwrap_or(1080));
+        return vec![(proxy.host.clone(), proxy.port.unwrap_or(1080))];
     }
-    match options.hosts.first() {
-        Some(mongodb::options::ServerAddress::Tcp { host, port }) => (host.clone(), port.unwrap_or(27017)),
-        _ => crate::ssh_tunnel::extract_target_host_port(uri),
+    let members: Vec<_> = options
+        .hosts
+        .iter()
+        .filter_map(|address| match address {
+            mongodb::options::ServerAddress::Tcp { host, port } => Some((host.clone(), port.unwrap_or(27017))),
+            _ => None,
+        })
+        .collect();
+    if members.is_empty() {
+        return vec![crate::ssh_tunnel::extract_target_host_port(uri)];
     }
+    members
 }
 
 /// Paint the row a failed ping belongs to and return the test's error: a
@@ -1739,13 +1744,13 @@ mod tests {
     /// An SRV name has no address of its own: the members the driver resolved
     /// from it are what a connection opens.
     #[tokio::test]
-    async fn an_srv_connection_is_probed_at_a_resolved_member() {
+    async fn an_srv_connection_is_probed_at_its_resolved_members() {
         let resolved = mongodb::options::ClientOptions::parse("mongodb://shard-00.example.net:27018,shard-01.example.net")
             .await
             .unwrap();
         assert_eq!(
-            probe_target("mongodb+srv://u:p@cluster0.example.net/db", &resolved),
-            ("shard-00.example.net".to_string(), 27018)
+            probe_targets("mongodb+srv://u:p@cluster0.example.net/db", &resolved),
+            vec![("shard-00.example.net".to_string(), 27018), ("shard-01.example.net".to_string(), 27017)]
         );
     }
 
@@ -1798,6 +1803,22 @@ mod tests {
             log.lock().unwrap().iter().filter(|(_, status)| status == "fail").map(|(phase, _)| phase.clone()).collect();
         assert_eq!(failed, vec![TestPhase::Ping], "{error}");
         assert_eq!(asked.try_recv().as_deref(), Ok("db.invalid"));
+    }
+
+    /// One member being down, or gone from DNS, does not make the cluster
+    /// unreachable: the driver would use another, so the test reaches the ping.
+    #[tokio::test]
+    async fn a_dead_first_member_does_not_fail_the_test_before_the_ping() {
+        let live = silent_server().await;
+        let closed = crate::oidc_login::test_support::closed_port();
+        for dead in [format!("127.0.0.1:{closed}"), "gone.invalid:27017".to_string()] {
+            let (log, emit) = phase_recorder();
+            let uri = format!("mongodb://{dead},127.0.0.1:{live}/");
+            let _ = run_connection_test(&uri, None, &emit).await;
+            let failed: Vec<TestPhase> =
+                log.lock().unwrap().iter().filter(|(_, status)| status == "fail").map(|(phase, _)| phase.clone()).collect();
+            assert_eq!(failed, vec![TestPhase::Ping], "{dead} is down");
+        }
     }
 
     /// The tunnel's local port means nothing to a proxy on another machine.
