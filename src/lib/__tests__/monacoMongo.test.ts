@@ -69,7 +69,23 @@ describe('registerMongoCompletionProvider', () => {
     expect(tier.range.endColumn).toBe(line.length + 1);
   });
 
-  it('reads a shell query that spans lines as one, replacing only the word on the cursor line', async () => {
+  it.each([
+    { surface: 'shell' as const, lines: ['db.customers.find({', '  ti'], label: 'tier' },
+    // The Query field keeps its line breaks (#260), so the field an operator
+    // belongs to can be on a line above it.
+    { surface: 'filter' as const, lines: ['{ visits: {', '  $g'], label: '$gte' },
+    // A comment above is not part of the query, but `//` inside a string is no comment.
+    { surface: 'filter' as const, lines: ['{', '  // example: {', '  ti'], label: 'tier' },
+    { surface: 'filter' as const, lines: ['{ /* example: {', '*/', '  ti'], label: 'tier' },
+    { surface: 'filter' as const, lines: ['{ site: "http://a.b", visits: {', '  $g'], label: '$gte' },
+    { surface: 'filter' as const, lines: ['{ site: `http://a.b`,', '  ti'], label: 'tier' },
+    // Nor is one inside a regex.
+    { surface: 'filter' as const, lines: ['{ path: /[/*]/, visits: {', '  $g'], label: '$gte' },
+    { surface: 'filter' as const, lines: ['{ path: /\\//, visits: {', '  $g'], label: '$gte' },
+    { surface: 'filter' as const, lines: ['{ path: /* why */ /\\//, visits: {', '  $g'], label: '$gte' },
+    { surface: 'filter' as const, lines: ['{ path: // why', '/[/*]/, visits: {', '  $g'], label: '$gte' },
+    { surface: 'filter' as const, lines: ['{ a: { $in: [ /x\\//i ] }, visits: {', '  $g'], label: '$gte' },
+  ])('reads a $surface query that spans lines as one, replacing only the word on the cursor line', async ({ surface, lines, label }) => {
     vi.resetModules();
     const mod = await import('../monacoMongo');
     mod.registerMongoCompletionProvider(monaco as unknown as Monaco);
@@ -79,7 +95,6 @@ describe('registerMongoCompletionProvider', () => {
         suggestions: Array<{ label: string; range: { startLineNumber: number; startColumn: number; endColumn: number } }>;
       };
     };
-    const lines = ['db.customers.find({', '  ti'];
     type Range = { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number };
     const offset = (line: number, column: number) =>
       lines.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0) + column - 1;
@@ -90,10 +105,10 @@ describe('registerMongoCompletionProvider', () => {
         lines.join('\n').slice(offset(r.startLineNumber, r.startColumn), offset(r.endLineNumber, r.endColumn)),
       getLineMaxColumn: (line: number) => lines[line - 1].length + 1,
     };
-    mod.setModelMeta(uri, { surface: 'shell', getFields: () => ['tier'], getSchema: () => new Map([['tier', { type: 'string' }]]) });
+    mod.setModelMeta(uri, { surface, getFields: () => ['tier'], getSchema: () => new Map([['tier', { type: 'string' }]]), getShellSyntax: () => true });
 
-    const { suggestions } = provider.provideCompletionItems(model, { lineNumber: 2, column: 5 });
-    const tier = suggestions.find((s) => s.label === 'tier');
-    expect(tier?.range).toMatchObject({ startLineNumber: 2, startColumn: 3, endColumn: 5 });
+    const { suggestions } = provider.provideCompletionItems(model, { lineNumber: lines.length, column: 5 });
+    const item = suggestions.find((s) => s.label === label);
+    expect(item?.range).toMatchObject({ startLineNumber: lines.length, startColumn: 3, endColumn: 5 });
   });
 });

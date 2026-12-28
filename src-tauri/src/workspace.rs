@@ -62,6 +62,9 @@ pub struct TabModel {
     pub last_query: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_aggregate: Option<serde_json::Value>,
+    /// The collation `last_query` or `last_aggregate` ran with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_collation: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub builder_state: Option<serde_json::Value>,
     /// An unsaved document edit, so moving this tab to another window carries
@@ -240,6 +243,8 @@ pub enum WorkspaceOp {
         last_query: Option<Option<serde_json::Value>>,
         #[serde(default, deserialize_with = "deserialize_some")]
         last_aggregate: Option<Option<serde_json::Value>>,
+        #[serde(default, deserialize_with = "deserialize_some")]
+        last_collation: Option<Option<serde_json::Value>>,
         #[serde(default, deserialize_with = "deserialize_some")]
         builder_state: Option<Option<serde_json::Value>>,
         #[serde(default, deserialize_with = "deserialize_some")]
@@ -869,7 +874,7 @@ fn apply_layout_op(ws: &mut Workspace, op: WorkspaceOp) {
                 }
             }
         }
-        WorkspaceOp::UpdateTabState { tab_id, last_query, last_aggregate, builder_state, document_edit } => {
+        WorkspaceOp::UpdateTabState { tab_id, last_query, last_aggregate, last_collation, builder_state, document_edit } => {
             if let Some(t) = ws.tabs.iter_mut().find(|t| &t.id == tab_id) {
                 // `patch` is `&Option<Value>` here: present-but-null (`Some(None)`
                 // on the op) clears the field; present-with-value sets it.
@@ -883,6 +888,12 @@ fn apply_layout_op(ws: &mut Workspace, op: WorkspaceOp) {
                 if let Some(patch) = last_aggregate {
                     if &t.last_aggregate != patch {
                         t.last_aggregate = patch.clone();
+                        changed = true;
+                    }
+                }
+                if let Some(patch) = last_collation {
+                    if &t.last_collation != patch {
+                        t.last_collation = patch.clone();
                         changed = true;
                     }
                 }
@@ -1762,6 +1773,7 @@ mod tests {
             index_name: None,
             last_query: None,
             last_aggregate: None,
+            last_collation: None,
             builder_state: None,
             document_edit: None,
         }
@@ -1810,6 +1822,7 @@ mod tests {
                 tab_id: "t1".into(),
                 last_query: None,
                 last_aggregate: None,
+                last_collation: None,
                 builder_state: None,
                 document_edit: Some(Some(draft.clone())),
             },
@@ -1825,6 +1838,7 @@ mod tests {
                 tab_id: "t1".into(),
                 last_query: None,
                 last_aggregate: None,
+                last_collation: None,
                 builder_state: None,
                 document_edit: Some(Some(draft)),
             },
@@ -1838,6 +1852,7 @@ mod tests {
                 tab_id: "t1".into(),
                 last_query: Some(Some(serde_json::json!({"filter": "{}"}))),
                 last_aggregate: None,
+                last_collation: None,
                 builder_state: None,
                 document_edit: None,
             },
@@ -1851,6 +1866,7 @@ mod tests {
                 tab_id: "t1".into(),
                 last_query: None,
                 last_aggregate: None,
+                last_collation: None,
                 builder_state: None,
                 document_edit: Some(None),
             },
@@ -1872,6 +1888,7 @@ mod tests {
                 tab_id: "t1".into(),
                 last_query: None, // absent from the patch: untouched
                 last_aggregate: Some(Some(serde_json::json!([{"$match": {}}]))), // present: set
+                last_collation: None,
                 builder_state: None,
                 document_edit: None,
             },
@@ -1891,6 +1908,7 @@ mod tests {
                 tab_id: "t1".into(),
                 last_query: None,
                 last_aggregate: Some(Some(serde_json::json!([{"$match": {}}]))),
+                last_collation: None,
                 builder_state: None,
                 document_edit: None,
             },
@@ -1914,6 +1932,7 @@ mod tests {
                 tab_id: "t1".into(),
                 last_query: None,
                 last_aggregate: Some(None), // explicit null: clear
+                last_collation: None,
                 builder_state: None,
                 document_edit: None,
             },
@@ -1935,12 +1954,27 @@ mod tests {
                 tab_id: "t1".into(),
                 last_query: None, // absent: untouched, NOT cleared
                 last_aggregate: None,
+                last_collation: None,
                 builder_state: None,
                 document_edit: None,
             },
         );
         assert_eq!(ws.tabs[0].last_query, Some(serde_json::json!({"filter": "{}"})));
         assert_eq!(ws.revision, 0);
+    }
+
+    // As the frontend sends it: a restored tab reruns under the collation its
+    // results came from.
+    #[test]
+    fn update_tab_state_keeps_and_clears_the_collation() {
+        let mut ws = ws_with(&["t1"]);
+        ws.tabs.push(sample_tab("t1"));
+        let en = serde_json::json!({"locale": "en", "strength": 2});
+        for sent in [en, serde_json::Value::Null] {
+            let op = serde_json::json!({"type": "update_tab_state", "tab_id": "t1", "last_collation": sent});
+            apply(&mut ws, serde_json::from_value(op).unwrap());
+            assert_eq!(serde_json::to_value(&ws.tabs[0]).unwrap()["lastCollation"], sent);
+        }
     }
 
     #[test]
@@ -1954,6 +1988,7 @@ mod tests {
                 tab_id: "t1".into(),
                 last_query: None,
                 last_aggregate: Some(None), // explicit null on an already-None field: no-op
+                last_collation: None,
                 builder_state: None,
                 document_edit: None,
             },
@@ -2227,6 +2262,7 @@ mod tests {
                 index_name: None,
                 last_query: Some(serde_json::json!({ "filter": {} })),
                 last_aggregate: None,
+                last_collation: None,
                 builder_state: None,
                 document_edit: None,
             }
@@ -2304,6 +2340,7 @@ mod tests {
                 tab_id: tab1_id.clone(),
                 last_query: Some(Some(patched_query.clone())),
                 last_aggregate: None,
+                last_collation: None,
                 builder_state: None,
                 document_edit: None,
             },
@@ -3291,6 +3328,7 @@ mod broadcast {
                     tab_id: "a".into(),
                     last_query: Some(Some(serde_json::json!({"x": 1}))),
                     last_aggregate: None,
+                    last_collation: None,
                     builder_state: None,
                     document_edit: None,
                 },
@@ -3308,6 +3346,7 @@ mod broadcast {
                 index_name: None,
                 last_query: None,
                 last_aggregate: None,
+                last_collation: None,
                 builder_state: None,
                 document_edit: None,
             });

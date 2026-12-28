@@ -81,6 +81,57 @@ test.describe('The query bar', () => {
     await expect.poll(() => getEditorText(page, sort)).toBe('');
   });
 
+  test('keeps the projection and the sort on one line, however they are typed', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await view(page).getByTestId('query-options-toggle').click();
+    const options = view(page).getByTestId('query-options-section');
+    for (const field of ['projection-query-input', 'sort-query-input']) {
+      const editor = options.getByTestId(field);
+      await setEditorText(page, editor, '{\n  name: 1,\n  tier: 1\n}');
+      await expect.poll(() => getEditorText(page, editor)).toBe('{  name: 1,  tier: 1}');
+      // The caret stays where it was, so what is typed next lands there.
+      await page.keyboard.press('End');
+      await page.keyboard.press('Shift+Enter');
+      await page.keyboard.type(' ');
+      await expect.poll(() => getEditorText(page, editor)).toBe('{  name: 1,  tier: 1} ');
+    }
+  });
+
+  // #260: a formatted query was joined into one line, then cut off.
+  test('keeps a multi-line query on its own lines, grows to show it, and scrolls past the cap', async ({ app, page }) => {
+    await openCustomers(app, page);
+    const filter = view(page).getByTestId('query-filter-input');
+    const lines = async () => (await getEditorText(page, filter)).split(/\r?\n/);
+    const height = async () => (await filter.boundingBox())!.height;
+    const oneRow = await height();
+
+    // Shift+Enter starts a line.
+    await setEditorText(page, filter, '{ tier: "Premium" }');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Shift+Enter');
+    await expect.poll(async () => (await lines()).length).toBe(2);
+    await expect.poll(height).toBeGreaterThan(oneRow);
+    const twoRows = await height();
+
+    const query = ['{', '  tier: "Premium",', '  visits: {', '    $gte: 0', '  },', '  name: {', '    $exists: true', '  }', '}'];
+    await setEditorText(page, filter, query.join('\n'));
+    await expect.poll(lines).toEqual(query);
+    await expect.poll(height).toBeGreaterThan(twoRows);
+    const capped = await height();
+
+    // Enter still runs the query, and leaves its lines as they were.
+    const before = (await app.calls('execute_mql_query')).length;
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await app.calls('execute_mql_query')).length).toBeGreaterThan(before);
+    const sent = (await app.calls('execute_mql_query')).at(-1)!.args as { filter: string };
+    expect(JSON.parse(sent.filter)).toEqual({ tier: 'Premium', visits: { $gte: 0 }, name: { $exists: true } });
+    expect(await lines()).toEqual(query);
+
+    await setEditorText(page, filter, [...query.slice(0, -1), ...Array<string>(20).fill(''), '}'].join('\n'));
+    await expect.poll(async () => (await lines()).length).toBe(29);
+    expect(await height()).toBe(capped);
+  });
+
   test('clears what an export would carry over from the query', async ({ app, page }) => {
     await openCustomers(app, page, { dialog: { save: '/tmp/customers.json' } });
     await view(page).getByTestId('query-options-toggle').click();

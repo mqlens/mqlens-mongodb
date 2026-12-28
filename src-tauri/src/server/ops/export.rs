@@ -365,7 +365,7 @@ mod tests {
         );
         assert_eq!(env.fake.with(|s| s.last_find.clone()).unwrap().limit, 5);
 
-        let fields = sample_export_fields_impl(&state, &id, "orders", "customers", "{}", "")
+        let fields = sample_export_fields_impl(&state, &id, "orders", "customers", "{}", "", None)
             .await
             .unwrap();
         assert_eq!(fields, ["_id", "a"]);
@@ -406,6 +406,45 @@ mod tests {
         )
         .await
         .is_err());
+        assert_eq!(env.fake.with(|s| s.data_calls), 0);
+    }
+
+    // The protocol carries no collation, and an export without it would hold
+    // other documents than the results it was started from.
+    #[tokio::test]
+    async fn a_collated_export_is_refused_rather_than_run_without_it() {
+        let env = Env::new().await;
+        let (state, id) = connected(&env).await;
+        let collation = r#"{"locale":"en","strength":2}"#;
+        let options = || {
+            Some(ExportOptions {
+                collation: Some(collation.to_string()),
+                ..Default::default()
+            })
+        };
+        let (db, coll) = ("orders", "customers");
+
+        let refusals = [
+            start_filtered_export_impl(
+                &state, &id, db, coll, "json", "/tmp/x", "{}", "{}", "{}", "", None, None, options(),
+            )
+            .await
+            .err(),
+            preview_export_impl(&state, &id, db, coll, "json", "{}", "{}", "{}", "", options())
+                .await
+                .err(),
+            sample_export_fields_impl(&state, &id, db, coll, "{}", "", Some(collation))
+                .await
+                .err(),
+        ];
+
+        for (i, refusal) in refusals.into_iter().enumerate() {
+            assert_eq!(
+                refusal.as_deref(),
+                Some("Collation is not supported over MQLens Server yet"),
+                "call {i}"
+            );
+        }
         assert_eq!(env.fake.with(|s| s.data_calls), 0);
     }
 }

@@ -214,6 +214,7 @@ export const FindQueryBar: React.FC<FindQueryBarProps> = ({
           <span
             className={cn(fieldBadgeClass(filterInvalid), 'self-stretch')}
             style={queryRowStyle}
+            title={t('findQueryBar.tooltips.queryKeys')}
           >
             {t('findQueryBar.labels.query')}
           </span>

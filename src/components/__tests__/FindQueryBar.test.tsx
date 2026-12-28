@@ -52,6 +52,11 @@ describe('FindQueryBar — Options disclosure (#217)', () => {
     expect(screen.getByTestId('query-options-toggle')).toHaveAttribute('aria-expanded', 'false');
   });
 
+  it('says on the Query label how to run and how to start a new line (#260)', () => {
+    renderBar();
+    expect(screen.getByText('Query')).toHaveAttribute('title', 'Enter runs the query. Shift+Enter starts a new line.');
+  });
+
   it('reveals the options when the toggle is clicked, and hides them again', () => {
     renderBar();
     const toggle = screen.getByTestId('query-options-toggle');
