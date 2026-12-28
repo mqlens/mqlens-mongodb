@@ -90,7 +90,7 @@ test.describe('The query bar', () => {
       await setEditorText(page, editor, '{\n  name: 1,\n  tier: 1\n}');
       await expect.poll(() => getEditorText(page, editor)).toBe('{  name: 1,  tier: 1}');
       // The caret stays where it was, so what is typed next lands there.
-      await page.keyboard.press('ControlOrMeta+End');
+      await page.keyboard.press('End');
       await page.keyboard.press('Shift+Enter');
       await page.keyboard.type(' ');
       await expect.poll(() => getEditorText(page, editor)).toBe('{  name: 1,  tier: 1} ');
