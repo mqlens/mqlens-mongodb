@@ -71,18 +71,19 @@ mod tests {
     /// servers before 4.4 and some compatible services do: its proof comes with
     /// `done: false`, and only an empty `saslContinue` finishes the login.
     /// Everything but hello is refused until then.
-    async fn server_with_the_extra_round_trip() -> u16 {
+    /// `closing` is the conversationId and `done` it answers that one with.
+    async fn server_with_the_extra_round_trip(closing: (i32, bool)) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                tokio::spawn(serve(socket));
+                tokio::spawn(serve(socket, closing));
             }
         });
         port
     }
 
-    async fn serve(mut socket: tokio::net::TcpStream) -> std::io::Result<()> {
+    async fn serve(mut socket: tokio::net::TcpStream, closing: (i32, bool)) -> std::io::Result<()> {
         use hmac::{Hmac, KeyInit as _, Mac as _};
         use mongodb::bson::{doc, spec::BinarySubtype, Binary, Document};
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -94,9 +95,9 @@ mod tests {
             mac.update(message);
             mac.finalize().into_bytes().to_vec()
         };
-        let sasl = |payload: Vec<u8>, done: bool| {
+        let sasl = |payload: Vec<u8>, conversation: i32, done: bool| {
             let payload = Binary { subtype: BinarySubtype::Generic, bytes: payload };
-            doc! { "ok": 1, "conversationId": 1, "done": done, "payload": payload }
+            doc! { "ok": 1, "conversationId": conversation, "done": done, "payload": payload }
         };
         // What the two sides have said so far, which the server's proof signs.
         let mut said = String::new();
@@ -124,11 +125,11 @@ mod tests {
                     let salt = base64::engine::general_purpose::STANDARD.encode(SALT);
                     let answer = format!("r={nonce}server,s={salt},i={ITERATIONS}");
                     said = format!("{first},{answer}");
-                    sasl(answer.into_bytes(), false)
+                    sasl(answer.into_bytes(), 1, false)
                 }
                 "saslContinue" if payload.as_deref() == Ok("") => {
                     logged_in = true;
-                    sasl(Vec::new(), true)
+                    sasl(Vec::new(), closing.0, closing.1)
                 }
                 "saslContinue" => {
                     let last = payload.unwrap();
@@ -136,7 +137,7 @@ mod tests {
                     let salted = pbkdf2::pbkdf2_hmac_array::<sha2::Sha256, 32>(b"secret", SALT, ITERATIONS);
                     let proof = hmac(&hmac(&salted, b"Server Key"), said.as_bytes());
                     let proof = base64::engine::general_purpose::STANDARD.encode(proof);
-                    sasl(format!("v={proof}").into_bytes(), false)
+                    sasl(format!("v={proof}").into_bytes(), 1, false)
                 }
                 _ if logged_in => doc! { "ok": 1 },
                 _ => doc! { "ok": 0, "code": 13, "codeName": "Unauthorized", "errmsg": "requires authentication" },
@@ -154,15 +155,31 @@ mod tests {
         }
     }
 
+    async fn log_in(closing: (i32, bool)) -> mongodb::error::Result<()> {
+        let port = server_with_the_extra_round_trip(closing).await;
+        let uri = format!("mongodb://app:secret@127.0.0.1:{port}/?directConnection=true&authMechanism=SCRAM-SHA-256");
+        let client = new_client(ClientOptions::parse(uri).await?)?;
+        client.database("admin").run_command(mongodb::bson::doc! { "ping": 1 }).await.map(|_| ())
+    }
+
     /// Driver 3.9.0 dropped the empty exchange and refused such a server with
     /// "expected SCRAM authentication to have completed" (#327). The patched
     /// driver in `vendor/mongodb` has it back; if this fails after an upgrade,
     /// the patch is no longer applied.
     #[tokio::test]
     async fn logs_in_to_a_server_that_ends_scram_with_an_empty_exchange() {
-        let port = server_with_the_extra_round_trip().await;
-        let uri = format!("mongodb://app:secret@127.0.0.1:{port}/?directConnection=true&authMechanism=SCRAM-SHA-256");
-        let client = new_client(ClientOptions::parse(uri).await.unwrap()).unwrap();
-        client.database("admin").run_command(mongodb::bson::doc! { "ping": 1 }).await.unwrap();
+        log_in((1, true)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn refuses_a_closing_reply_from_another_conversation() {
+        let error = log_in((2, true)).await.unwrap_err().to_string();
+        assert!(error.contains("mismatched conversationId"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn refuses_a_closing_reply_that_does_not_finish_the_login() {
+        let error = log_in((1, false)).await.unwrap_err().to_string();
+        assert!(error.contains("authentication did not complete successfully"), "{error}");
     }
 }
