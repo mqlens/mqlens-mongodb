@@ -6,29 +6,14 @@ import { Button } from '@/components/ui/button';
 import { useDialogs } from './dialogs/DialogProvider';
 import type { CollectionInfo } from './Sidebar';
 import { parseShellJson, shellToEjson } from '../lib/shellDoc';
+import { useTransactionDraft, type OpType, type QueuedOp, type TransactionResult } from '../lib/transactionDrafts';
 import { confirmByTypedName } from '../lib/typedNameConfirm';
 
 interface TransactionViewProps {
+  tabId: string;
   connectionId: string;
   databaseName: string;
   connectionMode?: 'normal' | 'read_only' | 'confirm_destructive';
-}
-
-type OpType = 'insert' | 'update' | 'delete';
-interface QueuedOp {
-  key: number;
-  type: OpType;
-  database: string;
-  collection: string;
-  document: string;
-  filter: string;
-  update: string;
-  many: boolean;
-}
-interface TransactionResult {
-  committed: boolean;
-  results: { matched: number; changed: number }[];
-  failed: { index: number; error: string } | null;
 }
 
 const TEXTS: Record<OpType, ('document' | 'filter' | 'update')[]> = {
@@ -37,6 +22,7 @@ const TEXTS: Record<OpType, ('document' | 'filter' | 'update')[]> = {
   delete: ['filter'],
 };
 const PLACEHOLDERS = { document: '{ qty: 5 }', filter: '{ _id: ObjectId("…") }', update: '{ $set: { active: true } }' };
+const LEADING_COMMENTS = /^(?:\s|\/\/.*|\/\*[\s\S]*?\*\/)*/;
 const fieldClass =
   'rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
@@ -45,16 +31,12 @@ const fieldClass =
  * queue goes in one call that ends its transaction, so none is left open while
  * the user thinks.
  */
-export const TransactionView: React.FC<TransactionViewProps> = ({ connectionId, databaseName, connectionMode }) => {
+export const TransactionView: React.FC<TransactionViewProps> = ({ tabId, connectionId, databaseName, connectionMode }) => {
   const { t } = useTranslation('admin');
   const { confirm, prompt } = useDialogs();
   const listId = useId();
   const [collections, setCollections] = useState<string[]>([]);
-  const [ops, setOps] = useState<QueuedOp[]>([]);
-  const [nextKey, setNextKey] = useState(0);
-  const [running, setRunning] = useState(false);
-  const [result, setResult] = useState<TransactionResult>();
-  const [error, setError] = useState<string>();
+  const [{ ops, running, result, error }, patch] = useTransactionDraft(tabId);
 
   useEffect(() => {
     let live = true;
@@ -69,22 +51,16 @@ export const TransactionView: React.FC<TransactionViewProps> = ({ connectionId, 
   }, [connectionId, databaseName]);
 
   // An outcome describes the queue that ran, so any edit clears it.
-  const change = (next: QueuedOp[]) => {
-    setOps(next);
-    setResult(undefined);
-    setError(undefined);
-  };
-  const edit = (key: number, patch: Partial<QueuedOp>) => change(ops.map((op) => (op.key === key ? { ...op, ...patch } : op)));
-  const add = () => {
+  const change = (next: QueuedOp[]) => patch({ ops: next, result: undefined, error: undefined });
+  const edit = (key: number, fields: Partial<QueuedOp>) => change(ops.map((op) => (op.key === key ? { ...op, ...fields } : op)));
+  const add = () =>
     change([
       ...ops,
-      { key: nextKey, type: 'insert', database: databaseName, collection: ops.at(-1)?.collection ?? '', document: '', filter: '', update: '', many: false },
+      { key: (ops.at(-1)?.key ?? 0) + 1, type: 'insert', database: databaseName, collection: ops.at(-1)?.collection ?? '', document: '', filter: '', update: '', many: false },
     ]);
-    setNextKey(nextKey + 1);
-  };
   const ready = ops.length > 0 && ops.every((op) => op.database.trim() && op.collection.trim() && TEXTS[op.type].every((name) => op[name].trim()));
 
-  /** Shell text as Extended JSON. The brace is required: text without one can read as `{}`, which matches everything. */
+  /** Shell text as Extended JSON. It has to open with a brace: a comment or other text can read as `{}`, which matches everything. */
   const toEjson = (text: string, orPipeline: boolean) => {
     let value: unknown;
     let sent: string;
@@ -96,15 +72,15 @@ export const TransactionView: React.FC<TransactionViewProps> = ({ connectionId, 
       value = parseShellJson(text);
       sent = JSON.stringify(value);
     }
-    if (!text.includes('{') || typeof value !== 'object' || value === null || (Array.isArray(value) && !orPipeline)) {
+    const start = text.replace(LEADING_COMMENTS, '')[0];
+    if (!(start === '{' || start === '[') || typeof value !== 'object' || value === null || (Array.isArray(value) && !orPipeline)) {
       throw new Error(t('documents:editModal.errors.mustBeObject'));
     }
     return sent;
   };
 
   const run = async (commit: boolean) => {
-    setResult(undefined);
-    setError(undefined);
+    patch({ result: undefined, error: undefined });
     let sent: Record<string, unknown>[];
     try {
       sent = ops.map((op, i) => {
@@ -121,7 +97,7 @@ export const TransactionView: React.FC<TransactionViewProps> = ({ connectionId, 
         }
       });
     } catch (e) {
-      setError((e as Error).message);
+      patch({ error: (e as Error).message });
       return;
     }
     const many = ops.filter((op) => op.type !== 'insert' && op.many);
@@ -139,15 +115,12 @@ export const TransactionView: React.FC<TransactionViewProps> = ({ connectionId, 
           : await confirm({ title, message, confirmLabel: t('transactionView.commit'), destructive: true });
       if (!confirmed) return;
     }
-    setRunning(true);
+    patch({ running: true });
     try {
       const done = await invoke<TransactionResult>('run_transaction', { id: connectionId, ops: sent, commit, confirmed });
-      setResult(done);
-      if (done.committed) setOps([]);
+      patch({ running: false, result: done, ...(done.committed && { ops: [] }) });
     } catch (e) {
-      setError(String(e));
-    } finally {
-      setRunning(false);
+      patch({ running: false, error: String(e) });
     }
   };
 

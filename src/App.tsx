@@ -117,6 +117,7 @@ import { isMacPlatform } from './lib/shortcuts';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import { CreateViewView } from './components/CreateViewView';
 import { TransactionView } from './components/TransactionView';
+import { keepTransactionDrafts, renameTransactionDraft } from './lib/transactionDrafts';
 import { ValidationRulesView } from './components/ValidationRulesView';
 import { GenerateView } from './components/GenerateView';
 import { GridFsView } from './components/GridFsView';
@@ -1065,6 +1066,7 @@ function Workspace() {
       // So does the shell session — it is a live process, and leaving it under
       // the dead id would strand it while the rebound tab spawned another.
       renameShellSession(oldId, newId);
+      renameTransactionDraft(oldId, newId);
     }
 
     // Dispatched straight to the layout reducer via `dispatchLayout`,
@@ -2419,6 +2421,8 @@ function Workspace() {
     }
   };
 
+  useEffect(() => keepTransactionDrafts(tabs.map((t) => t.id)), [tabs]);
+
   // Open a database's Create View (M7) or Transaction (#213) tab.
   const handleOpenDatabaseTab = (type: 'create-view' | 'transaction', connectionId: string, db: string) => {
     const tabId = `${type}.${connectionId}.${db}`;
@@ -2721,9 +2725,10 @@ function Workspace() {
           db: newName,
         };
       }
+      // Only the name changes: a tab type's own prefix is what keeps it apart from others.
       return {
         ...tab,
-        id: `${connectionId}.${newName}.${tab.collection}`,
+        id: tab.id.replace(`${connectionId}.${oldName}`, () => `${connectionId}.${newName}`),
         db: newName,
       };
     };
@@ -2743,6 +2748,7 @@ function Workspace() {
       // A rename mints a new tab id, so the shell session has to follow it —
       // otherwise the live mongosh child is stranded under the dead id and the
       // renamed tab starts a second one.
+      renameTransactionDraft(oldId, newId, { from: oldName, to: newName });
       const moved = renameShellSession(oldId, newId);
       if (isShell) {
         // Moving the session is not enough when the DATABASE is what changed:
@@ -5510,6 +5516,7 @@ function Workspace() {
         )}
         {tab.type === 'transaction' && (
           <TransactionView
+            tabId={tab.id}
             connectionId={tab.connectionId}
             databaseName={tab.db}
             connectionMode={activeConnections.find((c) => c.id === tab.connectionId)?.mode}
