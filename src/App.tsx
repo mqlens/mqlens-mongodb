@@ -3928,6 +3928,8 @@ function Workspace() {
 
   // Re-run a tab's last query — used to refresh the grid after a document write.
   const refreshTabResults = async (tab: QueryTab) => {
+    // A pipeline that ends in $out or $merge writes: only the user's Run may do that.
+    if (detectAggregateWriteStage(tab.lastAggregate).hasWriteStage) return;
     try {
       // An aggregate view refreshes by re-running its pipeline; otherwise re-run the find.
       if (tab.lastAggregate) {

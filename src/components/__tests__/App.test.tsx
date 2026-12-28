@@ -1142,6 +1142,29 @@ describe('App Component', () => {
     ]));
   });
 
+  // A refresh after some other write must not write the $out collection again.
+  it('does not run a pipeline that writes again to refresh its tab', async () => {
+    const calls: string[] = [];
+    mockInvoke.mockImplementation((cmd) => {
+      calls.push(cmd);
+      if (cmd === 'load_collection_queries')
+        return Promise.resolve({ saved: [], history: [], default: { queryType: 'aggregate', pipeline: [{ $match: {} }, { $out: 'copy' }] } });
+      if (cmd === 'count_documents' || cmd === 'delete_many') return Promise.resolve(1);
+      return Promise.resolve([]);
+    });
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+    await waitFor(() => expect(calls).toContain('record_history'));
+    fireEvent.pointerDown(await screen.findByTestId('bulk-write-menu-btn'), { button: 0, pointerType: 'mouse' });
+    fireEvent.click(screen.getByTestId('delete-many-btn'));
+    fireEvent.click(await screen.findByTestId('dialog-confirm'));
+    await waitFor(() => expect(calls).toContain('delete_many'));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls.filter((cmd) => cmd === 'execute_aggregate')).toHaveLength(1);
+  });
+
   it('counts again when only the collation changed', async () => {
     const counts: any[] = [];
     mockInvoke.mockImplementation((cmd, args) => {
