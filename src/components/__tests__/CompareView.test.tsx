@@ -83,8 +83,8 @@ describe('CompareView (#212)', () => {
     fireEvent.click(await screen.findByRole('button', { name: '"changed-1"' }));
     await screen.findByRole('dialog');
     expect(calls('read_document')).toEqual([
-      { id: 'c1', database: 'shop', collection: 'orders', filter: '{"_id":1}' },
-      { id: 'c2', database: 'shop', collection: 'orders', filter: '{"_id":2}' },
+      { id: 'c1', database: 'shop', collection: 'orders', filter: '{"_id":1}', forDisplay: true },
+      { id: 'c2', database: 'shop', collection: 'orders', filter: '{"_id":2}', forDisplay: true },
     ]);
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     fireEvent.click(screen.getByRole('tab', { name: '3 removed' }));

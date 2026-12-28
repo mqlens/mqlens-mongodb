@@ -172,6 +172,10 @@ mod integration {
         };
         assert_eq!(raw(1).await, doc! { "_id": 1, "meta": { "at": 3 } });
         assert_eq!(raw(2).await, odd);
+        // It can be looked at as well, though History will not keep it.
+        let read = |for_display| crate::db::query::read_document_impl(&state, &id, &db, "dst", r#"{"_id":2}"#, for_display);
+        assert_eq!(read(true).await.unwrap().unwrap(), r#"{"_id":{"$numberInt":"2"},"v":{"$numberLong":"7","other":{"$numberInt":"1"}}}"#);
+        assert!(read(false).await.is_err());
 
         // MongoDB calls 1 and 1.0 equal, and "a" and "A" on a collection that ignores case. Neither is what was read.
         client_of(&state, &id).database(&db).create_collection("ci")
@@ -1156,7 +1160,7 @@ mod integration {
             return;
         };
         seed(&state, &id, &db, "h", vec![doc! { "_id": "h1", "name": "Ada", "n": 2.0 }]).await;
-        let as_read = read_document_impl(&state, &id, &db, "h", r#"{"_id":"h1"}"#).await.unwrap();
+        let as_read = read_document_impl(&state, &id, &db, "h", r#"{"_id":"h1"}"#, false).await.unwrap();
 
         let original = r#"{"_id":"h1","name":"Ada","n":{"$numberDouble":"2.0"}}"#;
         let edited = r#"{"_id":"h1","name":"Grace","n":{"$numberDouble":"2.0"}}"#;
@@ -1174,7 +1178,7 @@ mod integration {
         .expect("guarded update");
         assert_eq!((missed.count, missed.before), (0, None));
 
-        let after_edit = read_document_impl(&state, &id, &db, "h", r#"{"_id":"h1"}"#).await.unwrap();
+        let after_edit = read_document_impl(&state, &id, &db, "h", r#"{"_id":"h1"}"#, false).await.unwrap();
         let deleted = delete_document_with_before_impl(&state, &id, &db, "h", r#"{"_id":"h1"}"#)
             .await
             .expect("delete");

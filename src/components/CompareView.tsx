@@ -134,7 +134,7 @@ export const CompareView: React.FC<CompareViewProps> = ({ connectionId, database
   const show = async (row: Row) => {
     const read = async (side: Side, id: string | null): Promise<Doc> => {
       if (!id) return {};
-      const text = await invoke<string | null>('read_document', { ...side, filter: `{"_id":${id}}` });
+      const text = await invoke<string | null>('read_document', { ...side, filter: `{"_id":${id}}`, forDisplay: true });
       return text ? (JSON.parse(text) as Doc) : {};
     };
     try {
