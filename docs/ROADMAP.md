@@ -7,15 +7,15 @@ Current stable release: **[v0.23.1](https://github.com/mqlens/mqlens-mongodb/rel
 
 ## v1.0.0 — Tuesday, January 26, 2027
 
-1.0 is about the first hour a new user spends with MQLens, not about new features. Most of the competitive parity list has already shipped: change streams, i18n, roles, document diff, MONGODB-OIDC browser login, the aggregation builder and keep-alive tabs. What remains is making the app easy to start with, solid under load, and launched.
+1.0 is about the first hour a new user spends with MQLens and about closing the last competitive parity gaps. Most of the parity list has already shipped: change streams, i18n, roles, document diff, MONGODB-OIDC browser login, the aggregation builder and keep-alive tabs. What remains is four parity features, making the app easy to start with and solid under load, and the launch.
 
-**Scope.** The five tracks below are everything 1.0 needs. Everything in [Deferred to v1.1](#deferred-to-v11) stays out.
+**Scope.** The six tracks below are everything 1.0 needs. Everything in [Deferred to v1.1](#deferred-to-v11) stays out.
 
 ### Dates
 
 | Date | Milestone |
 |------|-----------|
-| Mon Dec 28 – Fri Jan 15 | Build: tracks 1–4 land on `dev` |
+| Mon Dec 28 – Fri Jan 15 | Build: tracks 1–5 land on `dev` |
 | **Fri Jan 15** | **Feature freeze.** After this, only fixes merge to `dev` |
 | **Tue Jan 19** | **Release candidate** cut to the dev channel |
 | Jan 19 – Jan 25 | RC soak: run the RC as the daily driver, fix only release blockers, prepare launch assets |
@@ -51,13 +51,24 @@ Current stable release: **[v0.23.1](https://github.com/mqlens/mqlens-mongodb/rel
 | [#260](https://github.com/mqlens/mqlens-mongodb/issues/260) | The query section height is locked and cannot show multi-line queries |
 | [#327](https://github.com/mqlens/mqlens-mongodb/issues/327) | Azure Cosmos DB connection fails to load collections (needs the reporter's details) |
 
-### Track 5: Launch ([#195](https://github.com/mqlens/mqlens-mongodb/issues/195))
+### Track 5: Parity features
 
-Screenshots, a website refresh (feature grid and comparison table for everything shipped since v0.9), demo GIFs (change streams, multi-panel, MCP server), and the announcement. Prepared during the RC soak, published on Jan 26.
+| Issue | Title |
+|-------|-------|
+| [#210](https://github.com/mqlens/mqlens-mongodb/issues/210) | Geospatial map view: visualize GeoJSON / 2dsphere data on a map |
+| [#212](https://github.com/mqlens/mqlens-mongodb/issues/212) | Data compare & sync between collections/clusters |
+| [#213](https://github.com/mqlens/mqlens-mongodb/issues/213) | Multi-document transaction runner (commit/rollback) |
+| [#214](https://github.com/mqlens/mqlens-mongodb/issues/214) | Collation as a first-class query & index option |
+
+### Track 6: Launch ([#195](https://github.com/mqlens/mqlens-mongodb/issues/195))
+
+Screenshots, a website refresh (feature grid and comparison table for everything shipped since v0.9, including the track 5 features), demo GIFs (change streams, multi-panel, MCP server, map view, compare and sync), and the announcement. Prepared during the RC soak, published on Jan 26.
 
 ### Risks to the date
 
-- **The window is three weeks, over the new year.** Tracks 2 and 3 are the largest; if either is not on `dev` by Jan 15 it moves to 1.1 rather than moving the date.
+- **The window is three weeks, over the new year, and track 5 is four new features.** Compare and sync (#212) is the largest single item: it needs a diff engine across collections or clusters, a review screen and a safe write path. The map view (#210) and transactions (#213) are each a new view; collation (#214) touches every query and index form. Tracks 2 and 3 are the next largest.
+- **Proposed: the date holds and the scope gives way** (to be confirmed). Any track 2, 3 or 5 item that is not on `dev` by Jan 15 would move to 1.1, and 1.0 would still ship on Jan 26.
+- **New features shorten hardening.** Track 1's performance and accessibility passes also have to cover the track 5 features, in the same window.
 - **The performance and accessibility passes are open-ended.** They are time-boxed: what they find before the freeze is fixed, the rest is filed for 1.1.
 - **#327 depends on the reporter.** Without their details by Jan 15 it is deferred, not a blocker.
 - **The RC soak is one week.** A release blocker found after Jan 22 moves the date rather than shipping a rushed fix.
@@ -68,10 +79,6 @@ Not launch blockers. Each stays open in its milestone.
 
 | Issue | Title |
 |-------|-------|
-| [#210](https://github.com/mqlens/mqlens-mongodb/issues/210) | Geospatial map view: visualize GeoJSON / 2dsphere data on a map |
-| [#212](https://github.com/mqlens/mqlens-mongodb/issues/212) | Data compare & sync between collections/clusters |
-| [#213](https://github.com/mqlens/mqlens-mongodb/issues/213) | Multi-document transaction runner (commit/rollback) |
-| [#214](https://github.com/mqlens/mqlens-mongodb/issues/214) | Collation as a first-class query & index option |
 | [#192](https://github.com/mqlens/mqlens-mongodb/issues/192) | Atlas Search & Vector Search: index management + stage autocomplete |
 | [#232](https://github.com/mqlens/mqlens-mongodb/issues/232) | Support legacy MongoDB servers (3.4–4.0) via a legacy wire protocol path |
 | [#437](https://github.com/mqlens/mqlens-mongodb/issues/437) | MONGODB-OIDC workload (machine) authentication: Azure, GCP, Kubernetes |
