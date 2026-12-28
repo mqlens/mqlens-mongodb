@@ -268,7 +268,7 @@ fn file_under(
     let key = lookup_key(value)?;
     if !wanted.contains(&key) {
         return Err(format!(
-            "{} has \"{field}\" {value}, which MongoDB matches to a value written differently on the other side. These collections cannot be compared by this field.",
+            "{} has a \"{field}\" that MongoDB matches to one written differently on the other side. These collections cannot be compared by this field.",
             side.name()
         ));
     }
@@ -805,6 +805,8 @@ mod tests {
         assert!(file(1.into(), 1.0.into()).is_ok());
         // A case-insensitive collection, and an equal number of a type not normalised here.
         assert!(file("a".into(), "A".into()).unwrap_err().contains("d.c"));
+        // The activity log keeps this error, so it must not carry the value.
+        assert!(!file("a".into(), "private".into()).unwrap_err().contains("private"));
         assert!(file(1.into(), Bson::Decimal128("1".parse().unwrap())).is_err());
     }
 
