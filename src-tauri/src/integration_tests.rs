@@ -139,8 +139,16 @@ mod integration {
         assert_eq!(counts(&task.id), (1, 0, 1, 0));
         let sync = start_sync_impl(&state, &task.id, all, true).await.unwrap();
         let sync = wait_for_task(&state, &sync.id).await;
-        assert_eq!(sync.message, "Inserted 0, updated 0, deleted 0, skipped 1, failed 1. Nothing was deleted, because other writes failed.");
+        assert_eq!(sync.message, "Inserted 0, updated 0, deleted 0, skipped 1, failed 1. Nothing was deleted, because not every other document was written.");
         assert_eq!(find(1).await, Some(doc! { "_id": 1, "sku": "old" }));
+
+        // The same when the insert is skipped, because its source changed after the comparison.
+        let task = compare(request("sku", None, &[])).await;
+        coll("src").update_one(doc! { "_id": 1 }, doc! { "$set": { "n": 2 } }).await.unwrap();
+        let sync = start_sync_impl(&state, &task.id, all, true).await.unwrap();
+        let sync = wait_for_task(&state, &sync.id).await;
+        assert_eq!(find(1).await, Some(doc! { "_id": 1, "sku": "old" }), "the only copy left");
+        assert_eq!(sync.message, "Inserted 0, updated 0, deleted 0, skipped 2, failed 0. Nothing was deleted, because not every other document was written.");
 
         // An update a unique index refuses is reported, and the rest goes on.
         coll("src").drop().await.unwrap();

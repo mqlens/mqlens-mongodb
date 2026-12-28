@@ -587,7 +587,7 @@ struct SyncTally {
     skipped: u64,
     failed: u64,
     failures: Vec<CopyFailure>,
-    /// Deletions were left out, because other writes failed.
+    /// Deletions were left out, because an insert was skipped or a write failed.
     held: bool,
 }
 
@@ -627,7 +627,7 @@ impl SyncTally {
             self.deleted,
             self.skipped,
             self.failed,
-            if self.held { ". Nothing was deleted, because other writes failed." } else { "" }
+            if self.held { ". Nothing was deleted, because not every other document was written." } else { "" }
         )
     }
 }
@@ -821,9 +821,10 @@ fn start_sync_inner(state: &AppState, comparison: Arc<Comparison>, choice: SyncC
         update_task(&tasks, &id, |t| t.message = "Syncing documents".into());
         let mut tally = SyncTally::default();
         let mut stopped = None;
+        let mut insert_skipped = false;
         for kind in kinds {
-            // What a failed insert was to replace may be the only copy left.
-            if kind == DiffKind::Removed && tally.failed > 0 {
+            // What a failed or skipped insert was to replace may be the only copy left.
+            if kind == DiffKind::Removed && (tally.failed > 0 || insert_skipped) {
                 tally.held = true;
                 tally.skipped += comparison.differences.iter().filter(|d| d.kind() == kind).count() as u64;
                 break;
@@ -833,6 +834,7 @@ fn start_sync_inner(state: &AppState, comparison: Arc<Comparison>, choice: SyncC
                 stopped = Some(e);
                 break;
             }
+            insert_skipped |= kind == DiffKind::Added && tally.skipped > 0;
         }
         let message = tally.message();
         match stopped {
