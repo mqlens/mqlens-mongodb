@@ -3597,8 +3597,6 @@ checksum = "851fac73f7fe22f6a3ab87f720ce509cae7c9fd08e7dd27866cc232dee07ccf4"
 [[package]]
 name = "mongodb"
 version = "3.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60938225c35a391e1664afbfcfcf597959a6b0deaf55e9c7a32cd10944b21ec1"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -6320,10 +6318,12 @@ dependencies = [
  "futures",
  "glob",
  "h2",
+ "hmac",
  "http-body",
  "jsonwebtoken",
  "mongodb",
  "muda",
+ "pbkdf2",
  "percent-encoding",
  "prost",
  "rand 0.10.5",
