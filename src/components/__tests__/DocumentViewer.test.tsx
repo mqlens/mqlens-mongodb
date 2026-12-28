@@ -2464,3 +2464,79 @@ describe('DocumentViewer — Settings → Behavior', () => {
     expect(mockOnExecute).toHaveBeenCalledWith(expect.objectContaining({ limit: 200 }));
   });
 });
+
+describe('DocumentViewer collation', () => {
+  const collation = { locale: 'en', strength: 2 };
+  const setup = (queryMode: 'find' | 'aggregate') => {
+    mockInvoke.mockReset().mockResolvedValue({ saved: [], history: [], default: null });
+    const calls = {
+      onExecute: vi.fn(),
+      onExecuteAggregate: vi.fn(),
+      onExplain: vi.fn().mockResolvedValue('{}'),
+      onExplainAggregate: vi.fn().mockResolvedValue('{}'),
+      onPreviewAggregate: vi.fn().mockResolvedValue([]),
+      onOpenShell: vi.fn(),
+      onBuilderStateChange: vi.fn(),
+    };
+    render(
+      <DocumentViewer
+        connectionName="c" databaseName="d" collectionName="people" loading={false} {...calls}
+        initialBuilderState={{
+          queryMode, filterQuery: '{n: "bob"}', sortQuery: '', projectionQuery: '', limit: '50', skip: '0',
+          stages: [{ id: 's1', operator: '$match', content: '{n: "bob"}' }], collation,
+        }}
+      />,
+    );
+    return calls;
+  };
+  const press = (trigger: string, item: string) => {
+    fireEvent.click(screen.getByRole('button', { name: trigger }));
+    fireEvent.click(screen.getByRole('menuitem', { name: item }));
+  };
+
+  it('runs, explains and opens a find in mongosh with it', async () => {
+    const calls = setup('find');
+    expect(screen.getByTestId('collation-btn')).toHaveTextContent('en · 2');
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(calls.onExecute).toHaveBeenCalledWith(expect.objectContaining({ filter: '{"n":"bob"}', collation }));
+    press('Open query in...', 'Open in mongosh');
+    expect(calls.onOpenShell.mock.calls[0][0]).toContain('.collation({"locale":"en","strength":2})');
+    expect(calls.onBuilderStateChange).toHaveBeenLastCalledWith(expect.objectContaining({ collation }));
+  });
+
+  it('runs, previews and opens a pipeline in mongosh with it', async () => {
+    const calls = setup('aggregate');
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(calls.onExecuteAggregate).toHaveBeenCalledWith([{ $match: { n: 'bob' } }], collation);
+    press('Open query in...', 'Open in mongosh');
+    expect(calls.onOpenShell.mock.calls[0][0]).toContain('{ collation: {"locale":"en","strength":2} }');
+    fireEvent.click(screen.getByRole('button', { name: /^Preview.*1/ }));
+    await waitFor(() => expect(calls.onPreviewAggregate).toHaveBeenCalledWith(expect.any(Array), collation));
+  });
+
+  it('saves it with the query, and loading a query without one clears it', async () => {
+    expect(builderStateToQuery({
+      queryMode: 'find', filterQuery: '', sortQuery: '', projectionQuery: '', limit: '5', skip: '0', stages: [], collation,
+    }).collation).toEqual(collation);
+    expect(builderStateToQuery({
+      queryMode: 'aggregate', filterQuery: '', sortQuery: '', projectionQuery: '', limit: '5', skip: '0', stages: [], collation,
+    }).collation).toEqual(collation);
+
+    setup('find');
+    mockInvoke.mockResolvedValue({
+      saved: [], default: null,
+      history: [
+        { ranAt: '', query: { queryType: 'find', filter: { a: 1 } } },
+        { ranAt: '', query: { queryType: 'aggregate', pipeline: [{ $match: {} }], collation: { locale: 'fr' } } },
+      ],
+    });
+    act(() => { window.dispatchEvent(new Event('mqlens-queries-changed')); });
+    fireEvent.click(screen.getByTestId('history-btn'));
+    // The list says which entries compared strings differently.
+    expect(await screen.findByTestId('history-item-1')).toHaveTextContent('fr');
+    fireEvent.click(screen.getByTestId('history-item-0'));
+    expect(screen.getByTestId('collation-btn')).not.toHaveTextContent('en');
+    fireEvent.click(screen.getByTestId('history-item-1'));
+    expect(screen.getByTestId('collation-btn')).toHaveTextContent('fr');
+  });
+});

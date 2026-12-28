@@ -1,4 +1,34 @@
 {
+  "collation": {
+    "active": "Kollation: {{summary}}",
+    "alternate": {
+      "shifted": "Leer- und Satzzeichen ignorieren"
+    },
+    "backwards": "Akzente vom Ende her vergleichen",
+    "caseFirst": {
+      "lower": "Kleinbuchstaben zuerst",
+      "upper": "Großbuchstaben zuerst"
+    },
+    "caseLevel": "Groß/Klein bei Stärke 1 oder 2 vergleichen",
+    "chooseLocale": "Gebietsschema wählen…",
+    "clear": "Kollation entfernen",
+    "filterWith": "{{filter}} (Kollation: {{summary}})",
+    "hint": "Wie Zeichenketten verglichen werden, zum Beispiel ohne Groß-/Kleinschreibung oder nach den Regeln einer Sprache.",
+    "locale": "Gebietsschema",
+    "localeDefault": "Standard des Gebietsschemas",
+    "noLocale": "Kein passendes Gebietsschema",
+    "numericOrdering": "10 nach 9 sortieren",
+    "searchLocales": "Gebietsschemas suchen…",
+    "simple": "Einfach (vergleicht Bytes)",
+    "strength": {
+      "1": "1: nur Grundbuchstaben",
+      "2": "2: Buchstaben und Akzente, ohne Groß/Klein",
+      "3": "3: Buchstaben, Akzente und Groß/Klein",
+      "4": "4: auch Satzzeichen",
+      "5": "5: exakte Codepunkte"
+    },
+    "title": "Kollation"
+  },
   "documentViewer": {
     "actions": {
       "addProjection": "Projektion hinzufügen",
@@ -193,6 +223,7 @@
       "hideOptions": "Projektion, Sortierung, Skip und Limit ausblenden",
       "moreOptions": "Mehr Optionen",
       "optionsSet": "Projektion, Sortierung, Skip oder Limit ist gesetzt",
+      "queryKeys": "Die Eingabetaste führt die Abfrage aus. Umschalt+Eingabetaste beginnt eine neue Zeile.",
       "quickSortDirection": "Sortierrichtung umschalten",
       "resetLimit": "Limit zurücksetzen",
       "resetSkip": "Skip zurücksetzen",

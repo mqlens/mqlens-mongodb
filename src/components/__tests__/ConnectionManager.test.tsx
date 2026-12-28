@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ReactElement } from 'react';
 import { render as rtlRender, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import {
+  textToHosts,
   ConnectionManager,
   buildUri,
   buildSshConfig,
@@ -5074,5 +5075,166 @@ describe('offering a MongoDB that is already running here (#367)', () => {
     await waitFor(() => expect(asked('load_connection_profiles')).toHaveLength(2));
     await screen.findByTestId('local-server');
     expect(asked('find_local_mongodb')).toHaveLength(1);
+  });
+});
+
+describe('fixing a failed connection from its error (#366)', () => {
+  const UNTRUSTED = 'Server selection timeout: invalid peer certificate: UnknownIssuer';
+  let connectUris: string[] = [];
+  let failure = '';
+
+  beforeEach(() => {
+    localStorage.clear();
+    connectUris = [];
+    mockInvoke.mockReset();
+    mockOpenDialog.mockReset();
+    mockInvoke.mockImplementation((cmd: string, args: any) => {
+      if (cmd === 'load_connection_profiles') return Promise.resolve([]);
+      if (cmd === 'connect_db' || cmd === 'test_connection_uri') {
+        connectUris.push(args.uri);
+        return Promise.reject(failure);
+      }
+      return Promise.reject(new Error(`Unhandled mock: ${cmd}`));
+    });
+  });
+
+  const failWith = async (error: string, uri = 'mongodb://trial:27017', button = 'editor-connect-btn') => {
+    failure = error;
+    render(<ConnectionManager isOpen onClose={() => {}} onConnect={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
+    await pickSelectOption('topology-select', /full uri string only/i);
+    fireEvent.change(screen.getByLabelText(/connection uri/i), { target: { value: uri } });
+    fireEvent.click(button === 'editor-connect-btn' ? screen.getByTestId(button) : screen.getByRole('button', { name: button }));
+    await screen.findByTestId(button === 'editor-connect-btn' ? 'connect-error-summary' : 'test-result-summary');
+  };
+  const reconnect = async () => {
+    fireEvent.click(screen.getByTestId('editor-connect-btn'));
+    await waitFor(() => expect(connectUris).toHaveLength(2));
+    return connectUris[1];
+  };
+
+  it('takes a refused sign-in to the password, and names the auth database', async () => {
+    await failWith('Authentication failed.', 'mongodb://bob:wrong@trial:27017/shop');
+    expect(screen.getByTestId('connect-error')).toHaveTextContent('Authentication Database: shop');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit credentials' }));
+    expect(screen.getByLabelText('Password')).toHaveFocus();
+    expect(screen.getByLabelText('Password')).toHaveValue('wrong');
+    expect(screen.getByLabelText('Authentication Database')).toHaveValue('shop');
+  });
+
+  it('takes a refused certificate sign-in, which has no password, to the user', async () => {
+    await failWith('Authentication failed.', 'mongodb://trial:27017/?authMechanism=MONGODB-X509&tls=true');
+    expect(screen.getByTestId('connect-error')).not.toHaveTextContent('Authentication Database');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit credentials' }));
+    expect(document.getElementById('auth-user')).toHaveFocus();
+  });
+
+  it.each([
+    ['Connection refused (os error 61)'],
+    ['failed to lookup address information'],
+    ['Server selection timeout: No available servers'],
+  ])('takes "%s" back to the server address', async (error) => {
+    await failWith(error);
+    fireEvent.click(screen.getByRole('button', { name: 'TLS / SSL' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit server' }));
+    expect(screen.getByLabelText(/connection uri/i)).toHaveFocus();
+  });
+
+  it('focuses the first host when the form holds the address', async () => {
+    await failWith('Connection refused (os error 61)', 'mongodb://a:27017,b:27017');
+    fireEvent.click(screen.getByTestId('parse-uri-btn'));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit server' }));
+    expect(screen.getByTestId('member-host-0')).toHaveFocus();
+  });
+
+  it('turns TLS on for a server that hung up', async () => {
+    await failWith('unexpected end of file');
+    fireEvent.click(screen.getByRole('button', { name: 'Enable TLS' }));
+    expect(screen.queryByTestId('connect-error')).toBeNull();
+    expect(screen.getByLabelText('Use TLS/SSL to connect')).toBeChecked();
+    expect(await reconnect()).toContain('tls=true');
+  });
+
+  it.each(['mongodb://trial:27017/?tls=true', 'mongodb+srv://cluster.example.net'])(
+    'does not offer TLS to %s, which already uses it',
+    async (uri) => {
+      await failWith('unexpected end of file', uri);
+      expect(screen.queryByRole('button', { name: 'Enable TLS' })).toBeNull();
+    },
+  );
+
+  it('reads an IPv6 address typed into the host list', () => {
+    expect(textToHosts('[::1]:27018, [fe80::1], db.example:27017')).toEqual([
+      { host: '[::1]', port: '27018' },
+      { host: '[fe80::1]', port: '' },
+      { host: 'db.example', port: '27017' },
+    ]);
+  });
+
+  it('keeps an IPv6 address', async () => {
+    await failWith('unexpected end of file', 'mongodb://[::1]:27018,[fe80::1]');
+    fireEvent.click(screen.getByRole('button', { name: 'Enable TLS' }));
+    expect(await reconnect()).toBe('mongodb://[::1]:27018,[fe80::1]:27017?tls=true');
+  });
+
+  it('leaves the sign-in method to the driver when the URI did', async () => {
+    await failWith(UNTRUSTED, 'mongodb://bob:pw@trial:27017/?tls=true');
+    fireEvent.click(screen.getByRole('button', { name: 'Allow invalid certificates' }));
+    expect(await reconnect()).toBe('mongodb://bob:pw@trial:27017?tls=true&tlsAllowInvalidCertificates=true');
+  });
+
+  it('names the sign-in method once one is chosen', async () => {
+    await failWith('Authentication failed.', 'mongodb://bob:pw@trial:27017');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit credentials' }));
+    await pickSelectOption('auth-method-select', /^scram-sha-1$/i);
+    await pickSelectOption('auth-method-select', /scram-sha-256/i);
+    expect(await reconnect()).toContain('authMechanism=SCRAM-SHA-256');
+  });
+
+  it('picks a CA file for an untrusted certificate', async () => {
+    mockOpenDialog.mockResolvedValue('/certs/ca.pem');
+    await failWith(UNTRUSTED, 'mongodb://trial:27017/?tls=true');
+    fireEvent.click(screen.getByRole('button', { name: 'Use a CA file…' }));
+    await waitFor(() => expect(screen.queryByTestId('connect-error')).toBeNull());
+    const uri = await reconnect();
+    expect(uri).toContain('mongodb://trial:27017');
+    expect(uri).toContain('tlsCAFile=%2Fcerts%2Fca.pem');
+  });
+
+  it('changes nothing when the CA picker is cancelled', async () => {
+    mockOpenDialog.mockResolvedValue(null);
+    await failWith(UNTRUSTED, 'mongodb://trial:27017/?tls=true');
+    fireEvent.click(screen.getByRole('button', { name: 'Use a CA file…' }));
+    await waitFor(() => expect(mockOpenDialog).toHaveBeenCalled());
+    expect(screen.getByTestId('connect-error')).toBeInTheDocument();
+    expect(await reconnect()).toBe('mongodb://trial:27017/?tls=true');
+  });
+
+  it('warns before allowing invalid certificates, then allows them', async () => {
+    await failWith(UNTRUSTED, 'mongodb+srv://cluster.example.net');
+    expect(screen.getByTestId('connect-error')).toHaveTextContent(/man-in-the-middle/);
+    fireEvent.click(screen.getByRole('button', { name: 'Allow invalid certificates' }));
+    expect(screen.getByLabelText(/allow invalid certificates/i)).toBeChecked();
+    expect(screen.getByLabelText(/allow invalid certificates/i)).toBeEnabled();
+    expect(await reconnect()).toContain('tlsAllowInvalidCertificates=true');
+  });
+
+  it('offers the same fixes on a failed connection test', async () => {
+    await failWith('unexpected end of file', undefined, 'Test Connection');
+    fireEvent.click(screen.getByRole('button', { name: 'Enable TLS' }));
+    expect(screen.queryByTestId('test-result-summary')).toBeNull();
+    expect(screen.getByLabelText('Use TLS/SSL to connect')).toBeChecked();
+  });
+
+  it('survives a half-typed escape in the URI while the error is showing', async () => {
+    await failWith('Authentication failed.', 'mongodb://bob:wrong@trial:27017');
+    fireEvent.focus(screen.getByLabelText(/connection uri/i));
+    fireEvent.change(screen.getByLabelText(/connection uri/i), { target: { value: 'mongodb://bob:p%4@trial:27017' } });
+    expect(screen.getByRole('button', { name: 'Edit credentials' })).toBeInTheDocument();
+  });
+
+  it('offers no fix for an error it does not recognise', async () => {
+    await failWith('Unsupported SCRAM exchange');
+    expect(screen.queryByTestId('connection-fixes')).toBeNull();
   });
 });

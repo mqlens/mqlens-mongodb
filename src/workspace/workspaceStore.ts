@@ -353,6 +353,7 @@ export function actionToOp(
 export interface UpdateTabStatePatch {
   lastQuery?: unknown;
   lastAggregate?: unknown;
+  lastCollation?: unknown;
   builderState?: unknown;
   /** The tab's unsaved document edit, or `null` once it is over.
    *
@@ -455,6 +456,7 @@ function flushUpdateTabState(tabId: string): Promise<boolean> {
   const op: Record<string, unknown> = { type: 'update_tab_state', tab_id: tabId };
   if ('lastQuery' in patch) op.last_query = patch.lastQuery;
   if ('lastAggregate' in patch) op.last_aggregate = patch.lastAggregate;
+  if ('lastCollation' in patch) op.last_collation = patch.lastCollation;
   if ('builderState' in patch) op.builder_state = patch.builderState;
   if ('documentEdit' in patch) op.document_edit = patch.documentEdit;
   const issuedAt = generationOf(tabId);

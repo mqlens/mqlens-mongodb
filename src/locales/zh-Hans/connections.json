@@ -196,6 +196,12 @@
     "selectCertificateTitle": "选择证书文件",
     "textFilter": "文本"
   },
+  "fix": {
+    "editCredentials": "编辑凭据",
+    "editServer": "编辑服务器",
+    "enableTls": "启用 TLS",
+    "useCaFile": "使用 CA 文件…"
+  },
   "folder": {
     "closeDialogAria": "关闭文件夹对话框",
     "delete": "删除文件夹",

@@ -474,6 +474,23 @@ describe('QueryEditor — multi-line text in a single-line field', () => {
     expect(lastEditor!.getValue()).toBe('{ a: 1, b: 2 }');
   });
 
+  // The growing Query field has the rows to show a formatted query, so it keeps
+  // the formatting (#260). Joined up, a ten-line filter was one wrapped blob.
+  it.each([{ large: true }, { growWithContent: true }])('keeps the line breaks in a field that grows: %o', async (props) => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <QueryEditor singleLine {...props} surface="filter" value="" onChange={onChange} fields={[]} />,
+    );
+    rerender(<QueryEditor singleLine {...props} surface="filter" value={pretty} onChange={onChange} fields={[]} />);
+    expect(lastEditor!.getModel().getLinesContent()).toEqual(['{', '  "tier": "Premium"', '}']);
+    expect(onChange).not.toHaveBeenCalled();
+
+    await act(async () => {
+      lastEditor!.paste('{\n  a: 1\n}');
+    });
+    expect(lastEditor!.getModel().getLinesContent()).toEqual(['{', '  a: 1', '}']);
+  });
+
   it('leaves line breaks alone in a multi-line editor', async () => {
     render(<QueryEditor surface="aggStage" value="" onChange={() => {}} fields={[]} />);
 

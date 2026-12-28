@@ -204,6 +204,12 @@
     "placeholder": "Filter connections…",
     "showFrom": "Show connections from:"
   },
+  "fix": {
+    "editCredentials": "Edit credentials",
+    "editServer": "Edit server",
+    "enableTls": "Enable TLS",
+    "useCaFile": "Use a CA file…"
+  },
   "folder": {
     "closeDialogAria": "Close folder dialog",
     "delete": "Delete folder",

@@ -317,6 +317,12 @@ describe('workspaceStore', () => {
     expect(JSON.parse(JSON.stringify(op)).last_aggregate).toBeNull();
   });
 
+  it('sends the collation of the last run', () => {
+    updateTabState('t1', { lastCollation: { locale: 'en' } });
+    vi.advanceTimersByTime(500);
+    expect(invokeMock.mock.calls[0][1].op).toMatchObject({ last_collation: { locale: 'en' } });
+  });
+
   it('merges patches from repeated calls within the debounce window (later fields win)', () => {
     updateTabState('t1', { builderState: { queryMode: 'find' } });
     updateTabState('t1', { lastAggregate: null });

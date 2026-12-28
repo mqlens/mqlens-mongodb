@@ -1,8 +1,10 @@
 //! Find-style queries: execute, count, and explain MQL filters.
 
+use crate::db::collation::{add_collation, collation_for};
 use crate::limits::normalize_query_limit;
 use crate::state::LockExt;
 use crate::{mock_db, AppState};
+use mongodb::action::Action;
 
 pub async fn execute_mql_query_impl(
     state: &AppState,
@@ -15,10 +17,25 @@ pub async fn execute_mql_query_impl(
     limit: i64,
     skip: i64,
 ) -> Result<Vec<String>, String> {
+    execute_mql_query_collated(state, id, database, collection, filter, sort, projection, limit, skip, None).await
+}
+
+/// [`execute_mql_query_impl`], comparing strings as `collation` (JSON) does.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_mql_query_collated(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    filter: &str,
+    sort: &str,
+    projection: &str,
+    limit: i64,
+    skip: i64,
+    collation: Option<&str>,
+) -> Result<Vec<String>, String> {
     let started = std::time::Instant::now();
-    let result = execute_mql_query_inner(
-        state, id, database, collection, filter, sort, projection, limit, skip,
-    )
+    let result = execute_mql_query_inner(state, id, database, collection, filter, sort, projection, limit, skip, collation)
     .await;
     crate::audit::maybe_record_result(
         state,
@@ -120,7 +137,9 @@ async fn execute_mql_query_inner(
     projection: &str,
     limit: i64,
     skip: i64,
+    collation: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    let collation = collation_for(state, id, collation)?;
     // Validate projection JSON up front (applies on the real path; mock ignores fields).
     let projection_doc: Option<mongodb::bson::Document> =
         if projection.trim().is_empty() || projection.trim() == "{}" {
@@ -194,7 +213,9 @@ async fn execute_mql_query_inner(
     if let Some(projection) = projection_doc {
         find_builder = find_builder.projection(projection);
     }
-    find_builder = find_builder.limit(effective_limit);
+    find_builder = find_builder
+        .limit(effective_limit)
+        .optional(collation, |find, c| find.collation(c));
     if skip > 0 {
         find_builder = find_builder.skip(skip as u64);
     }
@@ -241,8 +262,21 @@ pub async fn count_documents_impl(
     collection: &str,
     filter: &str,
 ) -> Result<u64, String> {
+    count_documents_collated(state, id, database, collection, filter, None).await
+}
+
+/// [`count_documents_impl`], comparing strings as `collation` (JSON) does.
+#[allow(clippy::too_many_arguments)]
+pub async fn count_documents_collated(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    filter: &str,
+    collation: Option<&str>,
+) -> Result<u64, String> {
     let started = std::time::Instant::now();
-    let result = count_documents_impl_inner(state, id, database, collection, filter).await;
+    let result = count_documents_impl_inner(state, id, database, collection, filter, collation).await;
     crate::audit::maybe_record_result(
         state,
         Some(id),
@@ -265,7 +299,9 @@ async fn count_documents_impl_inner(
     database: &str,
     collection: &str,
     filter: &str,
+    collation: Option<&str>,
 ) -> Result<u64, String> {
+    let collation = collation_for(state, id, collation)?;
     let is_mock = {
         let mocks = state.mocks.lock_safe()?;
         *mocks
@@ -314,6 +350,7 @@ async fn count_documents_impl_inner(
             .map_err(|e| format!("Failed to estimate document count: {}", e))?
     } else {
         coll.count_documents(filter_doc)
+            .optional(collation, |count, c| count.collation(c))
             .await
             .map_err(|e| format!("Count failed: {}", e))?
     };
@@ -327,8 +364,21 @@ pub async fn explain_mql_query_impl(
     collection: &str,
     filter: &str,
 ) -> Result<String, String> {
+    explain_mql_query_collated(state, id, database, collection, filter, None).await
+}
+
+/// [`explain_mql_query_impl`], comparing strings as `collation` (JSON) does.
+#[allow(clippy::too_many_arguments)]
+pub async fn explain_mql_query_collated(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    filter: &str,
+    collation: Option<&str>,
+) -> Result<String, String> {
     let started = std::time::Instant::now();
-    let result = explain_mql_query_impl_inner(state, id, database, collection, filter).await;
+    let result = explain_mql_query_impl_inner(state, id, database, collection, filter, collation).await;
     crate::audit::maybe_record_result(
         state,
         Some(id),
@@ -351,7 +401,9 @@ async fn explain_mql_query_impl_inner(
     database: &str,
     collection: &str,
     filter: &str,
+    collation: Option<&str>,
 ) -> Result<String, String> {
+    collation_for(state, id, collation)?;
     let is_mock = {
         let mocks = state.mocks.lock_safe()?;
         *mocks
@@ -388,11 +440,13 @@ async fn explain_mql_query_impl_inner(
     };
     let db = client.database(database);
 
+    let mut find = mongodb::bson::doc! {
+        "find": collection,
+        "filter": filter_doc
+    };
+    add_collation(&mut find, collation)?;
     let command = mongodb::bson::doc! {
-        "explain": {
-            "find": collection,
-            "filter": filter_doc
-        },
+        "explain": find,
         "verbosity": "executionStats"
     };
 
