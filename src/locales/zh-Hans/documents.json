@@ -45,6 +45,36 @@
       "measureField": "度量字段"
     }
   },
+  "collation": {
+    "active": "排序规则：{{summary}}",
+    "alternate": {
+      "shifted": "忽略空格和标点"
+    },
+    "backwards": "从末尾开始比较重音",
+    "caseFirst": {
+      "lower": "小写在前",
+      "upper": "大写在前"
+    },
+    "caseLevel": "在强度 1 或 2 时比较大小写",
+    "chooseLocale": "选择区域设置…",
+    "clear": "清除排序规则",
+    "filterWith": "{{filter}}（排序规则：{{summary}}）",
+    "hint": "字符串的比较方式，例如忽略大小写或按某种语言的规则比较。",
+    "locale": "区域设置",
+    "localeDefault": "区域设置的默认值",
+    "noLocale": "没有匹配的区域设置",
+    "numericOrdering": "将 10 排在 9 之后",
+    "searchLocales": "搜索区域设置…",
+    "simple": "简单（按字节比较）",
+    "strength": {
+      "1": "1：仅基本字母",
+      "2": "2：字母和重音，不含大小写",
+      "3": "3：字母、重音和大小写",
+      "4": "4：还包括标点",
+      "5": "5：精确码位"
+    },
+    "title": "排序规则"
+  },
   "dataGrid": {
     "actions": {
       "addToProjection": "将字段添加到投影",
@@ -482,6 +512,7 @@
       "hideOptions": "隐藏投影、排序、跳过和限制",
       "moreOptions": "更多选项",
       "optionsSet": "已设置投影、排序、跳过或限制",
+      "queryKeys": "按 Enter 运行查询，按 Shift+Enter 换行。",
       "quickSortDirection": "快速切换排序方向",
       "resetLimit": "重置限制",
       "resetSkip": "重置跳过",

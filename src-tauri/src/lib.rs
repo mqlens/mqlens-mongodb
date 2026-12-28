@@ -45,15 +45,18 @@ pub mod biometric;
 pub mod oidc;
 pub mod oidc_login;
 pub mod oidc_cache;
-pub use db::aggregate::{execute_aggregate_impl, explain_aggregate_query_impl};
+pub use db::aggregate::{
+    execute_aggregate_collated, execute_aggregate_impl, explain_aggregate_query_collated,
+    explain_aggregate_query_impl,
+};
 pub use db::ddl::{
     create_collection_impl, create_view_impl, drop_collection_impl, drop_database_impl,
     rename_collection_impl, rename_database_impl, DatabaseRenameResult, CollectionValidation,
     get_collection_options_impl, set_validator_impl,
 };
 pub use db::documents::{
-    delete_document_impl, delete_many_impl, import_documents_impl, insert_document_impl,
-    json_to_bson_document, parse_json_array_docs, update_document_impl, update_many_impl,
+    delete_document_impl, delete_many_collated, delete_many_impl, import_documents_impl, insert_document_impl,
+    json_to_bson_document, parse_json_array_docs, update_document_impl, update_many_collated, update_many_impl,
     ImportResult,
 };
 pub use db::export::{
@@ -74,7 +77,10 @@ pub use db::metadata::{
     list_indexes_impl,
 };
 pub use db::stats::{db_stats_impl, coll_stats_impl, index_stats_impl};
-pub use db::query::{count_documents_impl, execute_mql_query_impl, explain_mql_query_impl};
+pub use db::query::{
+    count_documents_collated, count_documents_impl, execute_mql_query_collated,
+    execute_mql_query_impl, explain_mql_query_collated, explain_mql_query_impl,
+};
 pub use db::schema::{analyze_schema_impl, infer_schema, FieldStat, SchemaReport, TypeCount};
 pub use db::users::{
     create_role_impl, create_user_impl, drop_role_impl, drop_user_impl, grant_roles_impl,
@@ -2946,8 +2952,9 @@ async fn execute_mql_query(
     projection: Option<String>,
     limit: i64,
     skip: i64,
+    collation: Option<String>,
 ) -> Result<Vec<String>, String> {
-    execute_mql_query_impl(
+    execute_mql_query_collated(
         &state,
         &id,
         &database,
@@ -2957,6 +2964,7 @@ async fn execute_mql_query(
         projection.as_deref().unwrap_or("{}"),
         limit,
         skip,
+        collation.as_deref(),
     )
     .await
 }
@@ -2983,8 +2991,9 @@ async fn count_documents(
     database: String,
     collection: String,
     filter: String,
+    collation: Option<String>,
 ) -> Result<u64, String> {
-    count_documents_impl(&state, &id, &database, &collection, &filter).await
+    count_documents_collated(&state, &id, &database, &collection, &filter, collation.as_deref()).await
 }
 
 #[tauri::command]
@@ -3044,8 +3053,9 @@ async fn sample_export_fields(
     collection: String,
     filter: String,
     pipeline: String,
+    collation: Option<String>,
 ) -> Result<Vec<String>, String> {
-    sample_export_fields_impl(&state, &id, &database, &collection, &filter, &pipeline).await
+    sample_export_fields_impl(&state, &id, &database, &collection, &filter, &pipeline, collation.as_deref()).await
 }
 
 #[tauri::command]
@@ -3204,8 +3214,9 @@ async fn execute_aggregate(
     // #188 review Fix 1: only matters when `pipeline` carries a $out/$merge
     // stage — see `execute_aggregate_impl`'s doc comment.
     confirmed: Option<bool>,
+    collation: Option<String>,
 ) -> Result<Vec<String>, String> {
-    execute_aggregate_impl(&state, &id, &database, &collection, &pipeline, confirmed.unwrap_or(false)).await
+    execute_aggregate_collated(&state, &id, &database, &collection, &pipeline, confirmed.unwrap_or(false), collation.as_deref()).await
 }
 
 #[tauri::command]
@@ -3323,8 +3334,9 @@ async fn explain_mql_query(
     database: String,
     collection: String,
     filter: String,
+    collation: Option<String>,
 ) -> Result<String, String> {
-    explain_mql_query_impl(&state, &id, &database, &collection, &filter).await
+    explain_mql_query_collated(&state, &id, &database, &collection, &filter, collation.as_deref()).await
 }
 
 #[tauri::command]
@@ -3334,8 +3346,9 @@ async fn explain_aggregate_query(
     database: String,
     collection: String,
     pipeline: String,
+    collation: Option<String>,
 ) -> Result<String, String> {
-    explain_aggregate_query_impl(&state, &id, &database, &collection, &pipeline).await
+    explain_aggregate_query_collated(&state, &id, &database, &collection, &pipeline, collation.as_deref()).await
 }
 
 #[tauri::command]
@@ -3470,8 +3483,9 @@ async fn delete_many(
     // `_confirm` for that pattern) so an omitted key defaults to `false`
     // rather than the IPC layer rejecting the call outright.
     confirmed: Option<bool>,
+    collation: Option<String>,
 ) -> Result<u64, String> {
-    delete_many_impl(&state, &id, &database, &collection, &filter, confirmed.unwrap_or(false)).await
+    delete_many_collated(&state, &id, &database, &collection, &filter, confirmed.unwrap_or(false), collation.as_deref()).await
 }
 
 #[tauri::command]
@@ -3483,8 +3497,9 @@ async fn update_many(
     filter: String,
     update: String,
     confirmed: Option<bool>,
+    collation: Option<String>,
 ) -> Result<u64, String> {
-    update_many_impl(&state, &id, &database, &collection, &filter, &update, confirmed.unwrap_or(false)).await
+    update_many_collated(&state, &id, &database, &collection, &filter, &update, confirmed.unwrap_or(false), collation.as_deref()).await
 }
 
 #[tauri::command]

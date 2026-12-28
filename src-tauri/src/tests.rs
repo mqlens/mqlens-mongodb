@@ -2173,7 +2173,7 @@ mod tests {
         let state = AppState::new();
         let conn_id = connect_db_impl(&state, "mongodb://mock", None).await.unwrap();
         let fields =
-            sample_export_fields_impl(&state, &conn_id, "sales_db", "customers", "{}", "")
+            sample_export_fields_impl(&state, &conn_id, "sales_db", "customers", "{}", "", None)
                 .await
                 .unwrap();
         assert!(fields.contains(&"_id".to_string()));

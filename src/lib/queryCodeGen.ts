@@ -3,6 +3,7 @@
 // query as canonical Extended JSON and feeds it to that driver's EJSON parser
 // (EJSON.parse / json_util.loads / Document.parse / BsonDocument.Parse /
 // bson.UnmarshalExtJSON), so all BSON types survive in every language.
+import type { Collation } from './collation';
 import { buildRunnableCommand, type GeneratedQuery } from './mongoCommand';
 
 export interface QueryCodeSpec {
@@ -38,6 +39,30 @@ const verbatim = (s: string): string => s.replace(/"/g, '""');
 // Single-quoted literal for JS/Python.
 const sq = (s: string): string => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
+const upperFirst = (s: string): string => s[0].toUpperCase() + s.slice(1);
+
+const JAVA_STRENGTHS = ['PRIMARY', 'SECONDARY', 'TERTIARY', 'QUATERNARY', 'IDENTICAL'];
+// The three options Java names and types apart from the rest.
+function javaCollation(collation: Collation): string {
+  const calls = Object.entries(collation).map(([key, value]) => {
+    if (key === 'strength') return `.collationStrength(CollationStrength.${JAVA_STRENGTHS[Number(value) - 1]})`;
+    if (key === 'caseFirst' || key === 'alternate') {
+      const type = `Collation${upperFirst(key)}`;
+      return `.${type[0].toLowerCase()}${type.slice(1)}(${type}.${String(value).toUpperCase()})`;
+    }
+    return `.${key}(${JSON.stringify(value)})`;
+  });
+  return `Collation.builder()${calls.join('')}.build()`;
+}
+
+const goCollation = (collation: Collation): string =>
+  `&options.Collation{${Object.entries(collation)
+    .map(([key, value]) => `${upperFirst(key)}: ${JSON.stringify(value)}`)
+    .join(', ')}}`;
+
+const csharpCollation = (collation: Collation): string =>
+  `{ Collation = Collation.FromBsonDocument(BsonDocument.Parse(@"${verbatim(ejson(collation))}")) }`;
+
 function nodeJs(spec: QueryCodeSpec): string {
   const { query } = spec;
   const lines: string[] = [
@@ -51,10 +76,12 @@ function nodeJs(spec: QueryCodeSpec): string {
   ];
   if (query.queryType === 'aggregate') {
     lines.push(`    const pipeline = EJSON.parse('${sq(ejson(query.pipeline ?? []))}');`);
-    lines.push('    const cursor = collection.aggregate(pipeline);');
+    const options = query.collation ? `, { collation: ${ejson(query.collation)} }` : '';
+    lines.push(`    const cursor = collection.aggregate(pipeline${options});`);
   } else {
     lines.push(`    const filter = EJSON.parse('${sq(ejson(query.filter))}');`);
     let cursor = '    const cursor = collection.find(filter)';
+    if (query.collation) cursor += `\n      .collation(${ejson(query.collation)})`;
     if (!isEmptyDoc(query.projection)) cursor += `\n      .project(EJSON.parse('${sq(ejson(query.projection))}'))`;
     if (!isEmptyDoc(query.sort)) cursor += `\n      .sort(EJSON.parse('${sq(ejson(query.sort))}'))`;
     if (query.skip) cursor += `\n      .skip(${query.skip})`;
@@ -77,9 +104,11 @@ function nodeJs(spec: QueryCodeSpec): string {
 
 function python(spec: QueryCodeSpec): string {
   const { query } = spec;
+  const collation = query.collation && `Collation(**loads('${sq(ejson(query.collation))}'))`;
   const lines: string[] = [
     'from pymongo import MongoClient',
     'from bson.json_util import loads',
+    ...(query.collation ? ['from pymongo.collation import Collation'] : []),
     '',
     `client = MongoClient('${URI}')`,
     `collection = client['${sq(spec.db)}']['${sq(spec.collection)}']`,
@@ -87,12 +116,13 @@ function python(spec: QueryCodeSpec): string {
   ];
   if (query.queryType === 'aggregate') {
     lines.push(`pipeline = loads('${sq(ejson(query.pipeline ?? []))}')`);
-    lines.push('cursor = collection.aggregate(pipeline)');
+    lines.push(`cursor = collection.aggregate(pipeline${collation ? `, collation=${collation}` : ''})`);
   } else {
     lines.push(`query_filter = loads('${sq(ejson(query.filter))}')`);
     let call = 'cursor = collection.find(query_filter';
     if (!isEmptyDoc(query.projection)) call += `, loads('${sq(ejson(query.projection))}')`;
     call += ')';
+    if (collation) call += `.collation(${collation})`;
     if (!isEmptyDoc(query.sort)) call += `.sort(list(loads('${sq(ejson(query.sort))}').items()))`;
     if (query.skip) call += `.skip(${query.skip})`;
     if (query.limit) call += `.limit(${query.limit})`;
@@ -111,6 +141,7 @@ function java(spec: QueryCodeSpec): string {
     'import com.mongodb.client.MongoCollection;',
     'import org.bson.Document;',
   ];
+  if (query.collation) lines.push('import com.mongodb.client.model.*;');
   if (isAgg) lines.push('import java.util.Arrays;');
   lines.push(
     '',
@@ -129,10 +160,11 @@ function java(spec: QueryCodeSpec): string {
     lines.push(
       '            Iterable<Document> docs = collection.aggregate(Arrays.asList(',
       `                ${stages}`,
-      '            ));',
+      query.collation ? `            )).collation(${javaCollation(query.collation)});` : '            ));',
     );
   } else {
     let chain = `            Iterable<Document> docs = collection.find(Document.parse("${dq(ejson(query.filter))}"))`;
+    if (query.collation) chain += `\n                .collation(${javaCollation(query.collation)})`;
     if (!isEmptyDoc(query.projection)) chain += `\n                .projection(Document.parse("${dq(ejson(query.projection))}"))`;
     if (!isEmptyDoc(query.sort)) chain += `\n                .sort(Document.parse("${dq(ejson(query.sort))}"))`;
     if (query.skip) chain += `\n                .skip(${query.skip})`;
@@ -178,11 +210,11 @@ function csharp(spec: QueryCodeSpec): string {
       '        {',
       `            ${stages}`,
       '        };',
-      '        var docs = collection.Aggregate<BsonDocument>(pipeline).ToList();',
+      `        var docs = collection.Aggregate<BsonDocument>(pipeline${query.collation ? `, new AggregateOptions ${csharpCollation(query.collation)}` : ''}).ToList();`,
     );
   } else {
     lines.push(`        var filter = BsonDocument.Parse(@"${verbatim(ejson(query.filter))}");`);
-    let chain = '        var docs = collection.Find(filter)';
+    let chain = `        var docs = collection.Find(filter${query.collation ? `, new FindOptions ${csharpCollation(query.collation)}` : ''})`;
     if (!isEmptyDoc(query.projection)) chain += `\n            .Project(BsonDocument.Parse(@"${verbatim(ejson(query.projection))}"))`;
     if (!isEmptyDoc(query.sort)) chain += `\n            .Sort(BsonDocument.Parse(@"${verbatim(ejson(query.sort))}"))`;
     if (query.skip) chain += `\n            .Skip(${query.skip})`;
@@ -235,7 +267,7 @@ function go(spec: QueryCodeSpec): string {
       `\tif err := bson.UnmarshalExtJSON([]byte(\`${ejson(query.pipeline ?? [])}\`), true, &pipeline); err != nil {`,
       '\t\tlog.Fatal(err)',
       '\t}',
-      '\tcursor, err := collection.Aggregate(ctx, pipeline)',
+      `\tcursor, err := collection.Aggregate(ctx, pipeline${query.collation ? `, options.Aggregate().SetCollation(${goCollation(query.collation)})` : ''})`,
     );
   } else {
     lines.push(
@@ -245,6 +277,7 @@ function go(spec: QueryCodeSpec): string {
       '\t}',
     );
     const opts: string[] = [];
+    if (query.collation) opts.push(`SetCollation(${goCollation(query.collation)})`);
     if (!isEmptyDoc(query.projection)) {
       lines.push(
         '\tvar projection bson.D',

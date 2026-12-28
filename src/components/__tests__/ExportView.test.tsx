@@ -617,3 +617,26 @@ describe('ExportView', () => {
     expect(screen.getByTestId('export-preview-btn')).toBeDisabled();
   });
 });
+
+describe('ExportView collation', () => {
+  it('exports and counts with the collation of the source query', async () => {
+    const collation = { locale: 'en', strength: 2 };
+    const onExport = vi.fn();
+    const onCountFilter = vi.fn().mockResolvedValue(2);
+    renderExportView({ onExport, onCountFilter, filtered: { kind: 'find', filter: '{}', collation } });
+    expect(screen.getByTestId('collation-btn')).toHaveTextContent('en · 2');
+    fireEvent.click(screen.getByTestId('export-filtered-count-btn'));
+    expect(onCountFilter).toHaveBeenCalledWith('{}', collation);
+    fireEvent.click(screen.getByTestId('export-filtered-btn'));
+    expect(onExport.mock.calls[0][3]).toMatchObject({ kind: 'find', collation });
+    await screen.findByText(/2 matching/);
+  });
+
+  it('exports a pipeline with it too', () => {
+    const collation = { locale: 'fr' };
+    const onExport = vi.fn();
+    renderExportView({ onExport, filtered: { kind: 'aggregate', pipeline: '[]', collation } });
+    fireEvent.click(screen.getByTestId('export-filtered-btn'));
+    expect(onExport.mock.calls[0][3]).toEqual({ kind: 'aggregate', pipeline: '[]', collation });
+  });
+});

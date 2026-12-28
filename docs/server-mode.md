@@ -79,6 +79,8 @@ These are disabled on server connections:
   (the Roles view). Creating, editing and dropping users works, and the
   user editor can still replace a user's whole role set.
 - Comparing and syncing collections (Compare With… on a collection).
+- A collation on a query. The Collation control is disabled, and queries
+  compare strings the way the collection does.
 
 ## How it differs from local mode
 

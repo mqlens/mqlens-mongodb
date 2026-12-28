@@ -1,4 +1,5 @@
 // Build mongosh-runnable command strings from a generated query.
+import type { Collation } from './collation';
 
 export interface GeneratedQuery {
   queryType: 'find' | 'aggregate' | 'script';
@@ -8,6 +9,7 @@ export interface GeneratedQuery {
   pipeline?: unknown[];
   limit?: number;
   skip?: number;
+  collation?: Collation;
   script?: string;
 }
 
@@ -40,7 +42,8 @@ export function buildRunnableCommand(query: GeneratedQuery, collectionName: stri
   if (query.queryType === 'aggregate') {
     const pipeline =
       query.pipeline && query.pipeline.length > 0 ? query.pipeline : [{ $match: {} }];
-    return `${dbRef}.aggregate(${JSON.stringify(pipeline, null, 2)})`;
+    const options = query.collation ? `, { collation: ${JSON.stringify(query.collation)} }` : '';
+    return `${dbRef}.aggregate(${JSON.stringify(pipeline, null, 2)}${options})`;
   }
 
   const filter = query.filter ?? {};
@@ -48,6 +51,7 @@ export function buildRunnableCommand(query: GeneratedQuery, collectionName: stri
     ? JSON.stringify(filter)
     : `${JSON.stringify(filter)}, ${JSON.stringify(query.projection)}`;
   let cmd = `${dbRef}.find(${args})`;
+  if (query.collation) cmd += `.collation(${JSON.stringify(query.collation)})`;
   if (!isEmptyObject(query.sort)) cmd += `.sort(${JSON.stringify(query.sort)})`;
   if (query.skip && query.skip > 0) cmd += `.skip(${query.skip})`;
   if (query.limit && query.limit > 0) cmd += `.limit(${query.limit})`;

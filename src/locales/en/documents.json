@@ -47,6 +47,36 @@
       "measureField": "Measure field"
     }
   },
+  "collation": {
+    "active": "Collation: {{summary}}",
+    "alternate": {
+      "shifted": "Ignore spaces and punctuation"
+    },
+    "backwards": "Compare accents from the end",
+    "caseFirst": {
+      "lower": "Lowercase first",
+      "upper": "Uppercase first"
+    },
+    "caseLevel": "Compare case at strength 1 or 2",
+    "chooseLocale": "Choose a locale…",
+    "clear": "Clear collation",
+    "filterWith": "{{filter}} (collation: {{summary}})",
+    "hint": "How strings are compared, for example ignoring case or by the rules of a language.",
+    "locale": "Locale",
+    "localeDefault": "Default for the locale",
+    "noLocale": "No locale matches",
+    "numericOrdering": "Sort 10 after 9",
+    "searchLocales": "Search locales…",
+    "simple": "Simple (compares bytes)",
+    "strength": {
+      "1": "1: base letters only",
+      "2": "2: letters and accents, not case",
+      "3": "3: letters, accents and case",
+      "4": "4: also punctuation",
+      "5": "5: exact code points"
+    },
+    "title": "Collation"
+  },
   "dataGrid": {
     "actions": {
       "addToProjection": "Add field to projection",
@@ -500,6 +530,7 @@
       "hideOptions": "Hide projection, sort, skip and limit",
       "moreOptions": "More Options",
       "optionsSet": "Projection, sort, skip or limit is set",
+      "queryKeys": "Enter runs the query. Shift+Enter starts a new line.",
       "quickSortDirection": "Quick Sort Direction",
       "resetLimit": "Reset Limit",
       "resetSkip": "Reset Skip",
