@@ -5065,6 +5065,20 @@ describe('fixing a failed connection from its error (#366)', () => {
     expect(await reconnect()).toBe('mongodb://[::1]:27018,[fe80::1]:27017?tls=true');
   });
 
+  it('leaves the sign-in method to the driver when the URI did', async () => {
+    await failWith(UNTRUSTED, 'mongodb://bob:pw@trial:27017/?tls=true');
+    fireEvent.click(screen.getByRole('button', { name: 'Allow invalid certificates' }));
+    expect(await reconnect()).toBe('mongodb://bob:pw@trial:27017?tls=true&tlsAllowInvalidCertificates=true');
+  });
+
+  it('names the sign-in method once one is chosen', async () => {
+    await failWith('Authentication failed.', 'mongodb://bob:pw@trial:27017');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit credentials' }));
+    await pickSelectOption('auth-method-select', /^scram-sha-1$/i);
+    await pickSelectOption('auth-method-select', /scram-sha-256/i);
+    expect(await reconnect()).toContain('authMechanism=SCRAM-SHA-256');
+  });
+
   it('picks a CA file for an untrusted certificate', async () => {
     mockOpenDialog.mockResolvedValue('/certs/ca.pem');
     await failWith(UNTRUSTED, 'mongodb://trial:27017/?tls=true');

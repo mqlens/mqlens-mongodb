@@ -178,6 +178,8 @@ const BLANK_CONN = {
   directConnection: true,
   uri: 'mongodb://localhost:27017',
   authMethod: 'none',
+  // The URI named no mechanism, so the driver picks one; kept until a method is chosen.
+  authMechanismImplied: false,
   authUser: '',
   authPass: '',
   authDb: 'admin',
@@ -464,6 +466,7 @@ export const parseUriIntoFields = (uri: string) => {
   let tlsAllowInvalidCerts = false;
   let tlsAllowInvalidHosts = false;
   let authMethod = 'none';
+  let authMechanismImplied = false;
   // Auth settings default to what a blank form would hold. Everything the
   // editor rebuilds from a saved URI has to be read back here: a field left
   // unparsed silently reverts to the blank default when a saved connection is
@@ -547,7 +550,10 @@ export const parseUriIntoFields = (uri: string) => {
     // A URI with credentials and no mechanism is SCRAM, the server default.
     // X.509 carries no username, so the mechanism alone decides there.
     if (mechanism) authMethod = mechanism;
-    else if (authUser) authMethod = 'scram-256';
+    else if (authUser) {
+      authMethod = 'scram-256';
+      authMechanismImplied = !param('authMechanism');
+    }
     // `$external` is not a database the user picks; it is what the external
     // mechanisms authenticate against, and buildUri writes it from the
     // mechanism rather than from this field.
@@ -645,6 +651,7 @@ export const parseUriIntoFields = (uri: string) => {
     authUser,
     authPass,
     authMethod,
+    authMechanismImplied,
     authDb,
     awsSessionToken,
     kerberosServiceName,
@@ -720,7 +727,7 @@ export const buildUri = (s: typeof BLANK_CONN) => {
   if (s.tlsAllowInvalidHosts) params.push('tlsAllowInvalidHostnames=true');
   if (s.tlsAllowInvalidCerts) params.push('tlsAllowInvalidCertificates=true');
   if (s.authMethod === 'scram-1') params.push('authMechanism=SCRAM-SHA-1');
-  if (s.authMethod === 'scram-256') params.push('authMechanism=SCRAM-SHA-256');
+  if (s.authMethod === 'scram-256' && !s.authMechanismImplied) params.push('authMechanism=SCRAM-SHA-256');
   if (s.authMethod === 'x509') params.push('authMechanism=MONGODB-X509');
   if (s.authMethod === 'aws') params.push('authMechanism=MONGODB-AWS');
   if (s.authMethod === 'kerberos') params.push('authMechanism=GSSAPI');
@@ -3336,7 +3343,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
               {activeEditorTab === 'auth' && (
                 <>
                   <FormRow label={t('auth.method')}>
-                    <Select value={editorState.authMethod} onValueChange={(v) => setEditorState(prev => ({ ...prev, authMethod: v }))}>
+                    <Select value={editorState.authMethod} onValueChange={(v) => setEditorState(prev => ({ ...prev, authMethod: v, authMechanismImplied: false }))}>
                       <SelectTrigger className="h-8 text-xs" data-testid="auth-method-select" aria-label={t('auth.method')}>
                         <SelectValue />
                       </SelectTrigger>
