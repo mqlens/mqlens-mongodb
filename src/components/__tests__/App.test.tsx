@@ -4424,6 +4424,20 @@ describe('App Component', () => {
       ).toHaveLength(1);
     });
 
+    it('offers no sample connection to compare with', async () => {
+      mockInvoke.mockImplementation((cmd: string) =>
+        Promise.resolve(cmd === 'connection_list' ? [
+          { id: 'conn-1', profileId: 'p1', name: 'Orders', viaMcp: false },
+          { id: 'conn-2', profileId: 'p2', name: 'Backup', viaMcp: false },
+          { id: 'mock-1', profileId: 'p3', name: 'Sample', viaMcp: false },
+        ] : []));
+      const { fireEvent } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      fireEvent.click(await screen.findByTestId('mock-compare-conn-1'));
+      const options = [...(await screen.findByTestId('compare-view')).querySelectorAll('select option')].map((o) => o.textContent);
+      expect(options).toEqual(['Orders', 'Backup']);
+    });
+
     it.each([
       ['collection', 'mock-rename-collection-conn-1', 'sales_db.clients'],
       ['database', 'rename-db-btn', 'sales_db2.customers'],

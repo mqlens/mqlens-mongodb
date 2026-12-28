@@ -6,12 +6,13 @@
 //! changed since, and each write matches only the exact document just read.
 
 use crate::db::documents::json_to_bson_document;
+use crate::db::stored;
 use crate::db::tasks::{fail_task, now_ms, prune_tasks, update_task};
 use crate::state::LockExt;
 use crate::write_guard::{guard_writable, WriteOp, CONFIRM_MSG};
 use crate::{connection_is_mock, require_real_client, AppState, CopyFailure, CopySummary, TaskInfo};
 use futures::stream::TryStreamExt;
-use mongodb::bson::{doc, Bson, Document};
+use mongodb::bson::{doc, Bson, Document, RawDocumentBuf};
 use mongodb::error::{Error, ErrorKind, WriteFailure};
 use mongodb::Collection;
 use serde::{Deserialize, Serialize};
@@ -40,7 +41,8 @@ impl Side {
         format!("{}.{}", self.database, self.collection)
     }
 
-    fn open(&self, state: &AppState) -> Result<Collection<Document>, String> {
+    /// Raw, because `Collection<Document>` rewrites some documents: see `stored`.
+    fn open(&self, state: &AppState) -> Result<Collection<RawDocumentBuf>, String> {
         Ok(require_real_client(state, &self.id)?.database(&self.database).collection(&self.collection))
     }
 }
@@ -158,18 +160,16 @@ fn remove_path(doc: &mut Document, path: &str) {
     }
 }
 
-fn set_path(doc: &mut Document, path: &str, value: Bson) {
+/// False when a parent holds something other than a document.
+fn set_path(doc: &mut Document, path: &str, value: Bson) -> bool {
     let Some((head, rest)) = path.split_once('.') else {
         doc.insert(path, value);
-        return;
+        return true;
     };
     if !doc.contains_key(head) {
         doc.insert(head, Document::new());
     }
-    // A parent that is not a document on the source side is a change of its own.
-    if let Ok(child) = doc.get_document_mut(head) {
-        set_path(child, rest, value);
-    }
+    doc.get_document_mut(head).is_ok_and(|child| set_path(child, rest, value))
 }
 
 fn sorted(value: Bson) -> Bson {
@@ -209,19 +209,21 @@ fn lookup_key(key: &Bson) -> Result<Vec<u8>, String> {
 }
 
 /// The target's new content: the source's, with the target's `_id` and its
-/// own values at ignored paths.
-fn replacement(source: &Document, target: &Document, ignore: &[String]) -> Document {
+/// own values at ignored paths. An error if the source leaves no place for one.
+fn replacement(source: &Document, target: &Document, ignore: &[String]) -> Result<Document, String> {
     let mut new = source.clone();
     for path in ignore {
         remove_path(&mut new, path);
         if let Some(value) = at(target, path) {
-            set_path(&mut new, path, value.clone());
+            if !set_path(&mut new, path, value.clone()) {
+                return Err(format!("The update would drop the ignored field \"{path}\", so it was left out."));
+            }
         }
     }
     if let Some(id) = target.get("_id") {
         new.insert("_id", id.clone());
     }
-    new
+    Ok(new)
 }
 
 /// The paths a comparison leaves out. Matched by another field, two documents
@@ -280,7 +282,7 @@ fn file_under(
 
 /// The documents whose `field` is one of `keys`, by that field.
 async fn lookup(
-    coll: &Collection<Document>,
+    coll: &Collection<RawDocumentBuf>,
     side: &Side,
     field: &str,
     keys: Vec<Bson>,
@@ -289,13 +291,13 @@ async fn lookup(
     let wanted = keys.iter().map(lookup_key).collect::<Result<HashSet<_>, _>>()?;
     let mut cursor = coll.find(doc! { field: { "$in": keys } }).await.map_err(|e| read_error(side, e))?;
     while let Some(doc) = cursor.try_next().await.map_err(|e| read_error(side, e))? {
-        file_under(&mut found, &wanted, doc, field, side)?;
+        file_under(&mut found, &wanted, stored(doc)?, field, side)?;
     }
     Ok(found)
 }
 
 /// Finds a key two documents share before anything is matched by it.
-async fn refuse_duplicates(coll: &Collection<Document>, side: &Side, key: &str) -> Result<(), String> {
+async fn refuse_duplicates(coll: &Collection<RawDocumentBuf>, side: &Side, key: &str) -> Result<(), String> {
     if key == "_id" {
         return Ok(());
     }
@@ -318,8 +320,8 @@ async fn refuse_duplicates(coll: &Collection<Document>, side: &Side, key: &str) 
 struct Comparer<'a> {
     request: &'a CompareRequest,
     ignore: Vec<String>,
-    source: Collection<Document>,
-    target: Collection<Document>,
+    source: Collection<RawDocumentBuf>,
+    target: Collection<RawDocumentBuf>,
     counts: Counts,
     differences: Vec<Difference>,
 }
@@ -379,7 +381,7 @@ impl Comparer<'_> {
                 .await
                 .map_err(|e| read_error(&request.source, e))?;
             while let Some(doc) = cursor.try_next().await.map_err(|e| read_error(&request.source, e))? {
-                done.extend(doc.get("_id").cloned());
+                done.extend(stored(doc)?.get("_id").cloned());
             }
         }
         let done = done.iter().map(lookup_key).collect::<Result<HashSet<_>, _>>()?;
@@ -408,18 +410,22 @@ async fn compare(
     progress: impl Fn(u64),
 ) -> Result<Option<(Counts, Vec<Difference>)>, String> {
     let request = comparer.request;
-    refuse_duplicates(&comparer.source, &request.source, &request.key).await?;
-    refuse_duplicates(&comparer.target, &request.target, &request.key).await?;
+    // With a filter, only the keys compared have to be unique: see the batches below.
+    if filter.is_empty() {
+        refuse_duplicates(&comparer.source, &request.source, &request.key).await?;
+        refuse_duplicates(&comparer.target, &request.target, &request.key).await?;
+    }
     let mut processed = 0;
     for from_source in [true, false] {
         let (coll, side) = if from_source { (&comparer.source, &request.source) } else { (&comparer.target, &request.target) };
+        let coll = &coll.clone();
         let mut cursor = coll.find(filter.clone()).await.map_err(|e| read_error(side, e))?;
         let mut more = true;
         while more {
             let mut batch = Vec::with_capacity(BATCH);
             while batch.len() < BATCH {
                 match cursor.try_next().await.map_err(|e| read_error(side, e))? {
-                    Some(doc) => batch.push(doc),
+                    Some(doc) => batch.push(stored(doc)?),
                     None => {
                         more = false;
                         break;
@@ -431,6 +437,11 @@ async fn compare(
             }
             if batch.is_empty() {
                 break;
+            }
+            if !filter.is_empty() && request.key != "_id" {
+                // The rest of this side, filtered out or not, must not share a key with the batch.
+                let keys = batch.iter().map(|d| key_of(d, &request.key, side).cloned()).collect::<Result<Vec<_>, _>>()?;
+                lookup(coll, side, &request.key, keys).await?;
             }
             processed += batch.len() as u64;
             if from_source {
@@ -557,6 +568,16 @@ pub fn get_comparison_impl(state: &AppState, task_id: &str, kind: DiffKind, skip
     Ok(ComparisonPage { counts: comparison.counts.clone(), rows })
 }
 
+/// MongoDB would not take this one document: a duplicate key, or a failed
+/// validation rule. A find-and-replace reports these as command errors.
+fn refused(e: &Error) -> bool {
+    match &*e.kind {
+        ErrorKind::Write(WriteFailure::WriteError(_)) => true,
+        ErrorKind::Command(e) => matches!(e.code, 11000 | 121),
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 struct SyncTally {
     inserted: u64,
@@ -566,6 +587,8 @@ struct SyncTally {
     skipped: u64,
     failed: u64,
     failures: Vec<CopyFailure>,
+    /// Deletions were left out, because other writes failed.
+    held: bool,
 }
 
 impl SyncTally {
@@ -581,26 +604,35 @@ impl SyncTally {
                     DiffKind::Removed => &mut self.deleted,
                 } += 1
             }
-            Err(e) if matches!(*e.kind, ErrorKind::Write(WriteFailure::WriteError(_))) => {
-                self.failed += 1;
-                if self.failures.len() < MAX_REPORTED_FAILURES {
-                    self.failures.push(CopyFailure { collection: key.to_string(), error: e.to_string() });
-                }
+            Err(e) if refused(&e) => {
+                self.fail(key, e.to_string());
             }
             Err(e) => return Err(e.to_string()),
         }
         Ok(())
     }
 
+    fn fail(&mut self, key: &Bson, error: String) {
+        self.failed += 1;
+        if self.failures.len() < MAX_REPORTED_FAILURES {
+            self.failures.push(CopyFailure { collection: key.to_string(), error });
+        }
+    }
+
     fn message(&self) -> String {
         format!(
-            "Inserted {}, updated {}, deleted {}, skipped {}, failed {}",
-            self.inserted, self.updated, self.deleted, self.skipped, self.failed
+            "Inserted {}, updated {}, deleted {}, skipped {}, failed {}{}",
+            self.inserted,
+            self.updated,
+            self.deleted,
+            self.skipped,
+            self.failed,
+            if self.held { ". Nothing was deleted, because other writes failed." } else { "" }
         )
     }
 }
 
-/// Matches this exact document and no newer version of it.
+/// Matches this document and, but for what MongoDB calls equal, no newer version of it.
 fn exactly(doc: &Document) -> Document {
     doc! {
         "_id": doc.get("_id").cloned().unwrap_or(Bson::Null),
@@ -608,13 +640,49 @@ fn exactly(doc: &Document) -> Document {
     }
 }
 
+/// Whether the document a write took is the one that was read. MongoDB also
+/// takes 1.0 for 1, and "A" for "a" on a collection that ignores case.
+fn is_same(taken: &RawDocumentBuf, read: &Document) -> bool {
+    match (stored(taken.clone()), fingerprint(read, &[])) {
+        (Ok(taken), Ok(read)) => fingerprint(&taken, &[]) == Ok(read),
+        _ => false,
+    }
+}
+
+/// ponytail: MongoDB before 7 may refuse a find-and-modify by `_id` alone on a
+/// sharded collection. The sync then stops with its error, before that write.
+///
+/// Replaces the document that was read. 0 if it has changed since: a change
+/// only the returned document shows is put back.
+pub(crate) async fn replace_exactly(target: &Collection<RawDocumentBuf>, read: &Document, new: &Document) -> Result<u64, Error> {
+    let raw = RawDocumentBuf::from_document(new).map_err(Error::custom)?;
+    match target.find_one_and_replace(exactly(read), raw).await? {
+        None => Ok(0),
+        Some(taken) if is_same(&taken, read) => Ok(1),
+        Some(taken) => target.replace_one(exactly(new), taken).await.map(|_| 0),
+    }
+}
+
+/// Deletes the document that was read, under the same rule.
+pub(crate) async fn delete_exactly(target: &Collection<RawDocumentBuf>, read: &Document) -> Result<u64, Error> {
+    match target.find_one_and_delete(exactly(read)).await? {
+        None => Ok(0),
+        Some(taken) if is_same(&taken, read) => Ok(1),
+        Some(taken) => target.insert_one(taken).await.map(|_| 0),
+    }
+}
+
+fn raw(doc: &Document) -> Result<RawDocumentBuf, String> {
+    RawDocumentBuf::from_document(doc).map_err(|e| e.to_string())
+}
+
 /// Applies one kind of difference. ponytail: one write per document, so each has
 /// its own outcome; use bulk writes if syncs over slow links matter.
 async fn sync_kind(
     comparison: &Comparison,
     kind: DiffKind,
-    source: &Collection<Document>,
-    target: &Collection<Document>,
+    source: &Collection<RawDocumentBuf>,
+    target: &Collection<RawDocumentBuf>,
     cancel: &AtomicBool,
     tally: &mut SyncTally,
     progress: &impl Fn(u64),
@@ -648,11 +716,15 @@ async fn sync_kind(
             let to = unchanged(&targets, difference.target.as_ref())?;
             let result = match (kind, from, to) {
                 _ if appeared.contains_key(&lookup_key(&difference.key)?) => Ok(0),
-                (DiffKind::Added, Some(from), _) => target.insert_one(from).await.map(|_| 1),
-                (DiffKind::Changed, Some(from), Some(to)) => {
-                    target.replace_one(exactly(&to), replacement(&from, &to, &ignore)).await.map(|r| r.matched_count)
-                }
-                (DiffKind::Removed, _, Some(to)) => target.delete_one(exactly(&to)).await.map(|r| r.deleted_count),
+                (DiffKind::Added, Some(from), _) => target.insert_one(raw(&from)?).await.map(|_| 1),
+                (DiffKind::Changed, Some(from), Some(to)) => match replacement(&from, &to, &ignore) {
+                    Ok(new) => replace_exactly(target, &to, &new).await,
+                    Err(e) => {
+                        tally.fail(&difference.key, e);
+                        continue;
+                    }
+                },
+                (DiffKind::Removed, _, Some(to)) => delete_exactly(target, &to).await,
                 _ => Ok(0),
             };
             tally.note(kind, &difference.key, result)?;
@@ -668,7 +740,13 @@ pub async fn start_sync_impl(state: &AppState, task_id: &str, choice: SyncChoice
         crate::server::routes::refuse_deferred(state, "start_sync", &[&c.request.source.id, &c.request.target.id])?;
     }
     let started = std::time::Instant::now();
-    let result = start_sync_inner(state, task_id, choice, confirmed);
+    let result = claim(state, task_id).and_then(|claimed| {
+        let result = start_sync_inner(state, claimed.clone(), choice, confirmed);
+        if result.is_err() {
+            state.comparisons.lock_safe()?.push(claimed);
+        }
+        result
+    });
     // Once started, the task records its own outcome.
     let side = compared.map(|c| c.request.target.clone());
     crate::audit::maybe_record_task_start(
@@ -682,27 +760,22 @@ pub async fn start_sync_impl(state: &AppState, task_id: &str, choice: SyncChoice
         None,
         &result,
     );
-    if result.is_ok() {
-        // Used once: what it says is out of date as soon as the sync writes.
-        state.comparisons.lock_safe()?.retain(|c| c.task_id != task_id);
-    }
     result
 }
 
-fn start_sync_inner(state: &AppState, task_id: &str, choice: SyncChoice, confirmed: bool) -> Result<TaskInfo, String> {
-    let comparison = comparison(state, task_id)?;
+/// Takes a comparison for one sync: what it says is out of date as soon as that writes.
+fn claim(state: &AppState, task_id: &str) -> Result<Arc<Comparison>, String> {
+    let mut kept = state.comparisons.lock_safe()?;
+    match kept.iter().position(|c| c.task_id == task_id) {
+        Some(i) => Ok(kept.remove(i)),
+        None => Err("Compare the collections again first".into()),
+    }
+}
+
+fn start_sync_inner(state: &AppState, comparison: Arc<Comparison>, choice: SyncChoice, confirmed: bool) -> Result<TaskInfo, String> {
     let request = &comparison.request;
     let into = &request.target;
     guard_writable(state, &into.id, WriteOp::CopyWrite, false)?;
-    if choice.update {
-        guard_writable(state, &into.id, WriteOp::UpdateMany, confirmed)?;
-    }
-    if choice.delete {
-        guard_writable(state, &into.id, WriteOp::DeleteMany, confirmed)?;
-        if !confirmed {
-            return Err(CONFIRM_MSG.into());
-        }
-    }
     // Deletes come last, so a sync that stops early has not lost anything.
     let counts = &comparison.counts;
     let kinds: Vec<DiffKind> = [
@@ -713,6 +786,15 @@ fn start_sync_inner(state: &AppState, task_id: &str, choice: SyncChoice, confirm
     .into_iter()
     .filter_map(|(chosen, kind)| chosen.then_some(kind))
     .collect();
+    if kinds.contains(&DiffKind::Changed) {
+        guard_writable(state, &into.id, WriteOp::UpdateMany, confirmed)?;
+    }
+    if kinds.contains(&DiffKind::Removed) {
+        guard_writable(state, &into.id, WriteOp::DeleteMany, confirmed)?;
+        if !confirmed {
+            return Err(CONFIRM_MSG.into());
+        }
+    }
     if kinds.is_empty() {
         return Err("Choose what to sync first".into());
     }
@@ -730,6 +812,12 @@ fn start_sync_inner(state: &AppState, task_id: &str, choice: SyncChoice, confirm
         let mut tally = SyncTally::default();
         let mut stopped = None;
         for kind in kinds {
+            // What a failed insert was to replace may be the only copy left.
+            if kind == DiffKind::Removed && tally.failed > 0 {
+                tally.held = true;
+                tally.skipped += comparison.differences.iter().filter(|d| d.kind() == kind).count() as u64;
+                break;
+            }
             let progress = |n| update_task(&tasks, &id, |t| t.processed = n);
             if let Err(e) = sync_kind(&comparison, kind, &source, &target, &cancel, &mut tally, &progress).await {
                 stopped = Some(e);
@@ -815,12 +903,12 @@ mod tests {
         let ignore = vec!["meta.at".to_string(), "v".to_string(), "gone".to_string()];
         let source = doc! { "_id": 1, "sku": "a", "n": 2, "v": 9, "meta": { "by": "s", "at": 9 }, "gone": true };
         let target = doc! { "_id": 7, "sku": "a", "n": 1, "v": 3, "meta": { "by": "t", "at": 3 }, "extra": 1 };
-        let new = replacement(&source, &target, &ignore);
+        let new = replacement(&source, &target, &ignore).unwrap();
         assert_eq!(new, doc! { "_id": 7, "sku": "a", "n": 2, "meta": { "by": "s", "at": 3 }, "v": 3 });
         // And it settles: compared again, nothing is left to do.
         assert_eq!(fingerprint(&new, &[ignore.clone(), vec!["_id".into()]].concat()).unwrap(), fingerprint(&source, &[ignore, vec!["_id".into()]].concat()).unwrap());
         // The target's ignored field survives where the source has no parent for it.
-        assert_eq!(replacement(&doc! { "_id": 1 }, &doc! { "_id": 1, "meta": { "at": 3 } }, &["meta.at".into()]), doc! { "_id": 1, "meta": { "at": 3 } });
+        assert_eq!(replacement(&doc! { "_id": 1 }, &doc! { "_id": 1, "meta": { "at": 3 } }, &["meta.at".into()]), Ok(doc! { "_id": 1, "meta": { "at": 3 } }));
     }
 
     fn state(mode: ConnectionMode) -> AppState {
@@ -895,5 +983,18 @@ mod tests {
         let guarded = state(ConnectionMode::ConfirmDestructive);
         compared(&guarded);
         assert_eq!(start_sync_impl(&guarded, "cmp", update, false).await.unwrap_err(), CONFIRM_MSG);
+        // A refused sync leaves its comparison for the next try, and only one sync can take it.
+        assert!(claim(&guarded, "cmp").is_ok());
+        assert_eq!(claim(&guarded, "cmp").unwrap_err(), "Compare the collections again first");
+
+        // What is chosen but has nothing to do needs no consent.
+        let only_added = Comparison {
+            task_id: "new".into(),
+            request: request("_id", &[]),
+            counts: Counts { added: 1, ..Default::default() },
+            differences: vec![Difference { key: 1.into(), source: Some(Seen { id: 1.into(), hash: [0; 32] }), target: None }],
+        };
+        guarded.comparisons.lock().unwrap().push(Arc::new(only_added));
+        assert_ne!(start_sync_impl(&guarded, "new", all, false).await.unwrap_err(), CONFIRM_MSG);
     }
 }

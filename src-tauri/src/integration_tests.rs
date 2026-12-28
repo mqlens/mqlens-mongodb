@@ -130,7 +130,79 @@ mod integration {
         assert_eq!(sync.message, "Inserted 0, updated 0, deleted 0, skipped 0, failed 1");
         assert!(sync.summary.unwrap().failed[0].error.contains("E11000"));
 
+        // A changed key looks like an insert and a delete. The insert is refused, so nothing may be deleted.
+        coll("src").drop().await.unwrap();
+        coll("dst").drop().await.unwrap();
+        seed(&state, &id, &db, "src", vec![doc! { "_id": 1, "sku": "new" }]).await;
+        seed(&state, &id, &db, "dst", vec![doc! { "_id": 1, "sku": "old" }]).await;
+        let task = compare(request("sku", None, &[])).await;
+        assert_eq!(counts(&task.id), (1, 0, 1, 0));
+        let sync = start_sync_impl(&state, &task.id, all, true).await.unwrap();
+        let sync = wait_for_task(&state, &sync.id).await;
+        assert_eq!(sync.message, "Inserted 0, updated 0, deleted 0, skipped 1, failed 1. Nothing was deleted, because other writes failed.");
+        assert_eq!(find(1).await, Some(doc! { "_id": 1, "sku": "old" }));
+
+        // An update a unique index refuses is reported, and the rest goes on.
+        coll("src").drop().await.unwrap();
+        coll("dst").drop().await.unwrap();
+        let unique = mongodb::options::IndexOptions::builder().unique(true).build();
+        coll("dst").create_index(mongodb::IndexModel::builder().keys(doc! { "mail": 1 }).options(unique).build()).await.unwrap();
+        seed(&state, &id, &db, "src", vec![doc! { "_id": 1, "mail": "b" }, doc! { "_id": 2, "mail": "b" }, doc! { "_id": 3, "mail": "d" }]).await;
+        seed(&state, &id, &db, "dst", vec![doc! { "_id": 1, "mail": "a" }, doc! { "_id": 2, "mail": "b" }, doc! { "_id": 3, "mail": "c" }]).await;
+        let task = compare(request("_id", None, &[])).await;
+        let sync = start_sync_impl(&state, &task.id, all, true).await.unwrap();
+        let sync = wait_for_task(&state, &sync.id).await;
+        assert_eq!((sync.status.as_str(), sync.message.as_str()), ("completed", "Inserted 0, updated 1, deleted 0, skipped 0, failed 1"));
+
+        // An ignored value the new document has no place for is kept, and the update reported.
+        coll("src").drop().await.unwrap();
+        coll("dst").drop().await.unwrap();
+        // Keys that imitate Extended JSON are plain fields, and are copied as they are.
+        let odd = doc! { "_id": 2, "v": { "$numberLong": "7", "other": 1 } };
+        seed(&state, &id, &db, "src", vec![doc! { "_id": 1, "meta": "new" }, odd.clone()]).await;
+        seed(&state, &id, &db, "dst", vec![doc! { "_id": 1, "meta": { "at": 3 } }]).await;
+        let task = compare(request("_id", None, &["meta.at"])).await;
+        let sync = start_sync_impl(&state, &task.id, all, true).await.unwrap();
+        let sync = wait_for_task(&state, &sync.id).await;
+        assert_eq!(sync.message, "Inserted 1, updated 0, deleted 0, skipped 0, failed 1");
+        assert!(sync.summary.unwrap().failed[0].error.contains("meta.at"));
+        let raw = |key: i32| {
+            let coll = coll("dst").clone_with_type::<mongodb::bson::RawDocumentBuf>();
+            async move { crate::db::stored(coll.find_one(doc! { "_id": key }).await.unwrap().unwrap()).unwrap() }
+        };
+        assert_eq!(raw(1).await, doc! { "_id": 1, "meta": { "at": 3 } });
+        assert_eq!(raw(2).await, odd);
+
+        // MongoDB calls 1 and 1.0 equal, and "a" and "A" on a collection that ignores case. Neither is what was read.
+        client_of(&state, &id).database(&db).create_collection("ci")
+            .collation(mongodb::options::Collation::builder().locale("en").strength(mongodb::options::CollationStrength::Secondary).build())
+            .await.unwrap();
+        for (read, now) in [(doc! { "_id": 1, "v": 1 }, doc! { "_id": 1, "v": 1.0 }), (doc! { "_id": 1, "v": "a" }, doc! { "_id": 1, "v": "A" })] {
+            coll("ci").insert_one(now.clone()).await.unwrap();
+            let raw = coll("ci").clone_with_type::<mongodb::bson::RawDocumentBuf>();
+            assert_eq!(crate::db::compare::replace_exactly(&raw, &read, &doc! { "_id": 1, "v": 5 }).await.unwrap(), 0);
+            assert_eq!(coll("ci").find_one(doc! {}).await.unwrap(), Some(now.clone()));
+            assert_eq!(crate::db::compare::delete_exactly(&raw, &read).await.unwrap(), 0);
+            assert_eq!(coll("ci").find_one(doc! {}).await.unwrap(), Some(now.clone()));
+            assert_eq!(crate::db::compare::delete_exactly(&raw, &now).await.unwrap(), 1);
+        }
+
+        // Two documents outside the filter may share a value; one that a compared document shares it with may not.
+        coll("src").drop().await.unwrap();
+        coll("dst").drop().await.unwrap();
+        seed(&state, &id, &db, "src", vec![doc! { "_id": 1, "sku": "a", "on": true }, doc! { "_id": 2, "sku": "x" }, doc! { "_id": 3, "sku": "x" }]).await;
+        seed(&state, &id, &db, "dst", vec![doc! { "_id": 11, "sku": "a", "on": true }]).await;
+        let task = compare(request("sku", Some(r#"{"on":true}"#), &[])).await;
+        assert_eq!(task.error, None);
+        assert_eq!(counts(&task.id), (0, 0, 0, 1));
+        coll("src").insert_one(doc! { "_id": 4, "sku": "a" }).await.unwrap();
+        assert!(compare(request("sku", Some(r#"{"on":true,"_id":{"$lt":4}}"#), &[])).await.error.unwrap().contains("share the same \"sku\""));
+
         // A field that does not tell documents apart is refused.
+        coll("src").drop().await.unwrap();
+        coll("dst").drop().await.unwrap();
+        seed(&state, &id, &db, "src", vec![doc! { "_id": 1, "sku": "b" }]).await;
+        seed(&state, &id, &db, "dst", vec![doc! { "_id": 12, "sku": "b" }]).await;
         coll("dst").insert_one(doc! { "_id": 13, "sku": "b" }).await.unwrap();
         assert!(compare(request("sku", None, &[])).await.error.unwrap().contains("share the same \"sku\""));
         coll("dst").delete_one(doc! { "_id": 13 }).await.unwrap();

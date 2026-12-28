@@ -1351,7 +1351,7 @@ describe('Sidebar Component', () => {
     expect(screen.getByText('Validation Rules')).toBeInTheDocument();
   });
 
-  it('hides Dump/Restore context-menu items for mock connections', async () => {
+  it('hides Dump/Restore and Compare context-menu items for mock connections', async () => {
     mockInvoke.mockImplementation((cmd, args) => {
       if (cmd === 'list_databases' && args.id === 'conn-1') {
         return Promise.resolve(['sales_db']);
@@ -1373,6 +1373,7 @@ describe('Sidebar Component', () => {
         onOpenSettings={() => {}}
         onOpenDump={vi.fn()}
         onOpenRestore={vi.fn()}
+        onCompare={vi.fn()}
       />
     );
 
@@ -1397,6 +1398,7 @@ describe('Sidebar Component', () => {
     const collectionNode = await screen.findByText('customers');
     fireEvent.contextMenu(collectionNode);
     expect(screen.queryByTestId('ctx-dump-coll-conn-1-sales_db-customers')).not.toBeInTheDocument();
+    expect(screen.queryByText('Compare With…')).not.toBeInTheDocument();
   });
 
   it('creates, renames, and drops collections/databases via the backend for a real connection (C6/H6)', async () => {

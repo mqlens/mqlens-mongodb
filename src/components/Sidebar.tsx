@@ -1811,7 +1811,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span>{t('ctx.validationRules')}</span>
               </ContextMenuItem>
             )}
-            {collType !== 'view' && (
+            {collType !== 'view' && !isMockConnection(connId) && (
               <ContextMenuItem className={ctxItemClass} onClick={() => onCompare?.(connId, dbName, collName)} {...gate(connId, 'start_compare')}>
                 <GitCompareArrows />
                 <span>{t('ctx.compareWith')}</span>

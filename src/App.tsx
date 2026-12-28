@@ -5526,7 +5526,7 @@ function Workspace() {
             connectionId={tab.connectionId}
             database={tab.db}
             collection={tab.collection}
-            connections={activeConnections.filter((c) => !isCommandBlocked(c.id, 'start_compare'))}
+            connections={activeConnections.filter((c) => !isCommandBlocked(c.id, 'start_compare') && !c.id.startsWith('mock') && !c.uri.startsWith('mongodb://mock'))}
             tasks={exportTasks}
             onTaskStarted={(task) => insertExportTasks([task])}
             onCancel={(id) => void handleCancelTask(id)}
