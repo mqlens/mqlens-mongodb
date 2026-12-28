@@ -7,6 +7,8 @@ import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import { QueryEditor } from './QueryEditor';
 import { FindQueryBar } from './FindQueryBar';
+import { CollationControl } from './CollationControl';
+import type { Collation } from '@/lib/collation';
 import { useCollectionSchema } from '../lib/useCollectionSchema';
 import { parseQueryObject, parseShellJson, shellDocErrorKey, shellDocErrorParams } from '../lib/shellDoc';
 
@@ -37,6 +39,8 @@ export interface ExportOptions {
   jsonMode: 'relaxed' | 'canonical';
   csv: CsvExportOptions;
   xlsx: XlsxExportOptions;
+  /** The collation (JSON) of the exported query. */
+  collation?: string;
 }
 
 export const DEFAULT_EXPORT_OPTIONS: ExportOptions = {
@@ -56,8 +60,9 @@ export type FilteredExportQuery =
       skip: number;
       /** 0 = unset, matching the query bar convention. */
       limit: number;
+      collation?: Collation;
     }
-  | { kind: 'aggregate'; pipeline: string };
+  | { kind: 'aggregate'; pipeline: string; collation?: Collation };
 
 /** Seed values for the Filtered card, taken from the source tab's last run. */
 export interface FilteredExportSeed {
@@ -67,6 +72,7 @@ export interface FilteredExportSeed {
   sort?: string;
   projection?: string;
   pipeline?: string;
+  collation?: Collation;
   /** Match count from the last run, shown until the user recounts. */
   matchCount?: number | null;
 }
@@ -81,6 +87,8 @@ interface ExportViewProps {
   availableFields?: string[];
   /** Seeds the editable Filtered card from the source tab's active query. */
   filtered?: FilteredExportSeed;
+  /** This connection cannot apply a collation (a server connection). */
+  collationBlocked?: boolean;
   onExport: (
     format: ExportFormat,
     scope: 'current' | 'full' | 'filtered',
@@ -88,7 +96,7 @@ interface ExportViewProps {
     query?: FilteredExportQuery
   ) => void;
   /** Resolve the match count for a filter (run on demand via the Count button). */
-  onCountFilter?: (filter: string) => Promise<number>;
+  onCountFilter?: (filter: string, collation?: Collation) => Promise<number>;
   /** Open the dedicated Tasks tab where background jobs (incl. full exports) appear. */
   onOpenTasks?: () => void;
   /** Sample the source query/collection for field names, to power the field picker. */
@@ -245,6 +253,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
   availableFields,
   filtered,
   onExport,
+  collationBlocked,
   onCountFilter,
   onOpenTasks,
   onScanFields,
@@ -262,6 +271,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
   const [sort, setSort] = React.useState(filtered?.sort ?? '{}');
   const [projection, setProjection] = React.useState(filtered?.projection ?? '{}');
   const [pipeline, setPipeline] = React.useState(filtered?.pipeline ?? '[]');
+  const [collation, setCollation] = React.useState(filtered?.collation);
   const [count, setCount] = React.useState<number | null | undefined>(filtered?.matchCount);
   const [counting, setCounting] = React.useState(false);
   const [countError, setCountError] = React.useState<string | null>(null);
@@ -320,7 +330,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
     if (!onCountFilter || !filterCheck.ok) return;
     setCounting(true);
     setCountError(null);
-    onCountFilter(filterCheck.value)
+    onCountFilter(filterCheck.value, ...(collation ? [collation] : []))
       .then((n) => setCount(n))
       .catch(() => setCountError(t('exportView.filtered.countFailed')))
       .finally(() => setCounting(false));
@@ -345,7 +355,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
   // closed instead of quietly running against the whole collection.
   const buildQuery = (): FilteredExportQuery | undefined => {
     if (mode === 'aggregate') {
-      return pipelineCheck.ok ? { kind: 'aggregate', pipeline: pipelineCheck.value } : undefined;
+      return pipelineCheck.ok ? { kind: 'aggregate', pipeline: pipelineCheck.value, ...(collation && { collation }) } : undefined;
     }
     if (!filterCheck.ok || !sortCheck.ok || !projectionCheck.ok) return undefined;
     return {
@@ -356,6 +366,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
       projection: fieldSelectionActive ? '{}' : projectionCheck.value,
       skip,
       limit,
+      ...(collation && { collation }),
     };
   };
 
@@ -801,6 +812,9 @@ export const ExportView: React.FC<ExportViewProps> = ({
           <h3 className="flex items-center gap-2 text-sm font-medium text-foreground">
             <Filter size={14} />
             <span>{t('exportView.filtered.title')}</span>
+            <span className="ml-auto">
+              <CollationControl value={collation} onChange={setCollation} blocked={collationBlocked} />
+            </span>
           </h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {mode === 'aggregate'

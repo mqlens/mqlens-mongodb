@@ -5,6 +5,8 @@ import { QueryEditor } from './QueryEditor';
 import { FindQueryBar } from './FindQueryBar';
 import { useCollectionSchema } from '../lib/useCollectionSchema';
 import { collectionRef, type GeneratedQuery } from '../lib/mongoCommand';
+import { collationSummary, type Collation } from '@/lib/collation';
+import { CollationControl } from './CollationControl';
 import { docToShell, parseShellJson, parseQueryObject, shellDocErrorKey, shellDocErrorParams, type ShellDocNotices } from '../lib/shellDoc';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { addFilterCondition, addProjectionField, sortByField } from '../lib/queryFromCell';
@@ -146,6 +148,7 @@ export interface BuilderState {
   limit: string;
   skip: string;
   stages: PipelineStage[];
+  collation?: Collation;
   /** Query-bar Options disclosure. Undefined until the user toggles it, so a
    *  fresh tab still auto-reveals when a query arrives with options set. */
   optionsOpen?: boolean;
@@ -181,7 +184,8 @@ const stagesFromPipeline = (pipeline: unknown[]): PipelineStage[] =>
 /** Derive editor state from a tab's last executed find or aggregate query. */
 export function builderStateFromQueryTab(
   lastQuery?: { filter: string; sort: string; projection: string; limit: number; skip: number },
-  lastAggregate?: Record<string, unknown>[]
+  lastAggregate?: Record<string, unknown>[],
+  collation?: Collation,
 ): BuilderState {
   if (lastAggregate && lastAggregate.length > 0) {
     return {
@@ -189,6 +193,7 @@ export function builderStateFromQueryTab(
       limit: String(getBehaviorSettings().pageSize),
       queryMode: 'aggregate',
       stages: stagesFromPipeline(lastAggregate),
+      collation,
     };
   }
   if (lastQuery) {
@@ -202,6 +207,7 @@ export function builderStateFromQueryTab(
       projectionQuery: blankIfEmpty(lastQuery.projection),
       limit: String(lastQuery.limit),
       skip: String(lastQuery.skip),
+      collation,
     };
   }
   return { ...DEFAULT_BUILDER_STATE, limit: String(getBehaviorSettings().pageSize) };
@@ -211,6 +217,7 @@ export function builderStateFromQueryTab(
 // handleRun executes — so Save/Default capture exactly what would run.
 // Invalid JSON degrades to {} (find) or a dropped stage (aggregate).
 export function builderStateToQuery(state: BuilderState): GeneratedQuery {
+  const collation = state.collation && { collation: state.collation };
   const parse = (s: string): unknown => {
     try {
       return s.trim() ? parseShellJson(s) : {};
@@ -222,7 +229,7 @@ export function builderStateToQuery(state: BuilderState): GeneratedQuery {
     const pipeline = state.stages
       .filter((stage) => !stage.disabled && stage.content.trim())
       .map((stage) => ({ [stage.operator]: parseShellJson(stage.content) }));
-    return { queryType: 'aggregate', pipeline };
+    return { queryType: 'aggregate', pipeline, ...collation };
   }
   return {
     queryType: 'find',
@@ -231,6 +238,7 @@ export function builderStateToQuery(state: BuilderState): GeneratedQuery {
     projection: parse(state.projectionQuery),
     limit: Number(state.limit) || getBehaviorSettings().pageSize,
     skip: Number(state.skip) || 0,
+    ...collation,
   };
 }
 
@@ -260,14 +268,14 @@ interface DocumentViewerProps {
   connectionUser?: string;
   databaseName: string;
   collectionName: string;
-  onExecute: (query: { filter: string; sort: string; projection: string; limit: number; skip: number }) => void;
-  onExecuteAggregate?: (pipeline: Record<string, unknown>[]) => void;
+  onExecute: (query: { filter: string; sort: string; projection: string; limit: number; skip: number; collation?: Collation }) => void;
+  onExecuteAggregate?: (pipeline: Record<string, unknown>[], collation?: Collation) => void;
   /** Runs a pipeline for a stage preview and returns its rows, leaving the
    *  results grid alone. Omit to hide the per-stage preview. */
-  onPreviewAggregate?: (pipeline: Record<string, unknown>[]) => Promise<Record<string, any>[]>;
-  onExplain: (filter: string) => Promise<string>;
+  onPreviewAggregate?: (pipeline: Record<string, unknown>[], collation?: Collation) => Promise<Record<string, any>[]>;
+  onExplain: (filter: string, collation?: Collation) => Promise<string>;
   // Explain a full aggregation pipeline (M1). Receives the pipeline as a JSON string.
-  onExplainAggregate?: (pipeline: string) => Promise<string>;
+  onExplainAggregate?: (pipeline: string, collation?: Collation) => Promise<string>;
   onOpenShell?: (command: string) => void;
   onOpenExport?: () => void;
   onImport?: () => void;
@@ -275,6 +283,8 @@ interface DocumentViewerProps {
   explainBlocked?: boolean;
   /** Aggregation cannot run on this connection (a server connection); its mode is not offered. */
   aggregateBlocked?: boolean;
+  /** This connection cannot apply a collation (a server connection). */
+  collationBlocked?: boolean;
   loading: boolean;
   availableFields?: string[];
   /** Restored when remounting this tab's viewer (see App tab cache). */
@@ -715,6 +725,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
   onImport,
   explainBlocked,
   aggregateBlocked,
+  collationBlocked,
   loading,
   availableFields = [],
   initialBuilderState = DEFAULT_BUILDER_STATE,
@@ -739,6 +750,9 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
   const [sortQuery, setSortQuery] = useState(initialBuilderState.sortQuery);
   const [limit, setLimit] = useState(initialBuilderState.limit);
   const [skip, setSkip] = useState(initialBuilderState.skip);
+  const [collation, setCollation] = useState(initialBuilderState.collation);
+  /** The last argument of every run: there only when a collation is chosen. */
+  const compare = collation ? [collation] : [];
 
   // One-way resync from the pager, and ONLY from the pager. The ref starts at
   // the revision present on mount, so mounting never applies — otherwise
@@ -823,9 +837,10 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
       limit,
       skip,
       stages,
+      collation,
       optionsOpen,
     });
-  }, [queryMode, filterQuery, sortQuery, projectionQuery, limit, skip, stages, optionsOpen]);
+  }, [queryMode, filterQuery, sortQuery, projectionQuery, limit, skip, stages, collation, optionsOpen]);
 
   // AI chat assistant. Open/close is per TAB (App owns it, so two tabs on one
   // collection can differ), but it also seeds from — and writes through to —
@@ -978,7 +993,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
       const pipeline = stages.slice(0, index + 1)
         .filter(s => !s.disabled && s.content.trim())
         .map(s => ({ [s.operator]: parseShellJson(s.content) }));
-      onExecuteAggregate?.(pipeline);
+      onExecuteAggregate?.(pipeline, ...compare);
     } catch (e: any) {
       setError(
         // Our own parse failures carry a code and get a translated message;
@@ -1012,8 +1027,8 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         { $limit: PREVIEW_LIMIT },
       ];
       const [input, output] = await Promise.all([
-        onPreviewAggregate(upTo(index)),
-        onPreviewAggregate(upTo(index + 1)),
+        onPreviewAggregate(upTo(index), ...compare),
+        onPreviewAggregate(upTo(index + 1), ...compare),
       ]);
       // ponytail: only $sample is flagged; $rand in an expression also differs per run.
       const sampled = stages.slice(0, index).some(s => !s.disabled && s.operator === '$sample');
@@ -1057,6 +1072,8 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
 
   // Apply a generated query to the editor; auto-switch to aggregation mode for pipelines.
   const handleInsertQuery = (query: GeneratedQuery) => {
+    // The whole query is replaced, so one without a collation has none.
+    setCollation(query.collation);
     if (query.queryType === 'aggregate') {
       const pipeline = query.pipeline && query.pipeline.length > 0 ? query.pipeline : [{ $match: {} }];
       commitStages(stagesFromPipeline(pipeline));
@@ -1086,7 +1103,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         query.pipeline && query.pipeline.length > 0
           ? (query.pipeline as Record<string, unknown>[])
           : [{ $match: {} }];
-      onExecuteAggregate?.(pipeline);
+      onExecuteAggregate?.(pipeline, ...(query.collation ? [query.collation] : []));
     } else {
       onExecute({
         filter: JSON.stringify(query.filter ?? {}),
@@ -1096,6 +1113,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         // pager while the limit field went on showing the tab's own value.
         limit: Number(limit) || getBehaviorSettings().pageSize,
         skip: 0,
+        ...(query.collation && { collation: query.collation }),
       });
     }
   };
@@ -1483,7 +1501,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         // Not a valid filter: stored as builderStateToQuery reads it.
       }
     }
-    return builderStateToQuery({ queryMode, filterQuery: filter, sortQuery, projectionQuery, limit, skip, stages });
+    return builderStateToQuery({ queryMode, filterQuery: filter, sortQuery, projectionQuery, limit, skip, stages, collation });
   };
 
   const handleSaveQuery = async (alsoFavorite = false) => {
@@ -1604,12 +1622,13 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
           sort: JSON.stringify(parsedSort),
           projection: JSON.stringify(parsedProjection),
           limit: Number(limit) || getBehaviorSettings().pageSize,
-          skip: Number(skip) || 0
+          skip: Number(skip) || 0,
+          ...(collation && { collation }),
         });
       } else {
         // The real pipeline, so every stage ($group, $count, $unwind, …) executes
         // rather than being collapsed into a find().
-        onExecuteAggregate?.(buildAggregatePipeline());
+        onExecuteAggregate?.(buildAggregatePipeline(), ...compare);
       }
     } catch (e: any) {
       setError(
@@ -1635,7 +1654,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
             return { [stage.operator]: stage.content };
           }
         });
-      return `${dbRef}.aggregate(${JSON.stringify(pipeline.length ? pipeline : [{ $match: {} }], null, 2)})`;
+      return `${dbRef}.aggregate(${JSON.stringify(pipeline.length ? pipeline : [{ $match: {} }], null, 2)}${collation ? `, { collation: ${JSON.stringify(collation)} }` : ''})`;
     }
 
     let parsedFilter: unknown = {};
@@ -1654,7 +1673,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         ? `.sort(${JSON.stringify(parsedSort)})`
         : '';
 
-    return `${dbRef}.find(${JSON.stringify(parsedFilter)}${projectionPart})${sortPart}.skip(${Number(skip) || 0}).limit(${Number(limit) || getBehaviorSettings().pageSize})`;
+    return `${dbRef}.find(${JSON.stringify(parsedFilter)}${projectionPart})${collation ? `.collation(${JSON.stringify(collation)})` : ''}${sortPart}.skip(${Number(skip) || 0}).limit(${Number(limit) || getBehaviorSettings().pageSize})`;
   };
 
   const handleExplain = async () => {
@@ -1664,10 +1683,10 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
     try {
       if (queryMode === 'find') {
         const parsedFilter = resolveFilter();
-        await onExplain(JSON.stringify(parsedFilter));
+        await onExplain(JSON.stringify(parsedFilter), ...compare);
       } else {
         // The FULL pipeline (M1), not just a collapsed $match.
-        await onExplainAggregate?.(JSON.stringify(buildAggregatePipeline()));
+        await onExplainAggregate?.(JSON.stringify(buildAggregatePipeline()), ...compare);
       }
     } catch (e: any) {
       // Explain is reachable with an invalid filter — the dropdown item has no
@@ -1997,6 +2016,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
                       {h.query.queryType === 'aggregate'
                         ? td('documentViewer.history.aggregateSummary', { count: (h.query.pipeline ?? []).length })
                         : td('documentViewer.history.findSummary', { filter: JSON.stringify(h.query.filter ?? {}) })}
+                      {h.query.collation && ` · ${collationSummary(h.query.collation)}`}
                     </span>
                   </DropdownMenuItem>
                 ))
@@ -2169,6 +2189,9 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
               >
                 {td('documentViewer.tabs.aggregation')}
               </button>
+              <div className="mb-1 ml-auto self-center">
+                <CollationControl value={collation} onChange={setCollation} blocked={collationBlocked} />
+              </div>
             </div>
 
           {queryMode === 'find' ? (

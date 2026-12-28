@@ -12,6 +12,8 @@ pub struct ExportOptions {
     pub json_mode: JsonMode,
     pub csv: CsvOptions,
     pub xlsx: XlsxOptions,
+    /// The collation (JSON) the exported query ran with.
+    pub collation: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]

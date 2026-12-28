@@ -87,6 +87,18 @@ describe('toPersistedTab', () => {
     expect(persisted?.lastQuery).toEqual({ filter: '{}' });
     expect(persisted?.builderState).toEqual({ queryMode: 'find' });
   });
+
+  it('keeps the collation of the last run across a restart and a window move', () => {
+    const lastCollation = { locale: 'en', strength: 2 };
+    const persisted = toPersistedTab({ ...collectionTab, lastCollation }, conn, undefined)!;
+    expect(persisted.lastCollation).toEqual(lastCollation);
+    expect(materializeArrivingTab(persisted, []).tab.lastCollation).toEqual(lastCollation);
+    const pane = { kind: 'pane' as const, id: 'p', tabIds: [persisted.id], activeTabId: persisted.id };
+    const { tabs } = toDisconnectedSnapshot({
+      revision: 1, windows: [{ id: 'main', focusedPaneId: 'p', splitTree: pane }], tabs: [persisted],
+    });
+    expect(tabs[0].lastCollation).toEqual(lastCollation);
+  });
 });
 
 describe('toDisconnectedSnapshot', () => {
