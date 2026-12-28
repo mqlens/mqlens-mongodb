@@ -1545,7 +1545,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
         connectionMode: prev.connectionMode,
         mcpEnabled: prev.mcpEnabled,
         ...parseUriIntoFields(found.uri),
-        ...(found.needs_login ? { authMethod: 'scram-256' } : {}),
+        ...(found.needs_login ? { authMethod: 'scram-256', authMechanismImplied: true } : {}),
       }));
       if (found.needs_login) setActiveEditorTab('auth');
     });

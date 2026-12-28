@@ -5045,6 +5045,8 @@ describe('offering a MongoDB that is already running here (#367)', () => {
     expect(asked('connect_db')).toHaveLength(0);
     fireEvent.click(screen.getByTestId('editor-connect-btn'));
     await waitFor(() => expect(asked('connect_db')[0].args.uri).toContain('mongodb://root:example@127.0.0.1:27017'));
+    // Which SCRAM the account has is for the driver to settle with the server.
+    expect(asked('connect_db')[0].args.uri).not.toContain('authMechanism');
   });
 
   it('shows nothing when nothing answers, or the check fails', async () => {
