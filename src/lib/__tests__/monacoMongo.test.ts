@@ -78,6 +78,10 @@ describe('registerMongoCompletionProvider', () => {
     { surface: 'filter' as const, lines: ['{', '  // example: {', '  ti'], label: 'tier' },
     { surface: 'filter' as const, lines: ['{ /* example: {', '*/', '  ti'], label: 'tier' },
     { surface: 'filter' as const, lines: ['{ site: "http://a.b", visits: {', '  $g'], label: '$gte' },
+    // Nor is one inside a regex.
+    { surface: 'filter' as const, lines: ['{ path: /[/*]/, visits: {', '  $g'], label: '$gte' },
+    { surface: 'filter' as const, lines: ['{ path: /\\//, visits: {', '  $g'], label: '$gte' },
+    { surface: 'filter' as const, lines: ['{ a: { $in: [ /x\\//i ] }, visits: {', '  $g'], label: '$gte' },
   ])('reads a $surface query that spans lines as one, replacing only the word on the cursor line', async ({ surface, lines, label }) => {
     vi.resetModules();
     const mod = await import('../monacoMongo');
