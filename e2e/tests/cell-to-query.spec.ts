@@ -149,6 +149,40 @@ test.describe('A result cell sent to the query', () => {
     await expect.poll(filter).toEqual({ tier: { $exists: true, $ne: 'Gold' } });
   });
 
+  test('recognises an excluded number or date whatever type it is written as', async ({ app, page }) => {
+    const docs = [
+      { _id: 1, name: 'Ada', qty: 7, opened: { $date: '2026-01-02T03:04:05Z' } },
+      { _id: 2, name: 'Ben', qty: 2.5, opened: { $date: '2026-02-03T04:05:06Z' } },
+    ];
+    await connectStaging(app, page, { servers: { [STAGING_URI]: { databases: { shop: { things: { docs } } } } } });
+    await openCollection(page, 'shop', 'things');
+    await expect(jsonLine(page, 'Ada')).toBeVisible();
+    const exclude = async (line: string) => {
+      await jsonLine(page, line).click({ button: 'right' });
+      await menu(page).getByText('Exclude this value', { exact: true }).click();
+    };
+    const filter = () => editorText(page, 'query-filter-input');
+
+    // MongoDB compares numbers by value, so 7 is already excluded as a NumberLong.
+    await setField(page, 'query-filter-input', '{ qty: { $ne: NumberLong("7") } }');
+    await exclude('"qty" : 7');
+    await expect.poll(filter).toBe('{ "qty" : { "$ne" : NumberLong("7") } }');
+    await exclude('"qty" : 2.5');
+    await expect.poll(filter).toBe('{ "qty" : { "$nin" : [ NumberLong("7"), 2.5 ] } }');
+    await exclude('"qty" : 2.5');
+    await expect.poll(filter).toBe('{ "qty" : { "$nin" : [ NumberLong("7"), 2.5 ] } }');
+
+    // A list that holds the number is another value, so it stays beside the exclusion.
+    await setField(page, 'query-filter-input', '{ qty: [2.5, null] }');
+    await exclude('"qty" : 2.5');
+    await expect.poll(filter).toBe('{ "qty" : { "$eq" : [ 2.5, null ], "$ne" : 2.5 } }');
+
+    // An equality with the very same instant gives way to its exclusion.
+    await setField(page, 'query-filter-input', '{ opened: ISODate("2026-01-02T03:04:05Z") }');
+    await exclude('"opened"');
+    await expect.poll(filter).toMatch(/^\{ "opened" : \{ "\$ne" : ISODate\("2026-01-02T03:04:05(\.000)?Z"\) \} \}$/);
+  });
+
   test('keeps a regex in the filter: as typed beside another field, as $regex beside an exclusion', async ({ app, page }) => {
     await connectStaging(app, page);
     await openCollection(page, 'sales_db', 'customers');

@@ -34,9 +34,6 @@ pub fn new_client(mut options: ClientOptions) -> mongodb::error::Result<mongodb:
 
 fn write_root_bundle() -> std::io::Result<tempfile::NamedTempFile> {
     let native = rustls_native_certs::load_native_certs();
-    for error in &native.errors {
-        eprintln!("[TLS] system certificate store: {error}");
-    }
     let mut pem = String::new();
     for cert in native.certs.iter().chain(webpki_root_certs::TLS_SERVER_ROOT_CERTS) {
         let body = base64::engine::general_purpose::STANDARD.encode(cert);
