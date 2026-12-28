@@ -32,7 +32,7 @@ tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 csv = "1"
-mongodb = { version = "3.0.0", features = ["aws-auth", "gssapi-auth", "cert-key-password"] }
+mongodb = { version = "3.0.0", features = ["aws-auth", "gssapi-auth", "cert-key-password", "socks5-proxy"] }
 tokio = { version = "1", features = ["full"] }
 futures = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -49,6 +49,11 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # sees `authMechanism` exactly as the driver would (#430). Already locked
 # transitively (via mongodb and url), so this adds no crate.
 percent-encoding = "2"
+# The roots a MongoDB TLS connection trusts: the OS store plus Mozilla's set as
+# whole certificates (see driver_client.rs). Both already locked, via reqwest
+# and rustls-platform-verifier.
+rustls-native-certs = "0.8"
+webpki-root-certs = "1"
 argon2 = "0.6"
 aes-gcm = "0.11"
 rand = "0.10"

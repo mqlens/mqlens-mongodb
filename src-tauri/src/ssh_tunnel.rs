@@ -40,6 +40,12 @@ pub fn validate_ssh_uri(uri: &str) -> Result<(), String> {
     if uri.starts_with("mongodb+srv://") {
         return Err("mongodb+srv:// cannot be used with the current single-host SSH tunnel. Use a standard mongodb:// URI with a specific MongoDB node hostname and port instead.".into());
     }
+    // The driver would ask the proxy for the tunnel's 127.0.0.1 port, which
+    // exists only on this machine.
+    let query = uri.split_once('?').map_or("", |(_, query)| query);
+    if query.split(['&', ';']).any(|part| part.split('=').next().is_some_and(|key| key.eq_ignore_ascii_case("proxyHost"))) {
+        return Err("A SOCKS5 proxy cannot be used together with an SSH tunnel. Turn one of them off.".into());
+    }
     Ok(())
 }
 

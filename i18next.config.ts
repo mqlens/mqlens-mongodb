@@ -144,6 +144,7 @@ export default defineConfig({
       // data, not a string literal the extractor's static analysis can see.
       'connections:auth.oidc.errors.consentDenied',
       'connections:auth.oidc.errors.portUnavailable',
+      'connections:auth.oidc.errors.proxyNeedsTls',
       'connections:auth.oidc.errors.browserLaunchFailed',
       'connections:auth.oidc.errors.stateMismatch',
       'connections:auth.oidc.errors.idpOauthError',

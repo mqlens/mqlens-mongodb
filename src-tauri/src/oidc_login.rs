@@ -306,11 +306,21 @@ pub fn attach_human_login(
     if !uses_oidc(options) {
         return Ok(());
     }
+    if options.socks5_proxy.is_some() && !verifies_certificates(options) {
+        return Err(OidcError::ProxyNeedsTls.locale_key().to_string());
+    }
     let defaults = OidcProfileConfig::default();
     let config = login.config.unwrap_or(&defaults);
     let http = idp_client(login.http)?;
     attach_human_callback(options, session, config, login.open, http);
     Ok(())
+}
+
+/// Whether the server must prove its host name with a trusted certificate.
+/// A SOCKS5 proxy picks where a connection ends up, so without this the host
+/// ALLOWED_HOSTS admits could be anyone, and would be sent the login's token.
+fn verifies_certificates(options: &ClientOptions) -> bool {
+    matches!(&options.tls, Some(mongodb::options::Tls::Enabled(tls)) if tls.allow_invalid_certificates != Some(true))
 }
 
 /// For an OIDC connection through an SSH tunnel, before the tunnel opens.
@@ -438,6 +448,25 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A proxy decides where the connection really goes, so the host name
+    /// ALLOWED_HOSTS checks (loopback by default) proves nothing. Only a
+    /// verified certificate does, so without one no token may be sent.
+    #[tokio::test]
+    async fn an_oidc_login_through_a_proxy_needs_a_verified_certificate() {
+        let attach = |query: &'static str| async move {
+            let uri = format!("mongodb://localhost/?authMechanism=MONGODB-OIDC&{query}");
+            let mut options = ClientOptions::parse(&uri).await.unwrap();
+            attach_human_login(&mut options, HumanLogin::unattended(), quiet_session())
+        };
+        let refused = Err("auth.oidc.errors.proxyNeedsTls".to_string());
+        assert_eq!(attach("proxyHost=proxy.corp").await, refused);
+        assert_eq!(attach("proxyHost=proxy.corp&tls=false").await, refused);
+        assert_eq!(attach("proxyHost=proxy.corp&tls=true&tlsAllowInvalidCertificates=true").await, refused);
+        assert_eq!(attach("proxyHost=proxy.corp&tls=true&tlsInsecure=true").await, refused);
+        assert_eq!(attach("proxyHost=proxy.corp&tls=true").await, Ok(()));
+        assert_eq!(attach("tls=false").await, Ok(()), "without a proxy nothing changes");
+    }
     use std::sync::Mutex as StdMutex;
 
     fn quiet_session() -> Arc<OidcSession> {

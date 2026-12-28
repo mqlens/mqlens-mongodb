@@ -4173,9 +4173,7 @@ print(2)"], "the script was staged and sent");
         let uri = "mongodb://localhost:27017/?sslInvalidHostNameAllowed=true&sslAllowInvalidCertificates=true";
         let normalized = crate::connections::normalize_mongodb_uri_options(uri);
 
-        assert!(normalized.contains("tlsInsecure=true"));
-        assert!(normalized.contains("tlsAllowInvalidCertificates=true"));
-        assert!(!normalized.contains("sslInvalidHostNameAllowed"));
+        assert_eq!(normalized, "mongodb://localhost:27017/?tlsInsecure=true");
     }
 
     #[test]
@@ -4193,7 +4191,7 @@ print(2)"], "the script was staged and sent");
 
         assert_eq!(
             normalized,
-            "mongodb://localhost:27017/?tlsInsecure=true&tlsAllowInvalidCertificates=true"
+            "mongodb://localhost:27017/?tlsInsecure=true"
         );
     }
 

@@ -79,6 +79,7 @@
         "loginOkPingFailed": "Die Anmeldung war erfolgreich, aber die Datenbank hat nicht geantwortet. Prüfe Host, TLS und Netzwerkeinstellungen.",
         "missingClientId": "Diese Bereitstellung hat keine OIDC-Client-ID angegeben, daher kann keine Browser-Anmeldung gestartet werden. Bitte deinen Administrator, eine zu konfigurieren.",
         "portUnavailable": "MQLens konnte Port 27097 zum Empfang der Anmeldung nicht öffnen. Möglicherweise nutzt ihn eine andere Anmeldung, in MQLens, mongosh oder Compass. Schließe diese Anmeldung ab oder brich sie ab und versuche es dann erneut.",
+        "proxyNeedsTls": "Eine OIDC-Anmeldung über einen SOCKS5-Proxy erfordert TLS mit aktivierter Zertifikatsprüfung. Aktiviere TLS und deaktiviere „Ungültige Zertifikate zulassen“ und „Ungültige Hostnamen zulassen“.",
         "stateMismatch": "Die Anmeldeantwort passte nicht zu dieser Anfrage und wurde abgelehnt. Starte die Anmeldung erneut.",
         "timedOut": "Die Browser-Anmeldung ist abgelaufen. Starte die Anmeldung erneut.",
         "tokenExchangeFailed": "MQLens konnte die Anmeldung nicht gegen ein Token eintauschen. Falls dein Netzwerk einen Proxy verwendet: Der Identitätsanbieter wird direkt erreicht, nicht über den SOCKS5-Proxy der Verbindung.",

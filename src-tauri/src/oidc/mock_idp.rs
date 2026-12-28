@@ -284,7 +284,7 @@ fn fixture_path(name: &str) -> std::path::PathBuf {
 /// `host.docker.internal` signed by `oidc-test-ca.pem`. Uses ring
 /// explicitly because the dependency graph enables two rustls providers, so
 /// there is no unambiguous process default.
-fn tls_server_config() -> rustls::ServerConfig {
+pub(crate) fn tls_server_config() -> rustls::ServerConfig {
     use rustls::pki_types::pem::PemObject as _;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 

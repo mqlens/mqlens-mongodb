@@ -19,6 +19,7 @@ pub mod change_streams;
 pub mod chats;
 pub mod connections;
 pub mod discover;
+mod driver_client;
 mod db;
 pub mod durable;
 pub mod mcp;
@@ -952,7 +953,7 @@ pub(crate) async fn connect_db_with_login(
         None => oidc_login::prepare_human_login(&mut client_options, &state.oidc_sessions, login, session)?,
     };
 
-    let client = Client::with_options(client_options)
+    let client = driver_client::new_client(client_options)
         .map_err(|e| format!("Failed to create client: {}", e))?;
 
     // Verify connection by running a ping command

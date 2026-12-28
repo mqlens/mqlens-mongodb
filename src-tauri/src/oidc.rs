@@ -131,6 +131,7 @@ oidc_errors! {
     StateMismatch => "auth.oidc.errors.stateMismatch",
     TokenExchangeFailed => "auth.oidc.errors.tokenExchangeFailed",
     HostNotAllowed => "auth.oidc.errors.hostNotAllowed",
+    ProxyNeedsTls => "auth.oidc.errors.proxyNeedsTls",
     TokenRejected => "auth.oidc.errors.tokenRejected",
     AccessTokenTypeRejected => "auth.oidc.errors.accessTokenTypeRejected",
     LoginOkPingFailed => "auth.oidc.errors.loginOkPingFailed",
@@ -153,6 +154,7 @@ impl std::fmt::Display for OidcError {
             }
             Self::TokenExchangeFailed => "the token exchange failed",
             Self::HostNotAllowed => "the MongoDB host is outside ALLOWED_HOSTS",
+            Self::ProxyNeedsTls => "the proxied connection has no verified certificate",
             Self::TokenRejected => "the token was rejected",
             Self::AccessTokenTypeRejected => "MongoDB refused the access token's type",
             Self::LoginOkPingFailed => "login succeeded but the database ping failed",
