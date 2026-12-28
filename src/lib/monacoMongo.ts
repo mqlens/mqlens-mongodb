@@ -26,7 +26,7 @@ function kindToMonaco(monaco: Monaco, kind: CompletionKind) {
 
 /** `text` with its comments gone; strings and regexes are matched so `"http://…"` and `/\//` stay whole. */
 const withoutComments = (text: string) =>
-  text.replace(/("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|`(?:\\.|[^`\\])*`?|(?<=[:(,[=]\s*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/)|\/\/.*|\/\*[\s\S]*?(?:\*\/|$)/g, '$1');
+  text.replace(/("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|`(?:\\.|[^`\\])*`?|(?<=[:(,[=](?:\s|\/\*(?:(?!\*\/)[\s\S])*\*\/|\/\/.*\n)*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/)|\/\/.*|\/\*[\s\S]*?(?:\*\/|$)/g, '$1');
 
 export function registerMongoCompletionProvider(monaco: Monaco) {
   if (registered) return;
