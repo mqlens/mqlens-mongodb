@@ -1774,7 +1774,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
   // Typing never matches here, only a paste of something around the string,
   // such as `mongosh "mongodb://…"` or a line of a .env file.
   const handlePastedUri = (text: string) => {
-    const found = /^\s*mongodb/i.test(text) ? null : resolveImportUri(text);
+    const found = /^\s*mongodb(\+srv)?:/i.test(text) ? null : resolveImportUri(text);
     setEditorState(prev => ({ ...prev, uri: found?.ok ? found.uri : text.trim() }));
   };
 

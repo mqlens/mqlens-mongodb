@@ -5076,6 +5076,12 @@ describe('adding a connection from its connection string (#365)', () => {
     expect(screen.getByLabelText('Connection URI')).toHaveValue('mongodb://trial:27017/shop');
   });
 
+  it('takes it out of an environment assignment, whatever the variable is called', async () => {
+    await openNew();
+    paste('MONGODB_URI="mongodb+srv://cluster.example.net/shop"');
+    expect(screen.getByLabelText('Connection URI')).toHaveValue('mongodb+srv://cluster.example.net/shop');
+  });
+
   it('says so when the text is not a connection string', async () => {
     await openNew();
     paste('trial:27017');
