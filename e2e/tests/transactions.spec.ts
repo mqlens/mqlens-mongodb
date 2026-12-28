@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
 import type { Seed } from '../harness/seed';
-import { callFrom, connectStaging, dismissHoverCards, STAGING_URI, view } from '../helpers';
+import { callFrom, connectStaging, dismissHoverCards, expandCollections, STAGING_URI, view } from '../helpers';
 
 // Writes queued and run as one transaction (#213).
 
@@ -117,6 +117,29 @@ test.describe('Transactions', () => {
     await callFrom(app, 'rename_database', () => page.getByTestId('dialog-confirm').click());
     await expect(op(page, 0).getByLabel('Database')).toHaveValue('analytics');
     await expect(op(page, 1).getByLabel('Filter')).toHaveValue('{ name: "Zed" }');
+  });
+
+  test('a queue follows renames in databases other than its own', async ({ app, page }) => {
+    await openTransaction(app, page);
+    await queue(page, '{ name: "Zed" }');
+    await op(page, 0).getByLabel('Database').fill('user_analytics');
+    await op(page, 0).getByLabel('Collection').fill('events');
+    const sidebar = page.getByRole('complementary');
+    await sidebar.getByRole('button', { name: 'Database user_analytics' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Rename Database', exact: true }).click();
+    await page.getByTestId('dialog-input').fill('analytics');
+    await page.getByTestId('dialog-confirm').click();
+    await callFrom(app, 'rename_database', () => page.getByTestId('dialog-confirm').click());
+    await expect(op(page, 0).getByLabel('Database')).toHaveValue('analytics');
+    await expect(op(page, 1).getByLabel('Database')).toHaveValue('sales_db');
+
+    await expandCollections(page, 'sales_db');
+    await sidebar.getByText('customers', { exact: true }).first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Rename Collection', exact: true }).click();
+    await page.getByTestId('dialog-input').fill('clients');
+    await callFrom(app, 'rename_collection', () => page.getByTestId('dialog-confirm').click());
+    await expect(op(page, 1).getByLabel('Collection')).toHaveValue('clients');
+    await expect(op(page, 0).getByLabel('Collection')).toHaveValue('events');
   });
 
   test('a tab with queued writes stays in its window', async ({ app, page }) => {

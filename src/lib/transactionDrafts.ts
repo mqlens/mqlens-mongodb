@@ -51,13 +51,22 @@ export function useTransactionDraft(tabId: string): [Draft, (next: Partial<Draft
   return [useSyncExternalStore(store.subscribe, store.get), store.patch];
 }
 
-/** Follows a tab to its new id. After a database rename, what was queued for the old name goes to the new one. */
-export function renameTransactionDraft(oldId: string, newId: string, database?: { from: string; to: string }): void {
+/** Follows a tab to its new id. */
+export function renameTransactionDraft(oldId: string, newId: string): void {
   const store = stores.get(oldId);
   if (!store) return;
   stores.delete(oldId);
   stores.set(newId, store);
-  if (database) store.patch({ ops: store.get().ops.map((op) => (op.database.trim() === database.from ? { ...op, database: database.to } : op)) });
+}
+
+/** After a rename, what these tabs have queued for the old name goes to the new one: an insert would create the old one again. */
+export function retargetQueues(tabIds: string[], from: { database: string; collection?: string }, to: string): void {
+  const moved = (op: QueuedOp) => op.database.trim() === from.database && (from.collection === undefined || op.collection.trim() === from.collection);
+  const field = from.collection === undefined ? 'database' : 'collection';
+  for (const id of tabIds) {
+    const store = stores.get(id);
+    store?.patch({ ops: store.get().ops.map((op) => (moved(op) ? { ...op, [field]: to } : op)) });
+  }
 }
 
 /** Whether a tab holds writes that are not committed. Another window would start with an empty queue. */

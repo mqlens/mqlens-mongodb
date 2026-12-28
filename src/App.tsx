@@ -117,7 +117,7 @@ import { isMacPlatform } from './lib/shortcuts';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import { CreateViewView } from './components/CreateViewView';
 import { TransactionView } from './components/TransactionView';
-import { hasQueuedOps, keepTransactionDrafts, renameTransactionDraft } from './lib/transactionDrafts';
+import { hasQueuedOps, keepTransactionDrafts, renameTransactionDraft, retargetQueues } from './lib/transactionDrafts';
 import { ValidationRulesView } from './components/ValidationRulesView';
 import { GenerateView } from './components/GenerateView';
 import { GridFsView } from './components/GridFsView';
@@ -2608,6 +2608,7 @@ function Workspace() {
     // for this collection.
     undoTokensRef.current.retire();
     writesAtOpenRef.current.clear();
+    retargetQueues(tabs.filter((tab) => tab.connectionId === connectionId).map((tab) => tab.id), { database: dbName, collection: oldName }, newName);
     const renameTab = (tab: QueryTab): QueryTab => {
       if (tab.connectionId !== connectionId || tab.db !== dbName || tab.collection !== oldName) {
         return tab;
@@ -2690,6 +2691,7 @@ function Workspace() {
   const handleDatabaseRenamed = (connectionId: string, oldName: string, newName: string) => {
     undoTokensRef.current.retire(); // as in handleCollectionRenamed
     writesAtOpenRef.current.clear();
+    retargetQueues(tabs.filter((tab) => tab.connectionId === connectionId).map((tab) => tab.id), { database: oldName }, newName);
     const renameTab = (tab: QueryTab): QueryTab => {
       if (tab.connectionId !== connectionId || tab.db !== oldName) {
         return tab;
@@ -2748,7 +2750,7 @@ function Workspace() {
       // A rename mints a new tab id, so the shell session has to follow it —
       // otherwise the live mongosh child is stranded under the dead id and the
       // renamed tab starts a second one.
-      renameTransactionDraft(oldId, newId, { from: oldName, to: newName });
+      renameTransactionDraft(oldId, newId);
       const moved = renameShellSession(oldId, newId);
       if (isShell) {
         // Moving the session is not enough when the DATABASE is what changed:
