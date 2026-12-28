@@ -1752,6 +1752,7 @@ function Workspace() {
         const parsedResults = resultStrs.map(s => JSON.parse(s));
         setTabs(prev => prev.map(t => t.id === tabId ? { ...t, results: parsedResults, loading: false, lastAggregate: pipeline, lastCollation: collation } : t));
         loaded();
+        mirrorUpdateTabState(tabId, activeConnectionsRef.current, { lastAggregate: pipeline, lastCollation: collation ?? null });
         // History is best-effort: never surface an error after a successful run.
         recordHistory(connectionQueryKeyFor(connectionId), dbName, collName, {
           queryType: 'aggregate',
@@ -1777,8 +1778,9 @@ function Workspace() {
           ...collationArg(collation),
         });
         const parsedResults = resultStrs.map(s => JSON.parse(s));
-        setTabs(prev => prev.map(t => t.id === tabId ? { ...t, results: parsedResults, loading: false, lastQuery: q, lastCollation: collation } : t));
+        setTabs(prev => prev.map(t => t.id === tabId ? { ...t, results: parsedResults, loading: false, lastQuery: q, lastAggregate: undefined, lastCollation: collation } : t));
         loaded();
+        mirrorUpdateTabState(tabId, activeConnectionsRef.current, { lastQuery: q, lastAggregate: null, lastCollation: collation ?? null });
         // History is best-effort: never surface an error after a successful run.
         recordHistory(connectionQueryKeyFor(connectionId), dbName, collName, {
           queryType: 'find',

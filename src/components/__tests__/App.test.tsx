@@ -1113,6 +1113,35 @@ describe('App Component', () => {
     expect(history?.args.entry.query.collation).toEqual(JSON.parse(collation));
   });
 
+  // A restart or a move to another window runs what the workspace holds. The
+  // tab is opened before its default is known, so what ran is sent after it.
+  it.each([
+    ['find', { filter: { a: 'b' } }, 'execute_mql_query'],
+    ['aggregate', { pipeline: [{ $match: { a: 'b' } }] }, 'execute_aggregate'],
+  ])('tells the workspace which %s a collection opened with, and its collation', async (queryType, query, command) => {
+    const collation = { locale: 'en', strength: 2 };
+    const states: any[] = [];
+    mockInvoke.mockImplementation((cmd, args: any) => {
+      if (cmd === 'load_collection_queries')
+        return Promise.resolve({ saved: [], history: [], default: { queryType, ...query, collation } });
+      if (cmd === command) return Promise.resolve([JSON.stringify({ _id: '1' })]);
+      if (cmd === 'count_documents') return Promise.resolve(1);
+      if (cmd === 'workspace_apply' && args.op.type === 'update_tab_state') states.push(args.op);
+      return Promise.resolve([]);
+    });
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+    await waitFor(() => expect(states.filter((op) => op.last_collation !== undefined)).toEqual([
+      expect.objectContaining({
+        last_collation: collation,
+        last_aggregate: 'pipeline' in query ? query.pipeline : null,
+        ...('filter' in query && { last_query: expect.objectContaining({ filter: JSON.stringify(query.filter) }) }),
+      }),
+    ]));
+  });
+
   it('counts again when only the collation changed', async () => {
     const counts: any[] = [];
     mockInvoke.mockImplementation((cmd, args) => {
