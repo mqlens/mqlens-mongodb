@@ -804,10 +804,7 @@ async fn keep_token_fresh(session: &Arc<OidcSession>, file: &Path, every: Durati
     loop {
         tokio::time::sleep(every).await;
         if expires_soon(session) {
-            // Spawned so that the tool ending cannot drop it between the IdP
-            // rotating the refresh token and the session learning the new one.
-            let session = session.clone();
-            let _ = tokio::spawn(async move { session.renew().await }).await;
+            session.renew().await;
         }
         let Some(held) = session.held().filter(|held| held.token != written) else { continue };
         // Renamed into place, so the tool never reads half a token. Windows

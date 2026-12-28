@@ -999,7 +999,8 @@ impl OidcSession {
     }
 
     /// Get a fresh token with the refresh token, never with a browser. False
-    /// when there is nothing to renew with, or the IdP refuses.
+    /// when there is nothing to renew with, or the IdP refuses. Finishes even if
+    /// the caller stops waiting: the IdP may have retired the old refresh token.
     pub(crate) async fn renew(self: &Arc<Self>) -> bool {
         let Some(held) = self.held().filter(|held| held.refresh_token.is_some()) else {
             return false;
@@ -1011,7 +1012,8 @@ impl OidcSession {
             .idp_info(held.idp_info)
             .build();
         let open: BrowserOpener = Arc::new(|_| Err(OidcError::BrowserLaunchFailed));
-        run_flow(context, self.clone(), open, held.http, held.choice).await.is_ok()
+        let flow = run_flow(context, self.clone(), open, held.http, held.choice);
+        tokio::spawn(flow).await.is_ok_and(|result| result.is_ok())
     }
 
     pub fn set_cache(&self, cache: Option<Arc<crate::oidc_cache::TokenCache>>) {
@@ -2906,6 +2908,31 @@ mod tests {
         idp.reject_refresh_tokens();
         assert!(!session.renew().await);
         assert_eq!(opened.lock().unwrap().len(), 1, "only the first login opened it");
+    }
+
+    /// Cancelling a dump drops whoever awaits the renewal. The IdP may have
+    /// retired the old refresh token by then, so the new one must still land.
+    #[tokio::test]
+    async fn a_renewal_nobody_waits_for_any_more_still_finishes() {
+        let idp = MockIdp::start();
+        let (session, _) = test_session();
+        let (opener, _) = simulating_opener();
+        run_flow(context_for(&idp, None), session.clone(), opener, reqwest::Client::new(), TokenChoice::AccessToken)
+            .await
+            .unwrap();
+        session.hold(HeldLogin { token: "old".into(), ..session.held().unwrap() });
+        idp.on_discovery(|| std::thread::sleep(std::time::Duration::from_millis(300)));
+
+        let given_up = tokio::time::timeout(std::time::Duration::from_millis(50), session.renew()).await;
+        assert!(given_up.is_err(), "the renewal was still running");
+
+        for _ in 0..100 {
+            if session.held().unwrap().token != "old" {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the renewal was dropped with its caller");
     }
 
     #[test]
