@@ -78,6 +78,7 @@ describe('registerMongoCompletionProvider', () => {
     { surface: 'filter' as const, lines: ['{', '  // example: {', '  ti'], label: 'tier' },
     { surface: 'filter' as const, lines: ['{ /* example: {', '*/', '  ti'], label: 'tier' },
     { surface: 'filter' as const, lines: ['{ site: "http://a.b", visits: {', '  $g'], label: '$gte' },
+    { surface: 'filter' as const, lines: ['{ site: `http://a.b`,', '  ti'], label: 'tier' },
     // Nor is one inside a regex.
     { surface: 'filter' as const, lines: ['{ path: /[/*]/, visits: {', '  $g'], label: '$gte' },
     { surface: 'filter' as const, lines: ['{ path: /\\//, visits: {', '  $g'], label: '$gte' },
