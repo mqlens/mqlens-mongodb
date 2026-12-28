@@ -54,7 +54,7 @@ pub async fn discover_replica_set(uri: String) -> Result<DiscoveredMembers, Stri
     let options = ClientOptions::parse(&normalized)
         .await
         .map_err(|e| format!("Failed to parse connection URI: {e}"))?;
-    let client = mongodb::Client::with_options(seed_options(options)).map_err(|e| e.to_string())?;
+    let client = crate::driver_client::new_client(seed_options(options)).map_err(|e| e.to_string())?;
     let admin = client.database("admin");
     let hello = hello_reply(|cmd| {
         let admin = admin.clone();

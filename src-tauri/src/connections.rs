@@ -585,6 +585,21 @@ pub fn normalize_mongodb_uri_options(uri: &str) -> String {
         normalized_parts.push(normalized_part);
     }
 
+    // The driver refuses tlsInsecure beside tlsAllowInvalidCertificates, and
+    // tlsInsecure=true already covers it. Asking for invalid hostnames with
+    // strict certificates is left for the driver to refuse: it cannot do that.
+    let has = |option: &str| normalized_parts.iter().any(|part| part.eq_ignore_ascii_case(option));
+    let redundant = if has("tlsInsecure=true") && has("tlsAllowInvalidCertificates=true") {
+        Some("tlsAllowInvalidCertificates=")
+    } else if has("tlsInsecure=false") {
+        Some("tlsInsecure=").filter(|_| has("tlsAllowInvalidCertificates=true") || has("tlsAllowInvalidCertificates=false"))
+    } else {
+        None
+    };
+    if let Some(option) = redundant {
+        normalized_parts.retain(|part| !part.starts_with(option));
+    }
+
     let normalized_query = normalized_parts.join("&");
 
     format!("{}{}{}", prefix, normalized_query, fragment)
@@ -1146,14 +1161,17 @@ pub async fn run_connection_test_with_oidc(
         }
     }
     let normalized_uri = normalize_mongodb_uri_options(uri);
-    if let Err(e) = mongodb::options::ClientOptions::parse(&normalized_uri).await {
-        let msg = format!("Failed to parse connection URI: {}", e);
-        emit(PhaseUpdate::fail(TestPhase::Parse, msg.clone()));
-        return Err(msg);
-    }
+    let parsed = match mongodb::options::ClientOptions::parse(&normalized_uri).await {
+        Ok(options) => options,
+        Err(e) => {
+            let msg = format!("Failed to parse connection URI: {}", e);
+            emit(PhaseUpdate::fail(TestPhase::Parse, msg.clone()));
+            return Err(msg);
+        }
+    };
     emit(PhaseUpdate::ok(TestPhase::Parse));
 
-    let (target_host, target_port) = crate::ssh_tunnel::extract_target_host_port(uri);
+    let (target_host, target_port) = probe_target(uri, &parsed);
 
     // Phase 2: Resolve the host. With an SSH tunnel the Mongo host is reached
     // remotely (resolved on the far side), so this phase auto-passes.
@@ -1274,7 +1292,7 @@ pub async fn run_connection_test_with_oidc(
         }
     };
 
-    let client = match mongodb::Client::with_options(client_options) {
+    let client = match crate::driver_client::new_client(client_options) {
         Ok(c) => c,
         Err(e) => {
             let msg = format!("Failed to create client: {}", e);
@@ -1309,6 +1327,19 @@ pub async fn run_connection_test_with_oidc(
     Err(report_failed_ping(&report, &error, emit))
     // `_tunnel` and `_login` drop here: the temporary tunnel is torn down and
     // the login's entry removed.
+}
+
+/// The first address a connection opens, so what Resolve and Connect check:
+/// the SOCKS5 proxy, or the first member the driver knows. Never an SRV name,
+/// which has no address of its own.
+fn probe_target(uri: &str, options: &mongodb::options::ClientOptions) -> (String, u16) {
+    if let Some(proxy) = &options.socks5_proxy {
+        return (proxy.host.clone(), proxy.port.unwrap_or(1080));
+    }
+    match options.hosts.first() {
+        Some(mongodb::options::ServerAddress::Tcp { host, port }) => (host.clone(), port.unwrap_or(27017)),
+        _ => crate::ssh_tunnel::extract_target_host_port(uri),
+    }
 }
 
 /// Paint the row a failed ping belongs to and return the test's error: a
@@ -1675,6 +1706,164 @@ mod tests {
         let log: PhaseLog = Default::default();
         let recorder = log.clone();
         (log, move |u: PhaseUpdate| recorder.lock().unwrap().push((u.phase, u.status)))
+    }
+
+    /// Ticking both "Allow invalid" boxes must connect. The driver refuses
+    /// `tlsInsecure` beside `tlsAllowInvalidCertificates`, whatever they say.
+    #[tokio::test]
+    async fn both_allow_invalid_options_parse_and_skip_certificate_checks() {
+        for query in [
+            "tlsAllowInvalidHostnames=true&tlsAllowInvalidCertificates=true",
+            "tlsInsecure=true&tlsAllowInvalidCertificates=true",
+            "tlsAllowInvalidCertificates=true&tlsInsecure=true",
+            "tlsAllowInvalidHostnames=false&tlsAllowInvalidCertificates=true",
+        ] {
+            let uri = normalize_mongodb_uri_options(&format!("mongodb://db:27017/?tls=true&{query}"));
+            let parsed = mongodb::options::ClientOptions::parse(&uri).await.unwrap_or_else(|e| panic!("{query}: {e}"));
+            let Some(mongodb::options::Tls::Enabled(tls)) = parsed.tls else { panic!("{query}: TLS is off") };
+            assert_eq!(tls.allow_invalid_certificates, Some(true), "{query}");
+        }
+    }
+
+    /// The driver cannot skip only the hostname check, so asking for that
+    /// while insisting on valid certificates stays an error. It must not
+    /// quietly turn certificate checks off.
+    #[tokio::test]
+    async fn relaxed_hostnames_with_strict_certificates_is_still_refused() {
+        let uri = normalize_mongodb_uri_options(
+            "mongodb://db:27017/?tls=true&tlsAllowInvalidHostnames=true&tlsAllowInvalidCertificates=false",
+        );
+        assert!(mongodb::options::ClientOptions::parse(&uri).await.is_err());
+    }
+
+    /// An SRV name has no address of its own: the members the driver resolved
+    /// from it are what a connection opens.
+    #[tokio::test]
+    async fn an_srv_connection_is_probed_at_a_resolved_member() {
+        let resolved = mongodb::options::ClientOptions::parse("mongodb://shard-00.example.net:27018,shard-01.example.net")
+            .await
+            .unwrap();
+        assert_eq!(
+            probe_target("mongodb+srv://u:p@cluster0.example.net/db", &resolved),
+            ("shard-00.example.net".to_string(), 27018)
+        );
+    }
+
+    /// A SOCKS5 proxy without authentication. It reports the first host it is
+    /// asked for, then pipes to `backend`, or hangs up when there is none.
+    async fn socks5_proxy(backend: Option<std::net::SocketAddr>) -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (asked_tx, asked) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let asked_tx = asked_tx.clone();
+                tokio::spawn(async move {
+                    let mut head = [0u8; 2];
+                    client.read_exact(&mut head).await?;
+                    let mut methods = vec![0u8; head[1] as usize];
+                    client.read_exact(&mut methods).await?;
+                    client.write_all(&[5, 0]).await?;
+                    // VER CMD RSV ATYP LEN, a domain name (3) and its port.
+                    let mut request = [0u8; 5];
+                    client.read_exact(&mut request).await?;
+                    assert_eq!(request[3], 3, "the proxy, not this machine, must resolve the name");
+                    let mut name = vec![0u8; request[4] as usize + 2];
+                    client.read_exact(&mut name).await?;
+                    name.truncate(request[4] as usize);
+                    let _ = asked_tx.send(String::from_utf8_lossy(&name).into_owned());
+                    client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+                    if let Some(backend) = backend {
+                        let mut server = tokio::net::TcpStream::connect(backend).await?;
+                        tokio::io::copy_bidirectional(&mut client, &mut server).await?;
+                    }
+                    Ok::<_, std::io::Error>(())
+                });
+            }
+        });
+        (port, asked)
+    }
+
+    /// Behind a proxy this machine often cannot resolve or reach the server
+    /// itself, so the test checks the proxy and lets the driver go through it.
+    #[tokio::test]
+    async fn a_proxied_connection_reaches_the_server_through_the_proxy_alone() {
+        let (port, mut asked) = socks5_proxy(None).await;
+        let (log, emit) = phase_recorder();
+        let uri = format!("mongodb://db.invalid:27017/?directConnection=true&proxyHost=127.0.0.1&proxyPort={port}");
+        let error = run_connection_test(&uri, None, &emit).await.expect_err("nothing answers behind the proxy");
+
+        let failed: Vec<TestPhase> =
+            log.lock().unwrap().iter().filter(|(_, status)| status == "fail").map(|(phase, _)| phase.clone()).collect();
+        assert_eq!(failed, vec![TestPhase::Ping], "{error}");
+        assert_eq!(asked.try_recv().as_deref(), Ok("db.invalid"));
+    }
+
+    /// The tunnel's local port means nothing to a proxy on another machine.
+    #[tokio::test]
+    async fn an_ssh_tunnel_refuses_a_proxy() {
+        let refused = crate::ssh_tunnel::validate_ssh_uri("mongodb://db:27017/?proxyhost=proxy.corp&proxyPort=1080");
+        assert!(refused.unwrap_err().contains("SOCKS5"));
+        assert!(crate::ssh_tunnel::validate_ssh_uri("mongodb://db:27017/proxyHost?appName=proxyHost").is_ok());
+    }
+
+    const OS_STORE_CHILD: &str = "MQLENS_TEST_DB_OS_STORE_CHILD";
+
+    /// Run `the_driver_reaches_a_server_whose_root_is_only_in_ssl_cert_file` in
+    /// a child process: `SSL_CERT_FILE` stands in for the OS store (see
+    /// `oidc.rs`, `the_idp_client_also_trusts_the_os_certificate_store`) and is
+    /// process-global.
+    #[test]
+    fn the_driver_also_trusts_the_os_certificate_store() {
+        let ca = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/oidc-test-ca.pem");
+        let (_, module) = module_path!().split_once("::").expect("a crate-qualified module path");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg(format!("{module}::the_driver_reaches_a_server_whose_root_is_only_in_ssl_cert_file"))
+            .args(["--exact", "--include-ignored", "--nocapture", "--test-threads=1"])
+            .env(OS_STORE_CHILD, "1")
+            .env("SSL_CERT_FILE", &ca)
+            .env_remove("SSL_CERT_DIR")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "--- child stdout ---\n{stdout}\n--- child stderr ---\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// The fixture's certificate names `host.docker.internal`, which the proxy
+    /// resolves here. Decrypted bytes at the server prove the driver accepted
+    /// the certificate; for a refused one the handshake never finishes.
+    #[tokio::test]
+    #[ignore = "run only as a child of the_driver_also_trusts_the_os_certificate_store"]
+    async fn the_driver_reaches_a_server_whose_root_is_only_in_ssl_cert_file() {
+        use tokio::io::AsyncReadExt;
+        if std::env::var_os(OS_STORE_CHILD).is_none() {
+            return;
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (decrypted_tx, mut decrypted) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let acceptor =
+                tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(crate::oidc::mock_idp::tls_server_config()));
+            while let Ok((tcp, _)) = listener.accept().await {
+                if let Ok(mut tls) = acceptor.accept(tcp).await {
+                    if let Ok(byte) = tls.read_u8().await {
+                        let _ = decrypted_tx.send(byte);
+                    }
+                }
+            }
+        });
+        let (port, _asked) = socks5_proxy(Some(addr)).await;
+        let uri = format!(
+            "mongodb://host.docker.internal:27017/?tls=true&directConnection=true&proxyHost=127.0.0.1&proxyPort={port}"
+        );
+        let error = run_connection_test(&uri, None, &|_| {}).await.expect_err("the server is not MongoDB");
+        assert!(decrypted.try_recv().is_ok(), "the driver refused the certificate: {error}");
     }
 
     /// An encrypted client key needs its passphrase. The driver only accepts
