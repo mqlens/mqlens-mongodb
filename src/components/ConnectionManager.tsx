@@ -441,6 +441,9 @@ export const describeConnectionError = (
   };
 };
 
+/** `host:port` in two, leaving the colons of a bracketed IPv6 address alone. */
+const splitHostPort = (h: string) => h.split(/:(?![^[]*\])/);
+
 export const parseUriIntoFields = (uri: string) => {
   const isSrv = /^mongodb\+srv:\/\//i.test(uri);
   // The password is optional: X.509 and Kerberos authenticate without one and
@@ -624,7 +627,7 @@ export const parseUriIntoFields = (uri: string) => {
       .join('&');
   }
   const hosts = hostStr.split(',').map((h) => {
-    const [host, port] = h.split(':');
+    const [host, port] = splitHostPort(h);
     return { host: host || 'localhost', port: port || (isSrv ? '' : '27017') };
   });
   const rsMatch = query.match(/(?:^|&)replicaSet=([^&]+)/i);
@@ -672,7 +675,7 @@ export const textToHosts = (text: string): { host: string; port: string }[] => {
     .map((s) => s.trim())
     .filter(Boolean)
     .map((h) => {
-      const [host, port] = h.split(':');
+      const [host, port] = splitHostPort(h);
       return { host: host || '', port: port || '' };
     });
   return list.length ? list : [{ host: '', port: '' }];

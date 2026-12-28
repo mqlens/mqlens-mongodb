@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ReactElement } from 'react';
 import { render as rtlRender, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import {
+  textToHosts,
   ConnectionManager,
   buildUri,
   buildSshConfig,
@@ -5049,6 +5050,20 @@ describe('fixing a failed connection from its error (#366)', () => {
       expect(screen.queryByRole('button', { name: 'Enable TLS' })).toBeNull();
     },
   );
+
+  it('reads an IPv6 address typed into the host list', () => {
+    expect(textToHosts('[::1]:27018, [fe80::1], db.example:27017')).toEqual([
+      { host: '[::1]', port: '27018' },
+      { host: '[fe80::1]', port: '' },
+      { host: 'db.example', port: '27017' },
+    ]);
+  });
+
+  it('keeps an IPv6 address', async () => {
+    await failWith('unexpected end of file', 'mongodb://[::1]:27018,[fe80::1]');
+    fireEvent.click(screen.getByRole('button', { name: 'Enable TLS' }));
+    expect(await reconnect()).toBe('mongodb://[::1]:27018,[fe80::1]:27017?tls=true');
+  });
 
   it('picks a CA file for an untrusted certificate', async () => {
     mockOpenDialog.mockResolvedValue('/certs/ca.pem');
