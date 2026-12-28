@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import { Trans, useTranslation } from 'react-i18next';
 import { invoke, Channel } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
@@ -278,6 +279,15 @@ const TLS_OPTION_ALIASES: Record<string, string> = {
   sslallowinvalidhostname: 'tlsAllowInvalidHostnames',
   sslallowinvalidhostnames: 'tlsAllowInvalidHostnames',
   tlsallowinvalidhostname: 'tlsAllowInvalidHostnames',
+};
+
+/** The MongoDB found on this computer's default port (#367), as the backend describes it. */
+type LocalServer = {
+  uri: string;
+  host: string;
+  version: string | null;
+  kind: 'standalone' | 'replicaSet' | 'sharded';
+  needs_login: boolean;
 };
 
 type TableSortKey = 'name' | 'server' | 'security' | 'lastConnected';
@@ -1041,10 +1051,19 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
   // settles synchronously, rather than state, which would not (#369 review).
   const handedOverRef = useRef<string | null>(null);
 
+  // Looked for once, and only while there is nothing saved (#367).
+  const [localServer, setLocalServer] = useState<LocalServer | null>(null);
+  const lookedForLocalRef = useRef(false);
+
   // Initialize folders and load connection profiles
   useEffect(() => {
     if (isOpen) {
-      loadProfiles();
+      void loadProfiles().then((list) => {
+        if (list?.length !== 0 || lookedForLocalRef.current) return;
+        lookedForLocalRef.current = true;
+        // Nobody asked for this, so a failure is nobody's news.
+        invoke<LocalServer | null>('find_local_mongodb').then(setLocalServer, () => {});
+      });
       loadFoldersFromStorage();
       setSort({ key: 'custom' });
     }
@@ -1501,6 +1520,56 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
       }
     }
   };
+
+  /** Put the found server in the editor, then connect, or ask for its login first. */
+  const connectLocalServer = (found: LocalServer) => {
+    flushSync(() => {
+      if (!showEditDialog) handleNewClick();
+      // Over a blank form: a tunnel or proxy half set up in the dialog must not
+      // carry the connection to some other machine's 127.0.0.1.
+      setEditorState(prev => ({
+        ...BLANK_CONN,
+        name: prev.name,
+        folder: prev.folder,
+        colorTag: prev.colorTag,
+        connectionMode: prev.connectionMode,
+        mcpEnabled: prev.mcpEnabled,
+        ...parseUriIntoFields(found.uri),
+        ...(found.needs_login ? { authMethod: 'scram-256' } : {}),
+      }));
+      if (found.needs_login) setActiveEditorTab('auth');
+    });
+    if (found.needs_login) document.getElementById('auth-user')?.focus();
+    // The render above made a new one, over the fields it just filled in.
+    else void editorConnectRef.current();
+  };
+
+  const localServerOffer = () => localServer && profiles.length === 0 && (
+    <div
+      className="flex items-center gap-2 rounded border border-border bg-muted/30 px-3 py-2 text-left text-ui-xs"
+      data-testid="local-server"
+    >
+      <Server size={14} className="shrink-0 text-success" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <div className="font-medium text-foreground">
+          {localServer.version ? t('local.foundVersion', { version: localServer.version }) : t('local.found')}
+        </div>
+        <div className="text-muted-foreground">
+          <span className="font-mono">{localServer.host}</span>
+          {' · '}
+          {localServer.kind === 'replicaSet' ? t('form.topologyReplicaSet')
+            : localServer.kind === 'sharded' ? t('form.topologySharded')
+            : t('form.topologyStandalone')}
+        </div>
+      </div>
+      <Button size="sm" className="h-7 text-xs" disabled={connecting || testing} onClick={() => connectLocalServer(localServer)}>
+        {localServer.needs_login ? t('local.signIn') : t('actions.connect')}
+      </Button>
+    </div>
+  );
+
+  const editorConnectRef = useRef(handleEditorConnect);
+  editorConnectRef.current = handleEditorConnect;
 
   /** Give the app a connection, once, however many callers ask. */
   const handOverConnection = (
@@ -2719,7 +2788,10 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                 {rowsInFolder('').map(row => profileRow(row, false))}
                 {profiles.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="px-3 py-6 text-center text-ui-xs text-muted-foreground">{t('empty.noConnections', { newLabel: t('actions.new'), importLabel: t('actions.importUri') })}</td>
+                    <td colSpan={4} className="px-3 py-6 text-center text-ui-xs text-muted-foreground">
+                      {t('empty.noConnections', { newLabel: t('actions.new'), importLabel: t('actions.importUri') })}
+                      {!showEditDialog && <div className="mx-auto mt-4 max-w-md empty:hidden">{localServerOffer()}</div>}
+                    </td>
                   </tr>
                 )}
               </tbody>
@@ -2979,6 +3051,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                   </SelectContent>
                 </Select>
               </FormRow>
+              {editMode === 'new' && !pendingSave && localServerOffer()}
             </section>
 
             <div className="flex min-h-0 flex-1 flex-col">

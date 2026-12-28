@@ -407,6 +407,13 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
       if (!replSet?.isReplicaSet) return { set_name: null, hosts: [], arbiters: [] };
       return { set_name: replSet.set, hosts: (replSet.members ?? []).map((m) => m.name), arbiters: [] };
     },
+    // A MongoDB on this computer's default port, when the seed has one there.
+    find_local_mongodb: () => {
+      const key = serverKeyFor(state, 'mongodb://127.0.0.1:27017');
+      if (!key) return null;
+      const host = '127.0.0.1:27017';
+      return { uri: `mongodb://${host}/?directConnection=true`, host, version: state.servers[key].version, kind: 'standalone', needs_login: false };
+    },
     // Export's SRV -> seed list: every SRV name resolves to three shards.
     resolve_srv_seed_list: ({ uri }) => {
       const m = String(uri).match(/^mongodb\+srv:\/\/([^/?]*@)?([^/?]+)(\/[^?]*)?/i);
