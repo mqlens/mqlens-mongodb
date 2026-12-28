@@ -128,7 +128,7 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
 
 // Mock Sidebar component
 vi.mock('../Sidebar', () => ({
-  Sidebar: ({ onSelectCollection, onSelectIndex, onOpenIndexes, onCreateIndex, onDeleteIndex, onOpenSettings, onOpenDump, onOpenRestore, onEditValidation, onOpenGenerate, onDatabaseRenamed, onDatabaseDropped, onWatchCollection, activeConnections, onConnectProfile, isCommandBlocked, onOpenShell, onOpenUsers, onAnalyzeSchema, onOpenGridfs, onCreateView }: any) => (
+  Sidebar: ({ onSelectCollection, onSelectIndex, onOpenIndexes, onCreateIndex, onDeleteIndex, onOpenSettings, onOpenDump, onOpenRestore, onEditValidation, onOpenGenerate, onDatabaseRenamed, onDatabaseDropped, onWatchCollection, activeConnections, onConnectProfile, isCommandBlocked, onOpenShell, onOpenUsers, onAnalyzeSchema, onOpenGridfs, onCreateView, onCompare, onCollectionRenamed }: any) => (
     <div data-testid="mock-sidebar">
       {(activeConnections ?? []).map((c: any) => (
         <button key={c.id} data-testid={`mock-open-shell-${c.id}`} onClick={() => onOpenShell?.(c.id, 'sales_db')} />
@@ -141,6 +141,8 @@ vi.mock('../Sidebar', () => ({
           <button data-testid={`mock-open-schema-${c.id}`} onClick={() => onAnalyzeSchema?.(c.id, 'sales_db', 'customers')} />
           <button data-testid={`mock-open-gridfs-${c.id}`} onClick={() => onOpenGridfs?.(c.id, 'sales_db', 'fs')} />
           <button data-testid={`mock-open-create-view-${c.id}`} onClick={() => onCreateView?.(c.id, 'sales_db')} />
+          <button data-testid={`mock-compare-${c.id}`} onClick={() => onCompare?.(c.id, 'sales_db', 'customers')} />
+          <button data-testid={`mock-rename-collection-${c.id}`} onClick={() => onCollectionRenamed?.(c.id, 'sales_db', 'customers', 'clients')} />
         </span>
       ))}
       {(activeConnections ?? []).map((c: any) =>
@@ -4420,6 +4422,27 @@ describe('App Component', () => {
             c.args?.streamId === 'watch.c.conn-1.sales_db.customers'
         )
       ).toHaveLength(1);
+    });
+
+    it.each([
+      ['collection', 'mock-rename-collection-conn-1', 'sales_db.clients'],
+      ['database', 'rename-db-btn', 'sales_db2.customers'],
+    ])('keeps a collection\'s tabs apart when its %s is renamed', async (_, button, renamed) => {
+      const calls: any[] = [];
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        calls.push({ cmd, args });
+        return Promise.resolve(cmd === 'connection_list' ? [{ id: 'conn-1', profileId: 'p1', name: 'Orders', viaMcp: false }] : []);
+      });
+      const { fireEvent } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      fireEvent.click(await screen.findByTestId('mock-compare-conn-1'));
+      await screen.findByTestId('compare-view');
+      fireEvent.click(screen.getByTestId('select-collection-btn'));
+      await screen.findByTestId('mode-aggregate-tab');
+      calls.length = 0;
+      fireEvent.click(screen.getByTestId(button));
+      const ids = calls.filter((c) => c.cmd === 'workspace_apply' && c.args?.op?.type === 'rename_tab').map((c) => c.args.op.new_id);
+      expect(ids.sort()).toEqual([`compare.profile:p1.${renamed}`, `profile:p1.${renamed}`]);
     });
 
     it('mirrors both rename_tab dispatches from a single-tick rename storm', async () => {

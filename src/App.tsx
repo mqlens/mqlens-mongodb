@@ -2630,7 +2630,9 @@ function Workspace() {
           collection: newName,
         };
       }
-      return { ...tab, id: `${connectionId}.${dbName}.${newName}`, collection: newName };
+      // Only the name changes: a tab type's own prefix is what keeps it apart from others.
+      const id = tab.id.replace(`${connectionId}.${dbName}.${oldName}`, () => `${connectionId}.${dbName}.${newName}`);
+      return { ...tab, id, collection: newName };
     };
 
     const renamedPairs = tabs
@@ -2721,9 +2723,10 @@ function Workspace() {
           db: newName,
         };
       }
+      // Only the name changes: a tab type's own prefix is what keeps it apart from others.
       return {
         ...tab,
-        id: `${connectionId}.${newName}.${tab.collection}`,
+        id: tab.id.replace(`${connectionId}.${oldName}`, () => `${connectionId}.${newName}`),
         db: newName,
       };
     };
