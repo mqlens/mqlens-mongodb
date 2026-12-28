@@ -171,6 +171,18 @@ const mockDocuments = [
   { _id: { $oid: "603d779f4f102e3a185c3222" }, name: "Charlie Brown", category: "Office", price: 349.50 },
 ];
 
+// The save path filters by this document's `_id`, so it must still say `$oid`.
+it('hands the map\'s edit button the document as it was returned', async () => {
+  const onEditDocument = vi.fn();
+  const doc = { _id: { $oid: '507f1f77bcf86cd799439011' }, loc: { type: 'Point', coordinates: [2, 48] } };
+  render(<DataGrid documents={[doc]} onEditDocument={onEditDocument} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Map' }));
+  await vi.waitFor(() => expect(document.querySelector('.leaflet-marker-icon')).not.toBeNull());
+  fireEvent.click(document.querySelector('.leaflet-marker-icon')!);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit document' }));
+  expect(onEditDocument).toHaveBeenCalledWith(doc);
+});
+
 describe('DataGrid Component', () => {
   it('renders the JSON view by default', () => {
     render(<DataGrid documents={mockDocuments} />);

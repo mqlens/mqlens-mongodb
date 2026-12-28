@@ -3077,7 +3077,8 @@ export const DataGrid: React.FC<DataGridProps> = ({
         ) : viewMode === 'chart' ? (
           <ChartView documents={parsedDocs} columns={columns} density={density} />
         ) : viewMode === 'map' ? (
-          <MapView documents={parsedDocs} onEditDocument={isReadOnly ? undefined : onEditDocument} />
+          // A save needs the document as it was returned, with its `$oid` and the like.
+          <MapView documents={parsedDocs} onEditDocument={isReadOnly || !onEditDocument ? undefined : (index) => onEditDocument(documents[index])} />
         ) : (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {viewMode === 'table' && (

@@ -7,7 +7,7 @@ import { MapView } from '../MapView';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 const at = (name: string, lng: number, lat: number) => ({ name, loc: { type: 'Point', coordinates: [lng, lat] } });
-const show = (documents: Record<string, unknown>[], onEditDocument?: (doc: unknown) => void) =>
+const show = (documents: Record<string, unknown>[], onEditDocument?: (index: number) => void) =>
   render(<MapView documents={documents} onEditDocument={onEditDocument} />);
 const markers = () => document.querySelectorAll('.leaflet-marker-icon');
 
@@ -58,7 +58,7 @@ describe('MapView', () => {
     expect(await screen.findByTestId('map-selection')).toHaveTextContent('Tokyo');
     expect(screen.getByTestId('map-selection')).not.toHaveTextContent('Paris');
     fireEvent.click(screen.getByRole('button', { name: 'Edit document' }));
-    expect(edit).toHaveBeenCalledWith(docs[1]);
+    expect(edit).toHaveBeenCalledWith(1);
   });
 
   it('shows a document but offers no edit when it cannot be edited', async () => {
@@ -90,7 +90,7 @@ describe('MapView', () => {
   it('switches to another field that holds places', async () => {
     show([{ from: { type: 'Point', coordinates: [1, 1] }, to: { type: 'Point', coordinates: [50, 50] } }, { from: { type: 'Point', coordinates: [90, 1] } }]);
     await waitFor(() => expect(markers()).toHaveLength(2));
-    await act(async () => fireEvent.change(screen.getByLabelText('Location field'), { target: { value: 'to' } }));
+    await act(async () => fireEvent.change(screen.getByLabelText('Location field'), { target: { value: screen.getByRole<HTMLOptionElement>('option', { name: 'to' }).value } }));
     await waitFor(() => expect(markers()).toHaveLength(1));
     expect(screen.getByTestId('map-view')).toHaveTextContent('1 of 2 documents');
   });

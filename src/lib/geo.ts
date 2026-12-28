@@ -32,7 +32,7 @@ const DEPTH: Record<string, number> = { Point: 0, MultiPoint: 1, LineString: 1, 
 function geoJsonShapes(v: unknown): Geometry[] {
   if (!isDoc(v)) return [];
   if (v.type === 'GeometryCollection') return Array.isArray(v.geometries) ? v.geometries.flatMap(geoJsonShapes) : [];
-  const depth = DEPTH[String(v.type)];
+  const depth = typeof v.type === 'string' ? DEPTH[v.type] : undefined;
   if (depth === undefined || !isNested(v.coordinates, depth)) return [];
   if (v.type === 'MultiPoint') return (v.coordinates as Position[]).map((coordinates) => ({ type: 'Point', coordinates }));
   return [{ type: v.type, coordinates: v.coordinates } as Geometry];
@@ -44,40 +44,51 @@ function legacyPoint(v: unknown): Geometry[] {
   return Array.isArray(pair) && pair.length === 2 && isPosition(pair) ? [{ type: 'Point', coordinates: pair }] : [];
 }
 
-const shapesOf = (v: unknown): Geometry[] => {
-  const shapes = geoJsonShapes(v);
-  return shapes.length > 0 ? shapes : legacyPoint(v);
-};
-
-/** Dotted paths that hold a place. GeoJSON first, as a pair of numbers may be anything; then the most common. */
-export function geoFields(docs: Doc[]): string[] {
-  const found = new Map<string, { geoJson: number; pairs: number }>();
-  const walk = (value: Doc, prefix: string) => {
-    for (const [key, child] of Object.entries(value)) {
-      const path = prefix + key;
-      const geoJson = geoJsonShapes(child).length > 0;
-      if (geoJson || legacyPoint(child).length > 0) {
-        const seen = found.get(path) ?? { geoJson: 0, pairs: 0 };
-        seen[geoJson ? 'geoJson' : 'pairs'] += 1;
-        found.set(path, seen);
-      } else if (isDoc(child)) {
-        walk(child, `${path}.`);
-      }
-    }
-  };
-  docs.forEach((doc) => walk(doc, ''));
-  return [...found.entries()]
-    .sort(([, a], [, b]) => b.geoJson - a.geoJson || b.pairs - a.pairs)
-    .map(([path]) => path);
+interface Place {
+  keys: string[];
+  shapes: Geometry[];
+  geoJson: boolean;
 }
 
-/** Every shape at `path`, in page order. */
-export function geoFeatures(docs: Doc[], path: string): GeoFeature[] {
-  const keys = path.split('.');
-  return docs.flatMap((doc, index) => {
-    const value = keys.reduce<unknown>((at, key) => (isDoc(at) ? at[key] : undefined), doc);
-    return shapesOf(value).map((geometry) => ({ index, geometry }));
-  });
+/** Every place in a document, those in lists of documents included. A list adds no key of its own. */
+function placesIn(value: unknown, keys: string[] = []): Place[] {
+  const geoJson = geoJsonShapes(value);
+  const shapes = geoJson.length > 0 ? geoJson : legacyPoint(value);
+  if (keys.length > 0 && shapes.length > 0) return [{ keys, shapes, geoJson: geoJson.length > 0 }];
+  if (Array.isArray(value)) return value.filter(isDoc).flatMap((item) => placesIn(item, keys));
+  return isDoc(value) ? Object.entries(value).flatMap(([key, child]) => placesIn(child, [...keys, key])) : [];
+}
+
+/** A field that holds places. The label is for reading; only the id tells `{"a.b": …}` from `{a: {b: …}}`. */
+export interface GeoField {
+  id: string;
+  label: string;
+}
+
+const idOf = (keys: string[]) => JSON.stringify(keys);
+
+/** The fields that hold a place. GeoJSON first, as a pair of numbers may be anything; then the most common. */
+export function geoFields(docs: Doc[]): GeoField[] {
+  const found = new Map<string, GeoField & { geoJson: number; pairs: number }>();
+  for (const doc of docs) {
+    // Once per document, however long its lists are.
+    for (const [id, { keys, geoJson }] of new Map(placesIn(doc).map((place) => [idOf(place.keys), place]))) {
+      const label = keys.map((key) => (key.includes('.') ? JSON.stringify(key) : key)).join('.');
+      const seen = found.get(id) ?? { id, label, geoJson: 0, pairs: 0 };
+      seen[geoJson ? 'geoJson' : 'pairs'] += 1;
+      found.set(id, seen);
+    }
+  }
+  return [...found.values()].sort((a, b) => b.geoJson - a.geoJson || b.pairs - a.pairs).map(({ id, label }) => ({ id, label }));
+}
+
+/** Every shape in the field with this id, in page order. */
+export function geoFeatures(docs: Doc[], id: string): GeoFeature[] {
+  return docs.flatMap((doc, index) =>
+    placesIn(doc)
+      .filter((place) => idOf(place.keys) === id)
+      .flatMap((place) => place.shapes.map((geometry) => ({ index, geometry }))),
+  );
 }
 
 /**

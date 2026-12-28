@@ -12,8 +12,8 @@ import { clusterPoints, geoFeatures, geoFields, type GeoFeature } from '../lib/g
 
 interface MapViewProps {
   documents: Record<string, any>[];
-  /** Omit where a document can't be edited: it is still shown. */
-  onEditDocument?: (doc: Record<string, any>) => void;
+  /** Takes the document's place in `documents`. Omit where it can't be edited: it is still shown. */
+  onEditDocument?: (index: number) => void;
 }
 
 const CLUSTER_PX = 28;
@@ -56,7 +56,7 @@ export const MapView: React.FC<MapViewProps> = ({ documents, onEditDocument }) =
   const { t } = useTranslation('documents');
   const fields = useMemo(() => geoFields(documents), [documents]);
   const [chosen, setChosen] = useState<string>();
-  const field = chosen !== undefined && fields.includes(chosen) ? chosen : fields[0];
+  const field = chosen !== undefined && fields.some((f) => f.id === chosen) ? chosen : fields[0]?.id;
   const features = useMemo(() => (field === undefined ? [] : geoFeatures(documents, field)), [documents, field]);
   const [selected, setSelected] = useState<number[]>([]);
   const container = useRef<HTMLDivElement>(null);
@@ -158,9 +158,9 @@ export const MapView: React.FC<MapViewProps> = ({ documents, onEditDocument }) =
             onChange={(e) => setChosen(e.target.value)}
             className="h-7 max-w-[240px] rounded-md border border-input bg-background px-2 font-mono text-[11px] text-foreground"
           >
-            {fields.map((path) => (
-              <option key={path} value={path}>
-                {path}
+            {fields.map(({ id, label }) => (
+              <option key={id} value={id}>
+                {label}
               </option>
             ))}
           </select>
@@ -197,7 +197,7 @@ export const MapView: React.FC<MapViewProps> = ({ documents, onEditDocument }) =
                 <div key={index} className="border-b border-border p-3">
                   <pre className="whitespace-pre-wrap break-all font-mono text-[11px]">{EJSON.stringify(documents[index], undefined, 2)}</pre>
                   {onEditDocument && (
-                    <Button variant="outline" size="sm" className="mt-2 h-7 text-[11px]" onClick={() => onEditDocument(documents[index])}>
+                    <Button variant="outline" size="sm" className="mt-2 h-7 text-[11px]" onClick={() => onEditDocument(index)}>
                       <Edit size={12} /> {t('dataGrid.actions.editDocument')}
                     </Button>
                   )}

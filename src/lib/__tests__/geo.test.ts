@@ -1,9 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import { clusterPoints, geoFields, geoFeatures } from '../geo';
+import { clusterPoints, geoFeatures as featuresAt, geoFields as findFields } from '../geo';
 
 const point = (lng: number, lat: number) => ({ type: 'Point', coordinates: [lng, lat] });
 
+type Docs = Parameters<typeof findFields>[0];
+const geoFields = (docs: Docs) => findFields(docs).map((field) => field.label);
+const geoFeatures = (docs: Docs, label: string) => featuresAt(docs, findFields(docs).find((field) => field.label === label)!.id);
+
 describe('geoFields', () => {
+  it('survives a type that is not text', () => {
+    expect(geoFields([{ metadata: { type: { toString: 'label' }, at: point(1, 2) } }])).toEqual(['metadata.at']);
+  });
+
+  it('finds places in lists of documents, counting each document once', () => {
+    const docs = [{ stops: [{ loc: point(1, 2) }, { loc: point(3, 4) }], areas: [point(5, 6)], home: point(0, 0) }, { home: point(0, 0) }];
+    expect(geoFields(docs)).toEqual(['home', 'stops.loc', 'areas']);
+    expect(geoFeatures(docs, 'stops.loc')).toEqual([{ index: 0, geometry: point(1, 2) }, { index: 0, geometry: point(3, 4) }]);
+    expect(geoFeatures(docs, 'areas')).toEqual([{ index: 0, geometry: point(5, 6) }]);
+  });
+
+  it('tells a field with a dot in its name from a nested one', () => {
+    const docs = [{ 'ship.to': point(1, 2), ship: { to: point(3, 4) } }];
+    expect(geoFields(docs)).toEqual(['"ship.to"', 'ship.to']);
+    expect(geoFeatures(docs, '"ship.to"')).toEqual([{ index: 0, geometry: point(1, 2) }]);
+    expect(geoFeatures(docs, 'ship.to')).toEqual([{ index: 0, geometry: point(3, 4) }]);
+  });
+
   it('finds GeoJSON at any depth, the most common field first', () => {
     const docs = [
       { _id: 1, home: point(1, 2), stop: { at: point(3, 4) } },
