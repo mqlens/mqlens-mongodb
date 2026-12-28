@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
-import { callFrom, connectStaging, openCollection, view } from '../helpers';
+import { callFrom, connectStaging, getEditorText, openCollection, view } from '../helpers';
 
 // A query's collation (#214): chosen once beside the query, then used by
 // everything that reads or writes by that query.
@@ -45,6 +45,52 @@ test.describe('Collation', () => {
     await page.getByTestId('delete-many-btn').click();
     const deleted = await callFrom(app, 'delete_many', () => page.getByTestId('dialog-confirm').click());
     expect(deleted.collation).toBe(EN2);
+  });
+
+  test('is written into the code for every language, for a find and a pipeline', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await chooseEnglishIgnoringCase(page);
+    await button(page).click();
+    await page.getByTestId('collation-caseFirst').selectOption('upper');
+    await page.getByTestId('collation-numericOrdering').click();
+    await page.keyboard.press('Escape');
+    const expectInCode = async (expected: Record<string, string>) => {
+      await view(page).getByTestId('query-code-tab').click();
+      for (const [language, text] of Object.entries(expected)) {
+        await view(page).getByTestId('query-code-lang').selectOption(language);
+        await expect.poll(() => getEditorText(page, view(page).getByTestId('query-code-content')), language).toContain(text);
+      }
+    };
+    await run(page);
+    await expectInCode({
+      'Node.js': '.collation(',
+      Python: '.collation(Collation(**loads(',
+      Java: '.collationCaseFirst(CollationCaseFirst.UPPER).numericOrdering(true)',
+      'C#': 'Collation.FromBsonDocument(',
+      Go: 'SetCollation(&options.Collation{',
+    });
+
+    await view(page).getByTestId('mode-aggregate-tab').click();
+    await run(page);
+    await expectInCode({
+      'Node.js': 'aggregate(pipeline, { collation:',
+      Python: 'collation=Collation(',
+      Java: 'collationStrength(CollationStrength.SECONDARY)',
+      'C#': 'Collation.FromBsonDocument(',
+      Go: 'options.Aggregate().SetCollation(',
+    });
+  });
+
+  test('plain byte comparison takes no options', async ({ app, page }) => {
+    await openCustomers(app, page);
+    await chooseEnglishIgnoringCase(page);
+    await button(page).click();
+    await page.getByTestId('collation-locale').click();
+    await page.keyboard.type('simple');
+    await page.getByRole('option', { name: /simple/ }).click();
+    await expect(page.getByTestId('collation-strength')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    expect((await callFrom(app, 'execute_mql_query', () => run(page))).collation).toBe('{"locale":"simple"}');
   });
 
   test('is used by a pipeline and by an export of its results', async ({ app, page }) => {
