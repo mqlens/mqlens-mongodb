@@ -119,6 +119,22 @@ test.describe('Transactions', () => {
     await expect(op(page, 1).getByLabel('Filter')).toHaveValue('{ name: "Zed" }');
   });
 
+  test('a tab with queued writes stays in its window', async ({ app, page }) => {
+    await openTransaction(app, page);
+    await queue(page, '{ name: "Zed" }');
+    const detach = async () => {
+      await page.getByTestId('workspace-tab-strip').getByText(/Transaction/).click({ button: 'right' });
+      await page.getByTestId('context-menu').getByRole('menuitem', { name: 'Detach to New Window' }).click();
+    };
+    await detach();
+    await expect(page.getByTestId('dialog-toast')).toContainText('Commit or remove the queued operations before moving this tab.');
+    expect(await app.calls('workspace_detach_tab')).toHaveLength(0);
+
+    await op(page, 1).getByRole('button', { name: 'Remove operation' }).click();
+    await op(page, 0).getByRole('button', { name: 'Remove operation' }).click();
+    await callFrom(app, 'workspace_detach_tab', detach);
+  });
+
   test('only a document is sent, and an empty ObjectId() or Date() makes a new value', async ({ app, page }) => {
     await openTransaction(app, page);
     await queue(page, '{ name: "Zed" }');

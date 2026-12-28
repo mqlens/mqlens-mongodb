@@ -60,6 +60,9 @@ export function renameTransactionDraft(oldId: string, newId: string, database?: 
   if (database) store.patch({ ops: store.get().ops.map((op) => (op.database.trim() === database.from ? { ...op, database: database.to } : op)) });
 }
 
+/** Whether a tab holds writes that are not committed. Another window would start with an empty queue. */
+export const hasQueuedOps = (tabId: string): boolean => (stores.get(tabId)?.get().ops.length ?? 0) > 0;
+
 /** Drops the drafts of tabs that are no longer open. */
 export function keepTransactionDrafts(tabIds: string[]): void {
   const open = new Set(tabIds);

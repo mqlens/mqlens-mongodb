@@ -68,6 +68,7 @@
     "documentEditNotSynced": "Der Dokumententwurf dieses Tabs konnte nicht gespeichert werden. Der Tab wurde nicht verschoben.",
     "documentInsertedInto": "Dokument in {{collection}} eingefügt",
     "documentSaveInProgress": "Warte, bis das Dokument gespeichert ist, bevor du diesen Tab verschiebst.",
+    "transactionQueued": "Schließe die Transaktion ab oder entferne ihre Vorgänge, bevor du diesen Tab verschiebst.",
     "documentSavedIn": "Dokument in {{collection}} gespeichert",
     "downloadFailed": "Herunterladen fehlgeschlagen: {{detail}}",
     "dumpFailedToStart": "Dump konnte nicht gestartet werden: {{detail}}",

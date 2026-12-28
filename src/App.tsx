@@ -117,7 +117,7 @@ import { isMacPlatform } from './lib/shortcuts';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import { CreateViewView } from './components/CreateViewView';
 import { TransactionView } from './components/TransactionView';
-import { keepTransactionDrafts, renameTransactionDraft } from './lib/transactionDrafts';
+import { hasQueuedOps, keepTransactionDrafts, renameTransactionDraft } from './lib/transactionDrafts';
 import { ValidationRulesView } from './components/ValidationRulesView';
 import { GenerateView } from './components/GenerateView';
 import { GridFsView } from './components/GridFsView';
@@ -3249,6 +3249,10 @@ function Workspace() {
    *  and flushing it would put a write in front of every move that never used
    *  to be there. */
   const readyForWindowChange = async (tabId: string): Promise<boolean> => {
+    if (hasQueuedOps(tabId)) {
+      toast(t('toast.transactionQueued'), 'error');
+      return false;
+    }
     const profileId = toProfileSpaceId(tabId, activeConnections);
     // The editor holds the last keys until typing pauses; they must reach the
     // tab before it is read, and again after every await below.
