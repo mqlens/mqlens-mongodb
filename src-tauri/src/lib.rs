@@ -4987,6 +4987,7 @@ pub fn run() {
             server_connect,
             connections::test_connection_uri,
             discover::discover_replica_set,
+            discover::find_local_mongodb,
             discover::resolve_srv_seed_list,
             load_app_settings,
             save_app_settings,

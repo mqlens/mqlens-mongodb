@@ -4966,6 +4966,120 @@ describe('custom connection order', () => {
   });
 });
 
+describe('offering a MongoDB that is already running here (#367)', () => {
+  const LOCAL = {
+    uri: 'mongodb://127.0.0.1:27017/?directConnection=true',
+    host: '127.0.0.1:27017',
+    version: '8.0.4',
+    kind: 'replicaSet',
+    needs_login: false,
+  };
+  let profiles: any[] = [];
+  let probe: () => Promise<any> = () => Promise.resolve(LOCAL);
+  const calls: { cmd: string; args: any }[] = [];
+  const asked = (cmd: string) => calls.filter((c) => c.cmd === cmd);
+
+  beforeEach(() => {
+    localStorage.clear();
+    calls.length = 0;
+    profiles = [];
+    probe = () => Promise.resolve(LOCAL);
+    mockInvoke.mockReset();
+    mockInvoke.mockImplementation((cmd: string, args: any) => {
+      calls.push({ cmd, args });
+      if (cmd === 'load_connection_profiles') return Promise.resolve(profiles);
+      if (cmd === 'find_local_mongodb') return probe();
+      if (cmd === 'connect_db') return Promise.resolve('conn-local');
+      return Promise.resolve(null);
+    });
+  });
+
+  const manager = (isOpen = true) => <ConnectionManager isOpen={isOpen} onClose={() => {}} onConnect={() => {}} />;
+
+  it('says what answered, on the empty list', async () => {
+    render(manager());
+    const offer = await screen.findByTestId('local-server');
+    expect(offer).toHaveTextContent('127.0.0.1:27017');
+    expect(offer).toHaveTextContent('8.0.4');
+    expect(offer).toHaveTextContent('Replica Set');
+  });
+
+  it('connects in one click and then offers to save', async () => {
+    render(manager());
+    fireEvent.click(within(await screen.findByTestId('local-server')).getByRole('button', { name: 'Connect' }));
+    await screen.findByTestId('connect-save-offer');
+    expect(asked('connect_db')[0].args.uri).toBe('mongodb://127.0.0.1:27017?directConnection=true');
+  });
+
+  it('is offered in the new connection dialog too, and keeps the name typed there', async () => {
+    render(manager());
+    await screen.findByTestId('local-server');
+    fireEvent.click(screen.getByRole('button', { name: /new\.\.\./i }));
+    fireEvent.change(screen.getByLabelText('Display Name'), { target: { value: 'My laptop' } });
+    // One offer, in the dialog: the list's own is behind it.
+    fireEvent.click(within(screen.getByTestId('local-server')).getByRole('button', { name: 'Connect' }));
+    await screen.findByTestId('connect-save-offer');
+    expect(screen.getByLabelText('Display Name')).toHaveValue('My laptop');
+    expect(screen.queryByTestId('local-server')).toBeNull();
+  });
+
+  it('connects straight to it, whatever tunnel was being set up in the dialog', async () => {
+    render(manager());
+    await screen.findByTestId('local-server');
+    fireEvent.click(screen.getByRole('button', { name: /new\.\.\./i }));
+    fireEvent.click(screen.getByRole('button', { name: 'SSH Tunnel' }));
+    fireEvent.click(document.getElementById('ssh-enable')!);
+    fireEvent.change(screen.getByPlaceholderText('ssh.server.com'), { target: { value: 'bastion.example' } });
+    fireEvent.click(within(screen.getByTestId('local-server')).getByRole('button', { name: 'Connect' }));
+    await screen.findByTestId('connect-save-offer');
+    expect(asked('connect_db')[0].args.ssh).toBeNull();
+  });
+
+  it('asks for the login first when the server wants one', async () => {
+    probe = () => Promise.resolve({ ...LOCAL, version: null, kind: 'standalone', needs_login: true });
+    render(manager());
+    fireEvent.click(within(await screen.findByTestId('local-server')).getByRole('button', { name: 'Sign in…' }));
+    expect(screen.getByLabelText('Username')).toHaveFocus();
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'root' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'example' } });
+    expect(asked('connect_db')).toHaveLength(0);
+    fireEvent.click(screen.getByTestId('editor-connect-btn'));
+    await waitFor(() => expect(asked('connect_db')[0].args.uri).toContain('mongodb://root:example@127.0.0.1:27017'));
+    // Which SCRAM the account has is for the driver to settle with the server.
+    expect(asked('connect_db')[0].args.uri).not.toContain('authMechanism');
+  });
+
+  it('shows nothing when nothing answers, or the check fails', async () => {
+    for (const answer of [() => Promise.resolve(null), () => Promise.reject('boom')]) {
+      calls.length = 0;
+      probe = answer;
+      const { unmount } = render(manager());
+      await waitFor(() => expect(asked('find_local_mongodb')).toHaveLength(1));
+      await act(async () => {});
+      expect(screen.queryByTestId('local-server')).toBeNull();
+      expect(screen.queryByText(/boom/)).toBeNull();
+      unmount();
+    }
+  });
+
+  it('does not look when there are saved connections', async () => {
+    profiles = [{ id: 'p-1', name: 'Saved', uri: 'mongodb://saved.example:27017' }];
+    render(manager());
+    await screen.findAllByText('Saved');
+    expect(asked('find_local_mongodb')).toHaveLength(0);
+  });
+
+  it('looks once, however often the manager is opened', async () => {
+    const { rerender } = render(manager());
+    await screen.findByTestId('local-server');
+    rerender(<DialogProvider>{manager(false)}</DialogProvider>);
+    rerender(<DialogProvider>{manager()}</DialogProvider>);
+    await waitFor(() => expect(asked('load_connection_profiles')).toHaveLength(2));
+    await screen.findByTestId('local-server');
+    expect(asked('find_local_mongodb')).toHaveLength(1);
+  });
+});
+
 describe('fixing a failed connection from its error (#366)', () => {
   const UNTRUSTED = 'Server selection timeout: invalid peer certificate: UnknownIssuer';
   let connectUris: string[] = [];
