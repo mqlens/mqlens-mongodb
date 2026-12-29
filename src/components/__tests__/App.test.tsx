@@ -128,7 +128,7 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
 
 // Mock Sidebar component
 vi.mock('../Sidebar', () => ({
-  Sidebar: ({ onSelectCollection, onSelectIndex, onOpenIndexes, onCreateIndex, onDeleteIndex, onOpenSettings, onOpenDump, onOpenRestore, onEditValidation, onOpenGenerate, onDatabaseRenamed, onDatabaseDropped, onWatchCollection, activeConnections, onConnectProfile, isCommandBlocked, onOpenShell, onOpenUsers, onAnalyzeSchema, onOpenGridfs, onCreateView }: any) => (
+  Sidebar: ({ onSelectCollection, onSelectIndex, onOpenIndexes, onCreateIndex, onDeleteIndex, onOpenSettings, onOpenDump, onOpenRestore, onEditValidation, onOpenGenerate, onDatabaseRenamed, onDatabaseDropped, onWatchCollection, activeConnections, onConnectProfile, isCommandBlocked, onOpenShell, onOpenUsers, onAnalyzeSchema, onOpenGridfs, onCreateView, onNewTransaction }: any) => (
     <div data-testid="mock-sidebar">
       {(activeConnections ?? []).map((c: any) => (
         <button key={c.id} data-testid={`mock-open-shell-${c.id}`} onClick={() => onOpenShell?.(c.id, 'sales_db')} />
@@ -141,6 +141,7 @@ vi.mock('../Sidebar', () => ({
           <button data-testid={`mock-open-schema-${c.id}`} onClick={() => onAnalyzeSchema?.(c.id, 'sales_db', 'customers')} />
           <button data-testid={`mock-open-gridfs-${c.id}`} onClick={() => onOpenGridfs?.(c.id, 'sales_db', 'fs')} />
           <button data-testid={`mock-open-create-view-${c.id}`} onClick={() => onCreateView?.(c.id, 'sales_db')} />
+          <button data-testid={`mock-new-transaction-${c.id}`} onClick={() => onNewTransaction?.(c.id, 'sales_db')} />
         </span>
       ))}
       {(activeConnections ?? []).map((c: any) =>
@@ -1071,6 +1072,123 @@ describe('App Component', () => {
       // regardless).
       expect(dm.args).toMatchObject({ database: 'sales_db', collection: 'customers', confirmed: false });
     });
+  });
+
+  // Results, their count, the plan and a bulk write all select by one
+  // comparison: a Delete Many without it would remove other documents.
+  it('carries the collation of a query to every call made for its tab', async () => {
+    const collation = JSON.stringify({ locale: 'en', strength: 2 });
+    const calls: { cmd: string; args: any }[] = [];
+    mockInvoke.mockImplementation((cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === 'load_collection_queries')
+        return Promise.resolve({
+          saved: [], history: [],
+          default: { queryType: 'find', filter: { name: 'john' }, collation: JSON.parse(collation) },
+        });
+      if (cmd === 'execute_mql_query') return Promise.resolve([JSON.stringify({ _id: '1', name: 'John Doe' })]);
+      if (cmd === 'count_documents' || cmd === 'delete_many' || cmd === 'update_many') return Promise.resolve(2);
+      if (cmd === 'explain_mql_query') return Promise.resolve('{}');
+      return Promise.resolve([]);
+    });
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+    expect(await screen.findByText(/"John Doe"/)).toBeInTheDocument();
+    expect(screen.getByTestId('collation-btn')).toHaveTextContent('en · 2');
+    const sent = (cmd: string) => calls.filter((c) => c.cmd === cmd).map((c) => c.args.collation);
+    await waitFor(() => expect(sent('count_documents')).toEqual([collation]));
+
+    fireEvent.pointerDown(screen.getByTestId('bulk-write-menu-btn'), { button: 0, pointerType: 'mouse' });
+    fireEvent.click(screen.getByTestId('delete-many-btn'));
+    const confirm = await screen.findByTestId('dialog-confirm');
+    // The confirmation says how the filter will be compared.
+    expect(confirm.closest('[role="dialog"]')).toHaveTextContent('en · 2');
+    fireEvent.click(confirm);
+    await waitFor(() => expect(sent('delete_many')).toEqual([collation]));
+    // The rows are read again after the write, the same way.
+    await waitFor(() => expect(sent('execute_mql_query')).toEqual([collation, collation]));
+    expect(sent('count_documents')).toEqual([collation, collation]);
+    const history = calls.find((c) => c.cmd === 'record_history');
+    expect(history?.args.entry.query.collation).toEqual(JSON.parse(collation));
+  });
+
+  // A restart or a move to another window runs what the workspace holds. The
+  // tab is opened before its default is known, so what ran is sent after it.
+  it.each([
+    ['find', { filter: { a: 'b' } }, 'execute_mql_query'],
+    ['aggregate', { pipeline: [{ $match: { a: 'b' } }] }, 'execute_aggregate'],
+  ])('tells the workspace which %s a collection opened with, and its collation', async (queryType, query, command) => {
+    const collation = { locale: 'en', strength: 2 };
+    const states: any[] = [];
+    mockInvoke.mockImplementation((cmd, args: any) => {
+      if (cmd === 'load_collection_queries')
+        return Promise.resolve({ saved: [], history: [], default: { queryType, ...query, collation } });
+      if (cmd === command) return Promise.resolve([JSON.stringify({ _id: '1' })]);
+      if (cmd === 'count_documents') return Promise.resolve(1);
+      if (cmd === 'workspace_apply' && args.op.type === 'update_tab_state') states.push(args.op);
+      return Promise.resolve([]);
+    });
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+    await waitFor(() => expect(states.filter((op) => op.last_collation !== undefined)).toEqual([
+      expect.objectContaining({
+        last_collation: collation,
+        last_aggregate: 'pipeline' in query ? query.pipeline : null,
+        ...('filter' in query && { last_query: expect.objectContaining({ filter: JSON.stringify(query.filter) }) }),
+      }),
+    ]));
+  });
+
+  // A refresh after some other write must not write the $out collection again.
+  it('does not run a pipeline that writes again to refresh its tab', async () => {
+    const calls: string[] = [];
+    mockInvoke.mockImplementation((cmd) => {
+      calls.push(cmd);
+      if (cmd === 'load_collection_queries')
+        return Promise.resolve({ saved: [], history: [], default: { queryType: 'aggregate', pipeline: [{ $match: {} }, { $out: 'copy' }] } });
+      if (cmd === 'count_documents' || cmd === 'delete_many') return Promise.resolve(1);
+      return Promise.resolve([]);
+    });
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+    await waitFor(() => expect(calls).toContain('record_history'));
+    fireEvent.pointerDown(await screen.findByTestId('bulk-write-menu-btn'), { button: 0, pointerType: 'mouse' });
+    fireEvent.click(screen.getByTestId('delete-many-btn'));
+    fireEvent.click(await screen.findByTestId('dialog-confirm'));
+    await waitFor(() => expect(calls).toContain('delete_many'));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls.filter((cmd) => cmd === 'execute_aggregate')).toHaveLength(1);
+  });
+
+  it('counts again when only the collation changed', async () => {
+    const counts: any[] = [];
+    mockInvoke.mockImplementation((cmd, args) => {
+      if (cmd === 'load_collection_queries')
+        return Promise.resolve({
+          saved: [], history: [], default: { queryType: 'find', filter: { a: 'b' }, collation: { locale: 'en' } },
+        });
+      if (cmd === 'execute_mql_query') return Promise.resolve([JSON.stringify({ _id: '1', name: 'John Doe' })]);
+      if (cmd === 'count_documents') {
+        counts.push(args.collation);
+        return Promise.resolve(counts.length);
+      }
+      return Promise.resolve([]);
+    });
+    const { fireEvent, waitFor } = await import('@testing-library/react');
+    renderWithProviders(<App />);
+    await screen.findByTestId('mock-sidebar');
+    fireEvent.click(screen.getByTestId('select-collection-btn'));
+    await waitFor(() => expect(counts).toEqual(['{"locale":"en"}']));
+    fireEvent.click(screen.getByTestId('collation-btn'));
+    fireEvent.click(await screen.findByTestId('collation-clear'));
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    await waitFor(() => expect(counts).toEqual(['{"locale":"en"}', undefined]));
   });
 
   it('delete-many on a confirm_destructive connection requires a typed collection-name match before invoking (#188 Task 3)', async () => {
@@ -4420,6 +4538,25 @@ describe('App Component', () => {
             c.args?.streamId === 'watch.c.conn-1.sales_db.customers'
         )
       ).toHaveLength(1);
+    });
+
+    it('keeps a database\'s tabs apart, and a transaction\'s queue, when the database is renamed', async () => {
+      const calls: any[] = [];
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        calls.push({ cmd, args });
+        return Promise.resolve(cmd === 'connection_list' ? [{ id: 'conn-1', profileId: 'p1', name: 'Orders', viaMcp: false }] : []);
+      });
+      const { fireEvent } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      fireEvent.click(await screen.findByTestId('mock-open-create-view-conn-1'));
+      fireEvent.click(screen.getByTestId('mock-new-transaction-conn-1'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Add operation' }));
+      calls.length = 0;
+      fireEvent.click(screen.getByTestId('rename-db-btn'));
+      const ids = calls.filter((c) => c.cmd === 'workspace_apply' && c.args?.op?.type === 'rename_tab').map((c) => c.args.op.new_id);
+      expect(ids.sort()).toEqual(['create-view.profile:p1.sales_db2', 'transaction.profile:p1.sales_db2']);
+      // Under the old name, a commit would create the old database again.
+      expect(await screen.findByLabelText('Database')).toHaveValue('sales_db2');
     });
 
     it('mirrors both rename_tab dispatches from a single-tick rename storm', async () => {

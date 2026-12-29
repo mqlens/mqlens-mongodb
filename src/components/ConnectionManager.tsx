@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import { Trans, useTranslation } from 'react-i18next';
 import { invoke, Channel } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
@@ -177,6 +178,8 @@ const BLANK_CONN = {
   directConnection: true,
   uri: 'mongodb://localhost:27017',
   authMethod: 'none',
+  // The URI named no mechanism, so the driver picks one; kept until a method is chosen.
+  authMechanismImplied: false,
   authUser: '',
   authPass: '',
   authDb: 'admin',
@@ -278,6 +281,15 @@ const TLS_OPTION_ALIASES: Record<string, string> = {
   sslallowinvalidhostname: 'tlsAllowInvalidHostnames',
   sslallowinvalidhostnames: 'tlsAllowInvalidHostnames',
   tlsallowinvalidhostname: 'tlsAllowInvalidHostnames',
+};
+
+/** The MongoDB found on this computer's default port (#367), as the backend describes it. */
+type LocalServer = {
+  uri: string;
+  host: string;
+  version: string | null;
+  kind: 'standalone' | 'replicaSet' | 'sharded';
+  needs_login: boolean;
 };
 
 type TableSortKey = 'name' | 'server' | 'security' | 'lastConnected';
@@ -440,6 +452,9 @@ export const describeConnectionError = (
   };
 };
 
+/** `host:port` in two, leaving the colons of a bracketed IPv6 address alone. */
+const splitHostPort = (h: string) => h.split(/:(?![^[]*\])/);
+
 export const parseUriIntoFields = (uri: string) => {
   const isSrv = /^mongodb\+srv:\/\//i.test(uri);
   // The password is optional: X.509 and Kerberos authenticate without one and
@@ -460,6 +475,7 @@ export const parseUriIntoFields = (uri: string) => {
   let tlsAllowInvalidCerts = false;
   let tlsAllowInvalidHosts = false;
   let authMethod = 'none';
+  let authMechanismImplied = false;
   // Auth settings default to what a blank form would hold. Everything the
   // editor rebuilds from a saved URI has to be read back here: a field left
   // unparsed silently reverts to the blank default when a saved connection is
@@ -543,7 +559,10 @@ export const parseUriIntoFields = (uri: string) => {
     // A URI with credentials and no mechanism is SCRAM, the server default.
     // X.509 carries no username, so the mechanism alone decides there.
     if (mechanism) authMethod = mechanism;
-    else if (authUser) authMethod = 'scram-256';
+    else if (authUser) {
+      authMethod = 'scram-256';
+      authMechanismImplied = !param('authMechanism');
+    }
     // `$external` is not a database the user picks; it is what the external
     // mechanisms authenticate against, and buildUri writes it from the
     // mechanism rather than from this field.
@@ -623,7 +642,7 @@ export const parseUriIntoFields = (uri: string) => {
       .join('&');
   }
   const hosts = hostStr.split(',').map((h) => {
-    const [host, port] = h.split(':');
+    const [host, port] = splitHostPort(h);
     return { host: host || 'localhost', port: port || (isSrv ? '' : '27017') };
   });
   const rsMatch = query.match(/(?:^|&)replicaSet=([^&]+)/i);
@@ -641,6 +660,7 @@ export const parseUriIntoFields = (uri: string) => {
     authUser,
     authPass,
     authMethod,
+    authMechanismImplied,
     authDb,
     awsSessionToken,
     kerberosServiceName,
@@ -671,7 +691,7 @@ export const textToHosts = (text: string): { host: string; port: string }[] => {
     .map((s) => s.trim())
     .filter(Boolean)
     .map((h) => {
-      const [host, port] = h.split(':');
+      const [host, port] = splitHostPort(h);
       return { host: host || '', port: port || '' };
     });
   return list.length ? list : [{ host: '', port: '' }];
@@ -716,7 +736,7 @@ export const buildUri = (s: typeof BLANK_CONN) => {
   if (s.tlsAllowInvalidHosts) params.push('tlsAllowInvalidHostnames=true');
   if (s.tlsAllowInvalidCerts) params.push('tlsAllowInvalidCertificates=true');
   if (s.authMethod === 'scram-1') params.push('authMechanism=SCRAM-SHA-1');
-  if (s.authMethod === 'scram-256') params.push('authMechanism=SCRAM-SHA-256');
+  if (s.authMethod === 'scram-256' && !s.authMechanismImplied) params.push('authMechanism=SCRAM-SHA-256');
   if (s.authMethod === 'x509') params.push('authMechanism=MONGODB-X509');
   if (s.authMethod === 'aws') params.push('authMechanism=MONGODB-AWS');
   if (s.authMethod === 'kerberos') params.push('authMechanism=GSSAPI');
@@ -1041,10 +1061,19 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
   // settles synchronously, rather than state, which would not (#369 review).
   const handedOverRef = useRef<string | null>(null);
 
+  // Looked for once, and only while there is nothing saved (#367).
+  const [localServer, setLocalServer] = useState<LocalServer | null>(null);
+  const lookedForLocalRef = useRef(false);
+
   // Initialize folders and load connection profiles
   useEffect(() => {
     if (isOpen) {
-      loadProfiles();
+      void loadProfiles().then((list) => {
+        if (list?.length !== 0 || lookedForLocalRef.current) return;
+        lookedForLocalRef.current = true;
+        // Nobody asked for this, so a failure is nobody's news.
+        invoke<LocalServer | null>('find_local_mongodb').then(setLocalServer, () => {});
+      });
       loadFoldersFromStorage();
       setSort({ key: 'custom' });
     }
@@ -1502,6 +1531,56 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     }
   };
 
+  /** Put the found server in the editor, then connect, or ask for its login first. */
+  const connectLocalServer = (found: LocalServer) => {
+    flushSync(() => {
+      if (!showEditDialog) handleNewClick();
+      // Over a blank form: a tunnel or proxy half set up in the dialog must not
+      // carry the connection to some other machine's 127.0.0.1.
+      setEditorState(prev => ({
+        ...BLANK_CONN,
+        name: prev.name,
+        folder: prev.folder,
+        colorTag: prev.colorTag,
+        connectionMode: prev.connectionMode,
+        mcpEnabled: prev.mcpEnabled,
+        ...parseUriIntoFields(found.uri),
+        ...(found.needs_login ? { authMethod: 'scram-256', authMechanismImplied: true } : {}),
+      }));
+      if (found.needs_login) setActiveEditorTab('auth');
+    });
+    if (found.needs_login) document.getElementById('auth-user')?.focus();
+    // The render above made a new one, over the fields it just filled in.
+    else void editorConnectRef.current();
+  };
+
+  const localServerOffer = () => localServer && profiles.length === 0 && (
+    <div
+      className="flex items-center gap-2 rounded border border-border bg-muted/30 px-3 py-2 text-left text-ui-xs"
+      data-testid="local-server"
+    >
+      <Server size={14} className="shrink-0 text-success" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <div className="font-medium text-foreground">
+          {localServer.version ? t('local.foundVersion', { version: localServer.version }) : t('local.found')}
+        </div>
+        <div className="text-muted-foreground">
+          <span className="font-mono">{localServer.host}</span>
+          {' · '}
+          {localServer.kind === 'replicaSet' ? t('form.topologyReplicaSet')
+            : localServer.kind === 'sharded' ? t('form.topologySharded')
+            : t('form.topologyStandalone')}
+        </div>
+      </div>
+      <Button size="sm" className="h-7 text-xs" disabled={connecting || testing} onClick={() => connectLocalServer(localServer)}>
+        {localServer.needs_login ? t('local.signIn') : t('actions.connect')}
+      </Button>
+    </div>
+  );
+
+  const editorConnectRef = useRef(handleEditorConnect);
+  editorConnectRef.current = handleEditorConnect;
+
   /** Give the app a connection, once, however many callers ask. */
   const handOverConnection = (
     connId: string,
@@ -1698,7 +1777,10 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
   };
 
   // Native file picker for TLS certificate paths.
-  const pickTlsFile = async (field: 'tlsCa' | 'tlsClientCert') => {
+  const pickTlsFile = async (
+    field: 'tlsCa' | 'tlsClientCert',
+    apply = (path: string) => setEditorState(prev => ({ ...prev, [field]: path })),
+  ) => {
     try {
       const path = await open({
         multiple: false,
@@ -1709,10 +1791,97 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
           { name: t('filePicker.allFilesFilter'), extensions: ['*'] },
         ],
       });
-      if (typeof path === 'string') setEditorState(prev => ({ ...prev, [field]: path }));
+      if (typeof path === 'string') apply(path);
     } catch {
       /* user cancelled */
     }
+  };
+
+  // "Full URI string only" ignores every field on the other tabs, so a fix that
+  // lands on one of them has to read the URI into the fields first.
+  const asFields = (s: typeof BLANK_CONN): typeof BLANK_CONN => {
+    if (s.topology !== 'uri') return s;
+    try {
+      return { ...s, ...parseUriIntoFields(s.uri) };
+    } catch {
+      return s; // a half-typed %-escape
+    }
+  };
+
+  /** Change a TLS setting, show it on its tab, and drop the error it answers. */
+  const applyTlsFix = (change: Partial<typeof BLANK_CONN>) => {
+    setEditorState(prev => ({ ...asFields(prev), ...change }));
+    setActiveEditorTab('tls');
+    setConnectError(null);
+    setTestResult(null);
+  };
+
+  /** Open a tab with the first of these fields it shows focused. */
+  const goToField = (tab: string, ...selectors: string[]) => {
+    flushSync(() => {
+      if (tab === 'auth') setEditorState(asFields);
+      setActiveEditorTab(tab);
+    });
+    selectors
+      .map((s) => document.querySelector<HTMLElement>(s))
+      .find(Boolean)
+      ?.focus();
+  };
+
+  /** The buttons that act on a diagnosed connection error (#366). */
+  const connectionFixes = (raw: string) => {
+    const info = summarizeConnectionError(raw);
+    const fields = asFields(editorState);
+    const fixes: { label: string; run: () => void }[] = [];
+    let note = '';
+    switch ('summaryKey' in info ? info.summaryKey : '') {
+      case 'errors:conn.tlsNotTrusted':
+        fixes.push(
+          { label: t('fix.useCaFile'), run: () => void pickTlsFile('tlsCa', (tlsCa) => applyTlsFix({ tlsMode: 'file', tlsCa })) },
+          // A mongodb+srv address is TLS with the switch off, which would show
+          // this setting greyed out.
+          {
+            label: t('tls.allowInvalidCerts'),
+            run: () => applyTlsFix({ tlsMode: fields.tlsMode === 'off' ? 'system' : fields.tlsMode, tlsAllowInvalidCerts: true }),
+          },
+        );
+        note = t('tls.validationWarning');
+        break;
+      case 'errors:conn.authFailed':
+        fixes.push({
+          label: t('fix.editCredentials'),
+          run: () => goToField('auth', '#auth-pass', '#auth-user', '[data-testid="auth-method-select"]'),
+        });
+        // A wrong authSource fails exactly like a wrong password, and is the
+        // last field anyone suspects.
+        if (fields.authMethod.startsWith('scram')) note = `${t('auth.authDatabase')}: ${fields.authDb || 'admin'}`;
+        break;
+      case 'errors:conn.refused':
+      case 'errors:conn.dnsFailed':
+      case 'errors:conn.selectionTimeout':
+        fixes.push({
+          label: t('fix.editServer'),
+          run: () => goToField('server', '#connection-uri', '#host-list', '[data-testid="member-host-0"]'),
+        });
+        break;
+      case 'errors:conn.handshakeClosed':
+        if (fields.tlsMode === 'off' && (fields.protocol !== 'mongodb+srv' || fields.tlsOffExplicit))
+          fixes.push({ label: t('fix.enableTls'), run: () => applyTlsFix({ tlsMode: fields.tlsCa ? 'file' : 'system' }) });
+        break;
+    }
+    if (fixes.length === 0) return null;
+    return (
+      <div className="ml-[18px] mt-1.5 flex flex-col gap-1.5" data-testid="connection-fixes">
+        {note && <div className="text-muted-foreground">{note}</div>}
+        <div className="flex flex-wrap gap-1.5">
+          {fixes.map(({ label, run }) => (
+            <Button key={label} type="button" variant="outline" size="sm" className="h-7 text-xs text-foreground" onClick={run}>
+              {label}
+            </Button>
+          ))}
+        </div>
+      </div>
+    );
   };
 
   const openEditorForImport = () => {
@@ -2719,7 +2888,10 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                 {rowsInFolder('').map(row => profileRow(row, false))}
                 {profiles.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="px-3 py-6 text-center text-ui-xs text-muted-foreground">{t('empty.noConnections', { newLabel: t('actions.new'), importLabel: t('actions.importUri') })}</td>
+                    <td colSpan={4} className="px-3 py-6 text-center text-ui-xs text-muted-foreground">
+                      {t('empty.noConnections', { newLabel: t('actions.new'), importLabel: t('actions.importUri') })}
+                      {!showEditDialog && <div className="mx-auto mt-4 max-w-md empty:hidden">{localServerOffer()}</div>}
+                    </td>
                   </tr>
                 )}
               </tbody>
@@ -2979,6 +3151,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                   </SelectContent>
                 </Select>
               </FormRow>
+              {editMode === 'new' && !pendingSave && localServerOffer()}
             </section>
 
             <div className="flex min-h-0 flex-1 flex-col">
@@ -3242,7 +3415,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
               {activeEditorTab === 'auth' && (
                 <>
                   <FormRow label={t('auth.method')}>
-                    <Select value={editorState.authMethod} onValueChange={(v) => setEditorState(prev => ({ ...prev, authMethod: v }))}>
+                    <Select value={editorState.authMethod} onValueChange={(v) => setEditorState(prev => ({ ...prev, authMethod: v, authMechanismImplied: false }))}>
                       <SelectTrigger className="h-8 text-xs" data-testid="auth-method-select" aria-label={t('auth.method')}>
                         <SelectValue />
                       </SelectTrigger>
@@ -3962,6 +4135,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                       )}
                       {!testResult.success && (
                         <>
+                          {connectionFixes(testResult.message ?? '')}
                           <Button
                             type="button"
                             variant="link"
@@ -4012,6 +4186,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
                   {hint && (
                     <div className="ml-[18px] mt-1 font-normal text-muted-foreground">{hint}</div>
                   )}
+                  {connectionFixes(connectError)}
                   <Button
                     type="button"
                     variant="link"

@@ -46,6 +46,7 @@ import { MongoShell } from './components/MongoShell';
 import { ToolSetupDialog, type ManagedToolStatusUi, type InstallTaskUi } from './components/ToolSetupDialog';
 import { QuickStart } from './components/QuickStart';
 import { DocumentEditModal } from './components/DocumentEditModal';
+import { collationArg, collationSummary, type Collation } from './lib/collation';
 import { UpdateManyModal } from './components/UpdateManyModal';
 import {
   ExportView,
@@ -116,6 +117,8 @@ import { tabCommandForKey, tabCommandFromMenu, targetTabId, type TabCommand } fr
 import { isMacPlatform } from './lib/shortcuts';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import { CreateViewView } from './components/CreateViewView';
+import { TransactionView } from './components/TransactionView';
+import { hasQueuedOps, keepTransactionDrafts, renameTransactionDraft, retargetQueues } from './lib/transactionDrafts';
 import { ValidationRulesView } from './components/ValidationRulesView';
 import { GenerateView } from './components/GenerateView';
 import { GridFsView } from './components/GridFsView';
@@ -145,7 +148,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { FolderCode, KeyRound, Radio, X, ChevronsRight, XSquare, Play, Settings, Terminal, Rocket, Download, Upload, Table2, Eye, HardDrive, Activity, Copy, Users, ListChecks, DatabaseBackup, DatabaseZap, ShieldCheck, ExternalLink, MoveRight, Wand2, Lock, ShieldAlert, ScrollText } from 'lucide-react';
+import { FolderCode, KeyRound, Radio, X, ChevronsRight, XSquare, Play, Settings, Terminal, Rocket, Download, Upload, Table2, Eye, HardDrive, Activity, Copy, Users, ListOrdered, ListChecks, DatabaseBackup, DatabaseZap, ShieldCheck, ExternalLink, MoveRight, Wand2, Lock, ShieldAlert, ScrollText } from 'lucide-react';
 import logoMark from './assets/logo-mark.svg';
 import { getBehaviorSettings, useBehaviorSettings } from './lib/behaviorSettings';
 import { loadTabColors, saveTabColor, TAB_COLORS, tabColorCss, type TabColorId } from './lib/tabColors';
@@ -191,7 +194,7 @@ const newEditId = (): string =>
 
 export interface QueryTab {
   id: string;
-  type: 'collection' | 'index' | 'indexes' | 'shell' | 'settings' | 'quickstart' | 'export' | 'import' | 'tasks' | 'activity' | 'schema' | 'create-view' | 'gridfs' | 'monitoring' | 'users' | 'dump' | 'restore' | 'validation' | 'generate' | 'watch';
+  type: 'collection' | 'index' | 'indexes' | 'shell' | 'settings' | 'quickstart' | 'export' | 'import' | 'tasks' | 'activity' | 'schema' | 'create-view' | 'transaction' | 'gridfs' | 'monitoring' | 'users' | 'dump' | 'restore' | 'validation' | 'generate' | 'watch';
   connectionId: string;
   db: string;
   collection: string;
@@ -206,6 +209,8 @@ export interface QueryTab {
   lastQuery?: { filter: string; sort: string; projection: string; limit: number; skip: number };
   // Last executed aggregation pipeline, so an aggregate view refreshes as an aggregate.
   lastAggregate?: Record<string, unknown>[];
+  // The collation whichever of the two ran last ran with.
+  lastCollation?: Collation;
   // Results view mode, kept on the tab so it survives the grid remounting on
   // every run and the tab being switched away (#218).
   viewMode?: ViewMode;
@@ -369,7 +374,7 @@ const buildTabQuerySpec = (tab: QueryTab): QueryCodeSpec | null => {
     return {
       db: tab.db,
       collection: tab.collection,
-      query: { queryType: 'aggregate', pipeline: tab.lastAggregate },
+      query: { queryType: 'aggregate', pipeline: tab.lastAggregate, collation: tab.lastCollation },
     };
   }
   if (tab.lastQuery) {
@@ -384,6 +389,7 @@ const buildTabQuerySpec = (tab: QueryTab): QueryCodeSpec | null => {
         projection: parse(q.projection),
         limit: q.limit,
         skip: q.skip,
+        collation: tab.lastCollation,
       },
     };
   }
@@ -395,6 +401,7 @@ const TAB_COMMANDS: Partial<Record<string, string>> = {
   indexes: 'list_indexes',
   schema: 'analyze_schema',
   'create-view': 'create_view',
+  transaction: 'run_transaction',
   gridfs: 'list_gridfs_files',
   validation: 'set_validator',
   users: 'list_users',
@@ -518,6 +525,8 @@ const tabIconFor = (tab: QueryTab, isActive: boolean): React.ReactNode => {
       return <Table2 size={size} className={className} />;
     case 'create-view':
       return <Eye size={size} className={className} />;
+    case 'transaction':
+      return <ListOrdered size={size} className={className} />;
     case 'gridfs':
       return <HardDrive size={size} className={className} />;
     case 'monitoring':
@@ -573,6 +582,8 @@ export const tabLabelFor = (
       return t('tabs.schema', { collection: tab.collection });
     case 'create-view':
       return t('tabs.createView', { db: tab.db });
+    case 'transaction':
+      return t('tabs.transaction', { db: tab.db });
     case 'gridfs':
       return t('tabs.gridfs', { collection: tab.collection });
     case 'monitoring':
@@ -638,6 +649,7 @@ const CONNECTION_TAB_TYPES = new Set<QueryTab['type']>([
   'import',
   'schema',
   'create-view',
+  'transaction',
   'gridfs',
   'monitoring',
   'users',
@@ -1058,6 +1070,7 @@ function Workspace() {
       // So does the shell session — it is a live process, and leaving it under
       // the dead id would strand it while the rebound tab spawned another.
       renameShellSession(oldId, newId);
+      renameTransactionDraft(oldId, newId);
     }
 
     // Dispatched straight to the layout reducer via `dispatchLayout`,
@@ -1716,8 +1729,11 @@ function Workspace() {
   // The resolved query definition for a tab: either a saved query or the
   // collection's pinned default (see handleSelectCollection below).
   type QueryDef =
-    | { queryType: 'aggregate'; pipeline: Record<string, unknown>[] }
-    | { queryType: 'find'; filter?: unknown; sort?: unknown; projection?: unknown; limit?: number; skip?: number };
+    & { collation?: Collation }
+    & (
+      | { queryType: 'aggregate'; pipeline: Record<string, unknown>[] }
+      | { queryType: 'find'; filter?: unknown; sort?: unknown; projection?: unknown; limit?: number; skip?: number }
+    );
 
   // Runs `def` for `tabId` (aggregate or find), updates its results/loading
   // state, fetches the document count for find queries, and records history.
@@ -1730,6 +1746,7 @@ function Workspace() {
     collName: string,
     def: QueryDef | null,
   ) => {
+    const collation = def?.collation;
     try {
       if (def && def.queryType === 'aggregate') {
         const pipeline = (def.pipeline ?? []) as Record<string, unknown>[];
@@ -1739,14 +1756,17 @@ function Workspace() {
           database: dbName,
           collection: collName,
           pipeline: JSON.stringify(pipeline),
+          ...collationArg(collation),
         });
         const parsedResults = resultStrs.map(s => JSON.parse(s));
-        setTabs(prev => prev.map(t => t.id === tabId ? { ...t, results: parsedResults, loading: false, lastAggregate: pipeline } : t));
+        setTabs(prev => prev.map(t => t.id === tabId ? { ...t, results: parsedResults, loading: false, lastAggregate: pipeline, lastCollation: collation } : t));
         loaded();
+        mirrorUpdateTabState(tabId, activeConnectionsRef.current, { lastAggregate: pipeline, lastCollation: collation ?? null });
         // History is best-effort: never surface an error after a successful run.
         recordHistory(connectionQueryKeyFor(connectionId), dbName, collName, {
           queryType: 'aggregate',
           pipeline,
+          collation,
         }).catch(() => {});
       } else {
         const q = def && def.queryType === 'find'
@@ -1764,10 +1784,12 @@ function Workspace() {
           database: dbName,
           collection: collName,
           ...q,
+          ...collationArg(collation),
         });
         const parsedResults = resultStrs.map(s => JSON.parse(s));
-        setTabs(prev => prev.map(t => t.id === tabId ? { ...t, results: parsedResults, loading: false, lastQuery: q } : t));
+        setTabs(prev => prev.map(t => t.id === tabId ? { ...t, results: parsedResults, loading: false, lastQuery: q, lastAggregate: undefined, lastCollation: collation } : t));
         loaded();
+        mirrorUpdateTabState(tabId, activeConnectionsRef.current, { lastQuery: q, lastAggregate: null, lastCollation: collation ?? null });
         // History is best-effort: never surface an error after a successful run.
         recordHistory(connectionQueryKeyFor(connectionId), dbName, collName, {
           queryType: 'find',
@@ -1776,12 +1798,14 @@ function Workspace() {
           projection: JSON.parse(q.projection || '{}'),
           limit: q.limit,
           skip: q.skip,
+          collation,
         }).catch(() => {});
         // Fetch count for first open (filter is always new on open).
         setTabs(prev => prev.map(t => t.id === tabId ? { ...t, countLoading: true } : t));
         try {
           const total = await invoke<number>('count_documents', {
             id: connectionId, database: dbName, collection: collName, filter: q.filter,
+            ...collationArg(collation),
           });
           setTabs(prev => prev.map(t => t.id === tabId
             ? { ...t, totalCount: total, estimated: isEmptyFilter(q.filter), countLoading: false }
@@ -1858,6 +1882,7 @@ function Workspace() {
         const seeded: BuilderState = def.queryType === 'aggregate'
           ? {
               ...builderStateFromQueryTab(undefined, pipeline),
+              collation: def.collation,
               queryMode: 'aggregate',
               ...(pipeline.length === 0 && { stages: [] }),
             }
@@ -1867,7 +1892,7 @@ function Workspace() {
               projection: json(def.projection),
               limit: def.limit ?? getBehaviorSettings().pageSize,
               skip: def.skip ?? 0,
-            });
+            }, undefined, def.collation);
         handleBuilderStateChange(tabId, seeded);
         setTabs(prev => prev.map(t => t.id === tabId ? { ...t, builderSeed: (t.builderSeed ?? 0) + 1 } : t));
       }
@@ -1880,7 +1905,7 @@ function Workspace() {
   const lastQueryDefOf = (src: QueryTab): QueryDef | null => {
     try {
       return src.lastAggregate
-        ? { queryType: 'aggregate', pipeline: src.lastAggregate }
+        ? { queryType: 'aggregate', pipeline: src.lastAggregate, collation: src.lastCollation }
         : src.lastQuery
           ? {
               queryType: 'find',
@@ -1889,6 +1914,7 @@ function Workspace() {
               projection: JSON.parse(src.lastQuery.projection || '{}'),
               limit: src.lastQuery.limit,
               skip: src.lastQuery.skip,
+              collation: src.lastCollation,
             }
           : null;
     } catch {
@@ -1916,6 +1942,7 @@ function Workspace() {
       explainResult: null,
       lastQuery: src.lastQuery ?? defaultQuery(),
       lastAggregate: src.lastAggregate,
+      lastCollation: src.lastCollation,
     };
     setTabs((prev) => [...prev, newTab]);
     dispatchWorkspace({ type: 'open_tab', tabId }, { tab: newTab });
@@ -2412,13 +2439,15 @@ function Workspace() {
     }
   };
 
-  // M7: open a Create-View tab for a database.
-  const handleOpenCreateViewTab = (connectionId: string, db: string) => {
-    const tabId = `create-view.${connectionId}.${db}`;
+  useEffect(() => keepTransactionDrafts(tabs.map((t) => t.id)), [tabs]);
+
+  // Open a database's Create View (M7) or Transaction (#213) tab.
+  const handleOpenDatabaseTab = (type: 'create-view' | 'transaction', connectionId: string, db: string) => {
+    const tabId = `${type}.${connectionId}.${db}`;
     if (!tabs.some(t => t.id === tabId)) {
       const newTab: QueryTab = {
         id: tabId,
-        type: 'create-view',
+        type,
         connectionId,
         db,
         collection: '',
@@ -2597,6 +2626,7 @@ function Workspace() {
     // for this collection.
     undoTokensRef.current.retire();
     writesAtOpenRef.current.clear();
+    retargetQueues(tabs.filter((tab) => tab.connectionId === connectionId).map((tab) => tab.id), { database: dbName, collection: oldName }, newName);
     const renameTab = (tab: QueryTab): QueryTab => {
       if (tab.connectionId !== connectionId || tab.db !== dbName || tab.collection !== oldName) {
         return tab;
@@ -2679,6 +2709,7 @@ function Workspace() {
   const handleDatabaseRenamed = (connectionId: string, oldName: string, newName: string) => {
     undoTokensRef.current.retire(); // as in handleCollectionRenamed
     writesAtOpenRef.current.clear();
+    retargetQueues(tabs.filter((tab) => tab.connectionId === connectionId).map((tab) => tab.id), { database: oldName }, newName);
     const renameTab = (tab: QueryTab): QueryTab => {
       if (tab.connectionId !== connectionId || tab.db !== oldName) {
         return tab;
@@ -2714,9 +2745,10 @@ function Workspace() {
           db: newName,
         };
       }
+      // Only the name changes: a tab type's own prefix is what keeps it apart from others.
       return {
         ...tab,
-        id: `${connectionId}.${newName}.${tab.collection}`,
+        id: tab.id.replace(`${connectionId}.${oldName}`, () => `${connectionId}.${newName}`),
         db: newName,
       };
     };
@@ -2736,6 +2768,7 @@ function Workspace() {
       // A rename mints a new tab id, so the shell session has to follow it —
       // otherwise the live mongosh child is stranded under the dead id and the
       // renamed tab starts a second one.
+      renameTransactionDraft(oldId, newId);
       const moved = renameShellSession(oldId, newId);
       if (isShell) {
         // Moving the session is not enough when the DATABASE is what changed:
@@ -3236,6 +3269,10 @@ function Workspace() {
    *  and flushing it would put a write in front of every move that never used
    *  to be there. */
   const readyForWindowChange = async (tabId: string): Promise<boolean> => {
+    if (hasQueuedOps(tabId)) {
+      toast(t('toast.transactionQueued'), 'error');
+      return false;
+    }
     const profileId = toProfileSpaceId(tabId, activeConnections);
     // The editor holds the last keys until typing pauses; they must reach the
     // tab before it is read, and again after every await below.
@@ -3506,11 +3543,11 @@ function Workspace() {
     // A $out/$merge pipeline stays in the builder but only runs when the user presses Run.
     const writes = detectAggregateWriteStage(closed.lastAggregate).hasWriteStage;
     const restoredBuilder = builderState
-      ?? (writes ? builderStateFromQueryTab(closed.lastQuery, closed.lastAggregate) : undefined);
+      ?? (writes ? builderStateFromQueryTab(closed.lastQuery, closed.lastAggregate, closed.lastCollation) : undefined);
     if (restoredBuilder) tabBuilderStateCache.current.set(id, restoredBuilder);
     const reopened: QueryTab = {
       ...closed,
-      ...(writes && { lastAggregate: undefined }),
+      ...(writes && { lastAggregate: undefined, lastCollation: undefined }),
       id,
       connectionId,
       results: [],
@@ -3737,7 +3774,10 @@ function Workspace() {
     ...paletteDynamicItems,
   ];
 
-  const handleExecuteQuery = async (tab: QueryTab, query: { filter: string; sort: string; projection: string; limit: number; skip: number }) => {
+  const handleExecuteQuery = async (
+    tab: QueryTab,
+    { collation, ...query }: { filter: string; sort: string; projection: string; limit: number; skip: number; collation?: Collation },
+  ) => {
     // Update the tab's loading state
     // Back to Results for a run: the user asked for rows, so show them. The
     // grid remounts while loading, and the tab now outlives that remount, so
@@ -3755,16 +3795,17 @@ function Workspace() {
         sort: query.sort,
         projection: query.projection,
         limit: query.limit,
-        skip: query.skip
+        skip: query.skip,
+        ...collationArg(collation),
       });
 
       const parsedResults = resultStrs.map(s => JSON.parse(s));
-      setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, results: parsedResults, loading: false, lastQuery: query, lastAggregate: undefined } : t));
+      setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, results: parsedResults, loading: false, lastQuery: query, lastAggregate: undefined, lastCollation: collation } : t));
       loaded();
       // `lastAggregate: null` (not omitted) explicitly clears any
       // previously-mirrored aggregate on the backend tab, matching the
       // local `lastAggregate: undefined` above.
-      mirrorUpdateTabState(tab.id, activeConnections, { lastQuery: query, lastAggregate: null });
+      mirrorUpdateTabState(tab.id, activeConnections, { lastQuery: query, lastAggregate: null, lastCollation: collation ?? null });
       // History is best-effort: never surface an error after a successful run.
       recordHistory(connectionQueryKeyFor(tab.connectionId), tab.db, tab.collection, {
         queryType: 'find',
@@ -3773,14 +3814,18 @@ function Workspace() {
         projection: JSON.parse(query.projection || '{}'),
         limit: query.limit,
         skip: query.skip,
+        collation,
       }).catch(() => {});
-      // Pagination count: recount only when the filter changed since the last count.
-      const prevFilter = tab.lastQuery?.filter;
-      if (query.filter !== prevFilter || tab.totalCount === undefined) {
+      // Pagination count: recount only when the filter, or how it compares
+      // strings, changed since the last count. A pipeline run in between left
+      // its own collation on the tab.
+      const sameCollation = !tab.lastAggregate && JSON.stringify(collation) === JSON.stringify(tab.lastCollation);
+      if (query.filter !== tab.lastQuery?.filter || !sameCollation || tab.totalCount === undefined) {
         setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, countLoading: true } : t));
         try {
           const total = await invoke<number>('count_documents', {
             id: tab.connectionId, database: tab.db, collection: tab.collection, filter: query.filter,
+            ...collationArg(collation),
           });
           setTabs(prev => prev.map(t => t.id === tab.id
             ? { ...t, totalCount: total, estimated: isEmptyFilter(query.filter), countLoading: false }
@@ -3812,16 +3857,16 @@ function Workspace() {
     if (!tab.lastQuery) return;
     const skip = Math.max(0, newSkip);
     notePagerRequest(tab.id, tab.lastQuery.limit, skip);
-    handleExecuteQuery(tab, { ...tab.lastQuery, skip });
+    handleExecuteQuery(tab, { ...tab.lastQuery, skip, collation: tab.lastCollation });
   };
 
   const handlePageSizeChange = (tab: QueryTab, newLimit: number) => {
     if (!tab.lastQuery) return;
     notePagerRequest(tab.id, newLimit, 0);
-    handleExecuteQuery(tab, { ...tab.lastQuery, limit: newLimit, skip: 0 });
+    handleExecuteQuery(tab, { ...tab.lastQuery, limit: newLimit, skip: 0, collation: tab.lastCollation });
   };
 
-  const handleExecuteAggregate = async (tab: QueryTab, pipeline: Record<string, unknown>[]) => {
+  const handleExecuteAggregate = async (tab: QueryTab, pipeline: Record<string, unknown>[], collation?: Collation) => {
     // #188 security review Fix 1: a $out/$merge stage writes the pipeline's
     // output into a collection ($out replaces it, $merge upserts) — on a
     // confirm_destructive (production-safeguard) connection that needs the
@@ -3867,15 +3912,17 @@ function Workspace() {
         collection: tab.collection,
         pipeline: JSON.stringify(pipeline),
         confirmed,
+        ...collationArg(collation),
       });
 
       const parsedResults = resultStrs.map(s => JSON.parse(s));
-      setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, results: parsedResults, loading: false, lastAggregate: pipeline } : t));
+      setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, results: parsedResults, loading: false, lastAggregate: pipeline, lastCollation: collation } : t));
       loaded();
-      mirrorUpdateTabState(tab.id, activeConnections, { lastAggregate: pipeline });
+      mirrorUpdateTabState(tab.id, activeConnections, { lastAggregate: pipeline, lastCollation: collation ?? null });
       recordHistory(connectionQueryKeyFor(tab.connectionId), tab.db, tab.collection, {
         queryType: 'aggregate',
         pipeline,
+        collation,
       }).catch(() => {});
     } catch (err: any) {
       setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, error: String(err), loading: false } : t));
@@ -3886,19 +3933,22 @@ function Workspace() {
   // rows back, leaving the tab's results, history and last query alone. The
   // builder never previews a $out/$merge stage, and MongoDB refuses one that
   // is not last, so a preview cannot write.
-  const handlePreviewAggregate = async (tab: QueryTab, pipeline: Record<string, unknown>[]) => {
+  const handlePreviewAggregate = async (tab: QueryTab, pipeline: Record<string, unknown>[], collation?: Collation) => {
     const rows = await invoke<string[]>('execute_aggregate', {
       id: tab.connectionId,
       database: tab.db,
       collection: tab.collection,
       pipeline: JSON.stringify(pipeline),
       confirmed: false,
+      ...collationArg(collation),
     });
     return rows.map(s => JSON.parse(s));
   };
 
   // Re-run a tab's last query — used to refresh the grid after a document write.
   const refreshTabResults = async (tab: QueryTab) => {
+    // A pipeline that ends in $out or $merge writes: only the user's Run may do that.
+    if (detectAggregateWriteStage(tab.lastAggregate).hasWriteStage) return;
     try {
       // An aggregate view refreshes by re-running its pipeline; otherwise re-run the find.
       if (tab.lastAggregate) {
@@ -3908,6 +3958,7 @@ function Workspace() {
           database: tab.db,
           collection: tab.collection,
           pipeline: JSON.stringify(tab.lastAggregate),
+          ...collationArg(tab.lastCollation),
         });
         const parsedResults = resultStrs.map(s => JSON.parse(s));
         setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, results: parsedResults } : t));
@@ -3925,6 +3976,7 @@ function Workspace() {
         projection: query.projection,
         limit: query.limit,
         skip: query.skip,
+        ...collationArg(tab.lastCollation),
       });
       const parsedResults = resultStrs.map(s => JSON.parse(s));
       setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, results: parsedResults } : t));
@@ -4632,7 +4684,7 @@ function Workspace() {
           pipeline: isAgg ? query.pipeline : '',
           skip: !isAgg && query.skip > 0 ? query.skip : null,
           limit: !isAgg && query.limit > 0 ? query.limit : null,
-          options,
+          options: { ...options, ...collationArg(query.collation) },
         });
         insertExportTasks([task]);
         handleOpenTasksTab();
@@ -4681,6 +4733,7 @@ function Workspace() {
       collection: tab.collection,
       filter: query?.kind === 'find' ? query.filter : '{}',
       pipeline: query?.kind === 'aggregate' ? query.pipeline : '',
+      ...collationArg(query?.collation),
     });
 
   const handlePreviewExport = async (
@@ -4706,7 +4759,7 @@ function Workspace() {
       sort: query?.kind === 'find' ? query.sort : '{}',
       projection: query?.kind === 'find' ? query.projection : '{}',
       pipeline: query?.kind === 'aggregate' ? query.pipeline : '',
-      options,
+      options: { ...options, ...collationArg(query?.collation) },
     });
   };
 
@@ -4729,13 +4782,14 @@ function Workspace() {
   // Seed the Export view's editable Filtered card from the source tab's last run.
   const buildFilteredExportSeed = (tab: QueryTab | null): FilteredExportSeed => {
     if (tab?.lastAggregate) {
-      return { kind: 'aggregate', pipeline: JSON.stringify(tab.lastAggregate, null, 2) };
+      return { kind: 'aggregate', pipeline: JSON.stringify(tab.lastAggregate, null, 2), collation: tab.lastCollation };
     }
     return {
       kind: 'find',
       filter: tab?.lastQuery?.filter || '{}',
       sort: tab?.lastQuery?.sort || '{}',
       projection: tab?.lastQuery?.projection || '{}',
+      collation: tab?.lastCollation,
       matchCount: typeof tab?.totalCount === 'number' ? tab.totalCount : null,
     };
   };
@@ -4852,9 +4906,17 @@ function Workspace() {
 
   // M7: bulk operations on a collection tab's current query filter.
   const bulkFilter = (tab: QueryTab) => tab.lastQuery?.filter?.trim() || '{}';
+  // ponytail: after a pipeline ran, the earlier find's collation is gone, so a
+  // bulk write there compares exactly. Its confirmation counts and says the
+  // same; keep one collation per query if that turns out to surprise.
+  const bulkCollation = (tab: QueryTab) => (tab.lastAggregate ? undefined : tab.lastCollation);
   const isEmptyFilterStr = (f: string) => {
     try { return Object.keys(JSON.parse(f)).length === 0; } catch { return false; }
   };
+  const describeFilter = (filter: string, collation?: Collation) =>
+    collation && !isEmptyFilterStr(filter)
+      ? t('documents:collation.filterWith', { filter, summary: collationSummary(collation) })
+      : filter;
   // Each action gets its own complete-sentence catalog key
   // (documents:dataGrid.dialogs.<action>.body), interpolated with count/filter,
   // rather than splicing an English verb phrase (e.g. 'Delete', 'Apply this
@@ -4863,11 +4925,12 @@ function Workspace() {
   // German no matter how the fragments are translated. The "affects ALL"
   // warning is a separate, independent sentence appended after a blank line
   // (not glued mid-sentence), so it's safe to keep as its own shared key.
-  const bulkConfirmMessage = (action: 'delete' | 'update', count: number, filter: string) => {
+  const bulkConfirmMessage = (action: 'delete' | 'update', count: number, rawFilter: string, collation?: Collation) => {
+    const filter = describeFilter(rawFilter, collation);
     const base = action === 'delete'
       ? t('documents:dataGrid.dialogs.deleteMany.body', { count, filter })
       : t('documents:dataGrid.dialogs.updateMany.body', { count, filter });
-    return isEmptyFilterStr(filter)
+    return isEmptyFilterStr(rawFilter)
       ? `${base}${t('documents:dataGrid.dialogs.bulkAllWarning', { count })}`
       : base;
   };
@@ -4875,6 +4938,7 @@ function Workspace() {
   const handleDeleteMany = async (tab: QueryTab) => {
     if (tab.type !== 'collection') return;
     const filter = bulkFilter(tab);
+    const collation = bulkCollation(tab);
     // #188 Task 3: on a confirm_destructive connection, delete_many requires
     // a typed-name match before `confirmed: true` is sent — see
     // `confirmByTypedName`'s doc comment. Read from `activeConnections`
@@ -4890,6 +4954,7 @@ function Workspace() {
         database: tab.db,
         collection: tab.collection,
         filter,
+        ...collationArg(collation),
       });
       let confirmed = false;
       if (mode === 'confirm_destructive') {
@@ -4899,14 +4964,14 @@ function Workspace() {
           // Raw collection name — compared verbatim against the user's
           // typed input by confirmByTypedName, never a translated string.
           expectedName: tab.collection,
-          message: `${bulkConfirmMessage('delete', count, filter)}${t('documents:dataGrid.dialogs.typeCollectionNameSuffix')}`,
+          message: `${bulkConfirmMessage('delete', count, filter, collation)}${t('documents:dataGrid.dialogs.typeCollectionNameSuffix')}`,
         }, t);
         if (!ok) return;
         confirmed = true;
       } else if (
         !(await confirm({
           title: t('documents:dataGrid.dialogs.deleteMany.title'),
-          message: bulkConfirmMessage('delete', count, filter),
+          message: bulkConfirmMessage('delete', count, filter, collation),
           confirmLabel: t('documents:dataGrid.dialogs.deleteMany.confirmLabel'),
           destructive: true,
         }))
@@ -4919,6 +4984,7 @@ function Workspace() {
         collection: tab.collection,
         filter,
         confirmed,
+        ...collationArg(collation),
       });
       // Listed without its documents: there could be any number of them.
       await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
@@ -4940,19 +5006,21 @@ function Workspace() {
   // filter and the count, so submitting it is the confirmation. It belongs to
   // the tab it was opened from and shows only while that tab does, since it
   // does not name the collection it writes to (#550 review).
-  const [updateManyTarget, setUpdateManyTarget] = useState<{ tab: QueryTab; filter: string; count: number; openedAt: number } | null>(null);
+  const [updateManyTarget, setUpdateManyTarget] = useState<{ tab: QueryTab; filter: string; collation?: Collation; count: number; openedAt: number } | null>(null);
 
   const handleUpdateMany = async (tab: QueryTab) => {
     if (tab.type !== 'collection') return;
     const filter = bulkFilter(tab);
+    const collation = bulkCollation(tab);
     try {
       const count = await invoke<number>('count_documents', {
         id: tab.connectionId,
         database: tab.db,
         collection: tab.collection,
         filter,
+        ...collationArg(collation),
       });
-      setUpdateManyTarget({ tab, filter, count, openedAt: Date.now() });
+      setUpdateManyTarget({ tab, filter, collation, count, openedAt: Date.now() });
     } catch (err: any) {
       toast(t('toast.updateFailed', { detail: err?.message || err }), 'error');
     }
@@ -4961,7 +5029,7 @@ function Workspace() {
   /** `update` is Extended JSON from UpdateManyModal. */
   const runUpdateMany = async (update: string) => {
     if (!updateManyTarget) return;
-    const { tab, filter, count } = updateManyTarget;
+    const { tab, filter, collation, count } = updateManyTarget;
     setUpdateManyTarget(null);
     // #188 Task 3: see handleDeleteMany's comment on this same lookup.
     const mode = activeConnections.find((c) => c.id === tab.connectionId)?.mode ?? 'normal';
@@ -4974,7 +5042,7 @@ function Workspace() {
           // Raw collection name — compared verbatim against the user's
           // typed input by confirmByTypedName, never a translated string.
           expectedName: tab.collection,
-          message: `${bulkConfirmMessage('update', count, filter)}${t('documents:dataGrid.dialogs.typeCollectionNameSuffix')}`,
+          message: `${bulkConfirmMessage('update', count, filter, collation)}${t('documents:dataGrid.dialogs.typeCollectionNameSuffix')}`,
         }, t);
         if (!ok) return;
         confirmed = true;
@@ -4995,6 +5063,7 @@ function Workspace() {
           filter,
           update,
           confirmed,
+          ...collationArg(collation),
         }).finally(() => writeLanded(written));
         // As Delete Many is.
         await recordWriteHistory(historyKeyFor(tab.connectionId), tab.db, tab.collection, {
@@ -5274,24 +5343,26 @@ function Workspace() {
     return modified;
   };
 
-  const handleExplainQuery = async (tab: QueryTab, filter: string): Promise<string> => {
+  const handleExplainQuery = async (tab: QueryTab, filter: string, collation?: Collation): Promise<string> => {
     const plan = await invoke<string>('explain_mql_query', {
       id: tab.connectionId,
       database: tab.db,
       collection: tab.collection,
-      filter
+      filter,
+      ...collationArg(collation),
     });
     setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, explainResult: plan } : t));
     return plan;
   };
 
   // M1: explain the full aggregation pipeline (not just its $match stage).
-  const handleExplainAggregate = async (tab: QueryTab, pipeline: string): Promise<string> => {
+  const handleExplainAggregate = async (tab: QueryTab, pipeline: string, collation?: Collation): Promise<string> => {
     const plan = await invoke<string>('explain_aggregate_query', {
       id: tab.connectionId,
       database: tab.db,
       collection: tab.collection,
-      pipeline
+      pipeline,
+      ...collationArg(collation),
     });
     setTabs(prev => prev.map(t => t.id === tab.id ? { ...t, explainResult: plan } : t));
     return plan;
@@ -5410,7 +5481,7 @@ function Workspace() {
               collectionName={tab.collection}
               initialBuilderState={
                 blankEmptyQueryFields(tabBuilderStateCache.current.get(tab.id))
-                ?? builderStateFromQueryTab(tab.lastQuery, tab.lastAggregate)
+                ?? builderStateFromQueryTab(tab.lastQuery, tab.lastAggregate, tab.lastCollation)
               }
               onBuilderStateChange={(state) => handleBuilderStateChange(tab.id, state)}
               pagerRequest={tab.pagerRequest}
@@ -5422,11 +5493,12 @@ function Workspace() {
               aiChatId={tabChatCache.current.get(tab.id)?.chatId}
               onAIChatIdChange={(chatId) => handleAIChatIdChange(tab.id, chatId)}
               onExecute={q => handleExecuteQuery(tab, q)}
-              onExecuteAggregate={isCommandBlocked(tab.connectionId, 'execute_aggregate') ? undefined : pipeline => handleExecuteAggregate(tab, pipeline)}
-              onPreviewAggregate={isCommandBlocked(tab.connectionId, 'execute_aggregate') ? undefined : pipeline => handlePreviewAggregate(tab, pipeline)}
+              onExecuteAggregate={isCommandBlocked(tab.connectionId, 'execute_aggregate') ? undefined : (pipeline, collation) => handleExecuteAggregate(tab, pipeline, collation)}
+              onPreviewAggregate={isCommandBlocked(tab.connectionId, 'execute_aggregate') ? undefined : (pipeline, collation) => handlePreviewAggregate(tab, pipeline, collation)}
               aggregateBlocked={isCommandBlocked(tab.connectionId, 'execute_aggregate')}
-              onExplain={filter => handleExplainQuery(tab, filter)}
-              onExplainAggregate={pipeline => handleExplainAggregate(tab, pipeline)}
+              collationBlocked={serverConnections.has(tab.connectionId)}
+              onExplain={(filter, collation) => handleExplainQuery(tab, filter, collation)}
+              onExplainAggregate={(pipeline, collation) => handleExplainAggregate(tab, pipeline, collation)}
               onOpenShell={isCommandBlocked(tab.connectionId, 'start_mongosh_session') ? undefined : (command) => handleOpenShell(tab.connectionId, tab.db, tab.collection, command)}
               onOpenExport={isCommandBlocked(tab.connectionId, 'start_collection_export') || isCommandBlocked(tab.connectionId, 'start_filtered_export') ? undefined : () => handleOpenExportTab(tab)}
               onImport={isCommandBlocked(tab.connectionId, 'start_import_task') ? undefined : () => handleImport(tab)}
@@ -5501,6 +5573,14 @@ function Workspace() {
             validationBlocked={isCommandBlocked(tab.connectionId, 'set_validator')}
           />
         )}
+        {tab.type === 'transaction' && (
+          <TransactionView
+            tabId={tab.id}
+            connectionId={tab.connectionId}
+            databaseName={tab.db}
+            connectionMode={activeConnections.find((c) => c.id === tab.connectionId)?.mode}
+          />
+        )}
         {tab.type === 'create-view' && (
           <CreateViewView
             connectionId={tab.connectionId}
@@ -5566,12 +5646,14 @@ function Workspace() {
               onExport={(format, scope, options, query) =>
                 handleExportForTab(sourceTab || tab, format, scope, options, query)
               }
-              onCountFilter={(filter) =>
+              collationBlocked={serverConnections.has(tab.connectionId)}
+              onCountFilter={(filter, collation) =>
                 invoke<number>('count_documents', {
                   id: tab.connectionId,
                   database: tab.db,
                   collection: tab.collection,
                   filter,
+                  ...collationArg(collation),
                 })
               }
               onOpenTasks={handleOpenTasksTab}
@@ -5852,7 +5934,8 @@ function Workspace() {
           onOpenUsers={handleOpenUsersTab}
           onAnalyzeSchema={handleOpenSchemaTab}
           onEditValidation={handleOpenValidationTab}
-          onCreateView={handleOpenCreateViewTab}
+          onCreateView={(connectionId, db) => handleOpenDatabaseTab('create-view', connectionId, db)}
+          onNewTransaction={(connectionId, db) => handleOpenDatabaseTab('transaction', connectionId, db)}
           onOpenGridfs={handleOpenGridfsTab}
           onOpenDump={handleOpenDumpTab}
           onOpenRestore={handleOpenRestoreTab}
@@ -5977,7 +6060,7 @@ function Workspace() {
             // A fresh draft per Update Many; hiding it on another tab keeps the draft.
             key={updateManyTarget?.openedAt ?? 'none'}
             isOpen={updateManyTarget !== null && updateManyTarget.tab.id === activeTab?.id}
-            filter={updateManyTarget?.filter ?? '{}'}
+            filter={describeFilter(updateManyTarget?.filter ?? '{}', updateManyTarget?.collation)}
             count={updateManyTarget?.count ?? 0}
             onClose={() => setUpdateManyTarget(null)}
             onSubmit={runUpdateMany}

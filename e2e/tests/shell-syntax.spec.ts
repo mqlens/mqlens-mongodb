@@ -36,11 +36,13 @@ test.describe('Shell syntax in the query bar', () => {
     expect(await runFilter(app, page, '{ email: /alice@example\\.com/ }')).toContain('alice@example');
     expect(await runFilter(app, page, '{ visits: -9007199254740993 }')).toContain('-9007199254740993');
     expect(await runFilter(app, page, '{ visits: 9007199254740993 /* all time */ }')).toContain('9007199254740993');
+    // The field keeps line breaks (#260), so a line comment ends where its line does.
+    expect(JSON.parse(await runFilter(app, page, '{ tier: "Premium" // premium only\n}'))).toEqual({ tier: 'Premium' });
   });
 
   test('marks text it cannot read, a line comment, and a regex flag MongoDB does not have', async ({ app, page }) => {
     await openCustomers(app, page);
-    for (const text of ['{ tier: “Premium }', '{ email: /alice }', '{ tier: "Premium" // premium only\n}', 'name: /Alice/y']) {
+    for (const text of ['{ tier: “Premium }', '{ email: /alice }', '{ tier: "Premium" // premium only }', 'name: /Alice/y']) {
       await setEditorText(page, filterInput(page), text);
       await expect(view(page).getByTestId('query-invalid-badge')).toBeVisible();
       await expect(runButton(page)).toBeDisabled();

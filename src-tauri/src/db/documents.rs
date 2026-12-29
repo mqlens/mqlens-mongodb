@@ -1,9 +1,11 @@
 //! Document mutation and import operations.
 
+use crate::db::collation::collation_for;
 use crate::limits::{IMPORT_BATCH_SIZE, MAX_IMPORT_DOCS};
 use crate::write_guard::{guard_writable, WriteOp};
 use crate::{connection_is_mock, require_real_client, AppState};
 
+use mongodb::action::Action;
 use mongodb::bson::Document;
 use std::collections::HashMap;
 use std::future::IntoFuture;
@@ -295,8 +297,23 @@ pub async fn delete_many_impl(
     filter: &str,
     confirmed: bool,
 ) -> Result<u64, String> {
+    delete_many_collated(state, id, database, collection, filter, confirmed, None).await
+}
+
+/// [`delete_many_impl`], comparing strings as `collation` (JSON) does.
+#[allow(clippy::too_many_arguments)]
+pub async fn delete_many_collated(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    filter: &str,
+    confirmed: bool,
+    collation: Option<&str>,
+) -> Result<u64, String> {
+    let collated = collation.map(|c| format!("{{\"filter\":{filter},\"collation\":{c}}}"));
     let started = std::time::Instant::now();
-    let result = delete_many_inner(state, id, database, collection, filter, confirmed).await;
+    let result = delete_many_inner(state, id, database, collection, filter, confirmed, collation).await;
     crate::audit::maybe_record_result(
         state,
         Some(id),
@@ -307,7 +324,7 @@ pub async fn delete_many_impl(
         None,
         started,
         &format!("deleteMany {database}.{collection}"),
-        Some(filter),
+        Some(collated.as_deref().unwrap_or(filter)),
         &result,
     );
     result
@@ -320,8 +337,10 @@ async fn delete_many_inner(
     collection: &str,
     filter: &str,
     confirmed: bool,
+    collation: Option<&str>,
 ) -> Result<u64, String> {
     guard_writable(state, id, WriteOp::DeleteMany, confirmed)?;
+    let collation = collation_for(state, id, collation)?;
 
     let filter_doc = json_to_bson_document(filter)?;
     if connection_is_mock(state, id)? {
@@ -338,6 +357,7 @@ async fn delete_many_inner(
         .database(database)
         .collection::<mongodb::bson::Document>(collection)
         .delete_many(filter_doc)
+        .optional(collation, |delete, c| delete.collation(c))
         .await
         .map_err(|e| format!("Failed to delete documents: {}", e))?;
     Ok(res.deleted_count)
@@ -352,10 +372,28 @@ pub async fn update_many_impl(
     update: &str,
     confirmed: bool,
 ) -> Result<u64, String> {
+    update_many_collated(state, id, database, collection, filter, update, confirmed, None).await
+}
+
+/// [`update_many_impl`], comparing strings as `collation` (JSON) does.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_many_collated(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    filter: &str,
+    update: &str,
+    confirmed: bool,
+    collation: Option<&str>,
+) -> Result<u64, String> {
     let started = std::time::Instant::now();
-    let args = format!("{{\"filter\":{filter},\"update\":{update}}}");
+    let args = match collation {
+        Some(c) => format!("{{\"filter\":{filter},\"update\":{update},\"collation\":{c}}}"),
+        None => format!("{{\"filter\":{filter},\"update\":{update}}}"),
+    };
     let result =
-        update_many_inner(state, id, database, collection, filter, update, confirmed).await;
+        update_many_inner(state, id, database, collection, filter, update, confirmed, collation).await;
     crate::audit::maybe_record_result(
         state,
         Some(id),
@@ -372,22 +410,11 @@ pub async fn update_many_impl(
     result
 }
 
-async fn update_many_inner(
-    state: &AppState,
-    id: &str,
-    database: &str,
-    collection: &str,
-    filter: &str,
-    update: &str,
-    confirmed: bool,
-) -> Result<u64, String> {
-    guard_writable(state, id, WriteOp::UpdateMany, confirmed)?;
-
-    use mongodb::options::UpdateModifications;
-    let filter_doc = json_to_bson_document(filter)?;
+/// An update for many documents: operators, or a pipeline of them. Never a replacement.
+pub(crate) fn parse_update(update: &str) -> Result<mongodb::options::UpdateModifications, String> {
     // A top-level array is an aggregation-pipeline update, as in mongosh: one
     // operator per stage. Never a replacement.
-    let update_mods: UpdateModifications = if update.trim_start().starts_with('[') {
+    if update.trim_start().starts_with('[') {
         let stages = parse_json_array_docs(update)?;
         if stages.is_empty()
             || !stages
@@ -399,7 +426,7 @@ async fn update_many_inner(
                     .to_string(),
             );
         }
-        stages.into()
+        Ok(stages.into())
     } else {
         let update_doc = json_to_bson_document(update)?;
         // Require an operator-keyed update ({ "$set": … }); reject bare replacements
@@ -409,8 +436,26 @@ async fn update_many_inner(
                 "Update must use operators like $set (e.g. { \"$set\": { … } })".to_string(),
             );
         }
-        update_doc.into()
-    };
+        Ok(update_doc.into())
+    }
+}
+
+async fn update_many_inner(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    filter: &str,
+    update: &str,
+    confirmed: bool,
+    collation: Option<&str>,
+) -> Result<u64, String> {
+    guard_writable(state, id, WriteOp::UpdateMany, confirmed)?;
+    let collation = collation_for(state, id, collation)?;
+
+    use mongodb::options::UpdateModifications;
+    let filter_doc = json_to_bson_document(filter)?;
+    let update_mods = parse_update(update)?;
     if connection_is_mock(state, id)? {
         return Ok(0); // mock connections don't persist updates
     }
@@ -430,6 +475,7 @@ async fn update_many_inner(
         .database(database)
         .collection::<mongodb::bson::Document>(collection)
         .update_many(filter_doc, update_mods)
+        .optional(collation, |update, c| update.collation(c))
         .await
         .map_err(|e| format!("Failed to update documents: {}", e))?;
     Ok(res.modified_count)
@@ -1909,6 +1955,7 @@ pub(crate) async fn write_imported_docs(
 // path the shipping import pipeline actually uses. See db/import.rs's `csv_*`
 // tests. validate_csv_import_options is a pure helper with no ImportReader
 // equivalent, so its test stays here.
+
 #[cfg(test)]
 #[allow(clippy::field_reassign_with_default)]
 mod csv_import_tests {

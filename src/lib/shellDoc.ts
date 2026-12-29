@@ -67,6 +67,9 @@ function ctorToEjson(name: string, arg: string): string {
   const trimmed = arg.trim();
   const m = trimmed.match(/^(['"])([\s\S]*)\1$/);
   const inner = m ? m[2] : trimmed;
+  // Without an argument, mongosh makes a new id or takes the current time.
+  if (!trimmed && name === 'ObjectId') return JSON.stringify({ $oid: new ObjectId().toHexString() });
+  if (!trimmed && (name === 'ISODate' || name === 'Date')) return JSON.stringify({ $date: new Date().toISOString() });
   switch (name) {
     case 'ObjectId': return JSON.stringify({ $oid: inner });
     case 'ISODate':

@@ -46,15 +46,18 @@ pub mod biometric;
 pub mod oidc;
 pub mod oidc_login;
 pub mod oidc_cache;
-pub use db::aggregate::{execute_aggregate_impl, explain_aggregate_query_impl};
+pub use db::aggregate::{
+    execute_aggregate_collated, execute_aggregate_impl, explain_aggregate_query_collated,
+    explain_aggregate_query_impl,
+};
 pub use db::ddl::{
     create_collection_impl, create_view_impl, drop_collection_impl, drop_database_impl,
     rename_collection_impl, rename_database_impl, DatabaseRenameResult, CollectionValidation,
     get_collection_options_impl, set_validator_impl,
 };
 pub use db::documents::{
-    delete_document_impl, delete_many_impl, import_documents_impl, insert_document_impl,
-    json_to_bson_document, parse_json_array_docs, update_document_impl, update_many_impl,
+    delete_document_impl, delete_many_collated, delete_many_impl, import_documents_impl, insert_document_impl,
+    json_to_bson_document, parse_json_array_docs, update_document_impl, update_many_collated, update_many_impl,
     ImportResult,
 };
 pub use db::export::{
@@ -75,7 +78,10 @@ pub use db::metadata::{
     list_indexes_impl,
 };
 pub use db::stats::{db_stats_impl, coll_stats_impl, index_stats_impl};
-pub use db::query::{count_documents_impl, execute_mql_query_impl, explain_mql_query_impl};
+pub use db::query::{
+    count_documents_collated, count_documents_impl, execute_mql_query_collated,
+    execute_mql_query_impl, explain_mql_query_collated, explain_mql_query_impl,
+};
 pub use db::schema::{analyze_schema_impl, infer_schema, FieldStat, SchemaReport, TypeCount};
 pub use db::users::{
     create_role_impl, create_user_impl, drop_role_impl, drop_user_impl, grant_roles_impl,
@@ -948,10 +954,10 @@ pub(crate) async fn connect_db_with_login(
     // login is registered here instead.
     let _login = match early_login {
         Some(registration) => {
-            oidc_login::attach_human_login(&mut client_options, login, session)?;
+            oidc_login::attach_human_login(&mut client_options, login, session.clone())?;
             Some(registration)
         }
-        None => oidc_login::prepare_human_login(&mut client_options, &state.oidc_sessions, login, session)?,
+        None => oidc_login::prepare_human_login(&mut client_options, &state.oidc_sessions, login, session.clone())?,
     };
 
     let client = driver_client::new_client(client_options)
@@ -979,9 +985,12 @@ pub(crate) async fn connect_db_with_login(
         conn_uris.insert(connection_id.clone(), normalized_uri.clone());
     }
     // Only a connection that actually logs in with MONGODB-OIDC (it holds a
-    // registration) and whose profile sends the ID token.
-    if _login.is_some() && sends_id_token {
-        state.conn_oidc_id_token.lock_safe()?.insert(connection_id.clone());
+    // registration), and for the shell's flag, whose profile sends the ID token.
+    if _login.is_some() {
+        state.conn_oidc_sessions.lock_safe()?.insert(connection_id.clone(), session);
+        if sends_id_token {
+            state.conn_oidc_id_token.lock_safe()?.insert(connection_id.clone());
+        }
     }
     if let Some(t) = tunnel {
         let mut tunnels = state.ssh_tunnels.lock_safe()?;
@@ -1022,6 +1031,7 @@ pub async fn disconnect_db_impl(state: &AppState, id: &str) -> Result<(), String
         conn_uris.remove(id);
     }
     state.conn_oidc_id_token.lock_safe()?.remove(id);
+    state.conn_oidc_sessions.lock_safe()?.remove(id);
     // Tear down the SSH tunnel (if any) — dropping SshTunnel aborts its accept loop.
     {
         let mut tunnels = state.ssh_tunnels.lock_safe()?;
@@ -2947,8 +2957,9 @@ async fn execute_mql_query(
     projection: Option<String>,
     limit: i64,
     skip: i64,
+    collation: Option<String>,
 ) -> Result<Vec<String>, String> {
-    execute_mql_query_impl(
+    execute_mql_query_collated(
         &state,
         &id,
         &database,
@@ -2958,6 +2969,7 @@ async fn execute_mql_query(
         projection.as_deref().unwrap_or("{}"),
         limit,
         skip,
+        collation.as_deref(),
     )
     .await
 }
@@ -2983,8 +2995,9 @@ async fn count_documents(
     database: String,
     collection: String,
     filter: String,
+    collation: Option<String>,
 ) -> Result<u64, String> {
-    count_documents_impl(&state, &id, &database, &collection, &filter).await
+    count_documents_collated(&state, &id, &database, &collection, &filter, collation.as_deref()).await
 }
 
 #[tauri::command]
@@ -3044,8 +3057,9 @@ async fn sample_export_fields(
     collection: String,
     filter: String,
     pipeline: String,
+    collation: Option<String>,
 ) -> Result<Vec<String>, String> {
-    sample_export_fields_impl(&state, &id, &database, &collection, &filter, &pipeline).await
+    sample_export_fields_impl(&state, &id, &database, &collection, &filter, &pipeline, collation.as_deref()).await
 }
 
 #[tauri::command]
@@ -3175,8 +3189,9 @@ async fn execute_aggregate(
     // #188 review Fix 1: only matters when `pipeline` carries a $out/$merge
     // stage — see `execute_aggregate_impl`'s doc comment.
     confirmed: Option<bool>,
+    collation: Option<String>,
 ) -> Result<Vec<String>, String> {
-    execute_aggregate_impl(&state, &id, &database, &collection, &pipeline, confirmed.unwrap_or(false)).await
+    execute_aggregate_collated(&state, &id, &database, &collection, &pipeline, confirmed.unwrap_or(false), collation.as_deref()).await
 }
 
 #[tauri::command]
@@ -3294,8 +3309,9 @@ async fn explain_mql_query(
     database: String,
     collection: String,
     filter: String,
+    collation: Option<String>,
 ) -> Result<String, String> {
-    explain_mql_query_impl(&state, &id, &database, &collection, &filter).await
+    explain_mql_query_collated(&state, &id, &database, &collection, &filter, collation.as_deref()).await
 }
 
 #[tauri::command]
@@ -3305,8 +3321,9 @@ async fn explain_aggregate_query(
     database: String,
     collection: String,
     pipeline: String,
+    collation: Option<String>,
 ) -> Result<String, String> {
-    explain_aggregate_query_impl(&state, &id, &database, &collection, &pipeline).await
+    explain_aggregate_query_collated(&state, &id, &database, &collection, &pipeline, collation.as_deref()).await
 }
 
 #[tauri::command]
@@ -3429,6 +3446,17 @@ async fn delete_document(
 }
 
 #[tauri::command]
+async fn run_transaction(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    ops: Vec<db::transaction::TransactionOp>,
+    commit: bool,
+    confirmed: Option<bool>,
+) -> Result<db::transaction::TransactionResult, String> {
+    db::transaction::run_transaction_impl(&state, &id, ops, commit, confirmed.unwrap_or(false)).await
+}
+
+#[tauri::command]
 async fn delete_many(
     state: tauri::State<'_, AppState>,
     id: String,
@@ -3441,8 +3469,9 @@ async fn delete_many(
     // `_confirm` for that pattern) so an omitted key defaults to `false`
     // rather than the IPC layer rejecting the call outright.
     confirmed: Option<bool>,
+    collation: Option<String>,
 ) -> Result<u64, String> {
-    delete_many_impl(&state, &id, &database, &collection, &filter, confirmed.unwrap_or(false)).await
+    delete_many_collated(&state, &id, &database, &collection, &filter, confirmed.unwrap_or(false), collation.as_deref()).await
 }
 
 #[tauri::command]
@@ -3454,8 +3483,9 @@ async fn update_many(
     filter: String,
     update: String,
     confirmed: Option<bool>,
+    collation: Option<String>,
 ) -> Result<u64, String> {
-    update_many_impl(&state, &id, &database, &collection, &filter, &update, confirmed.unwrap_or(false)).await
+    update_many_collated(&state, &id, &database, &collection, &filter, &update, confirmed.unwrap_or(false), collation.as_deref()).await
 }
 
 #[tauri::command]
@@ -4857,6 +4887,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             log_frontend_error,
             map_tiles::map_tile,
+            run_transaction,
             connect_db,
             cancel_oidc_login,
             forget_oidc_login,
@@ -4974,6 +5005,7 @@ pub fn run() {
             server_connect,
             connections::test_connection_uri,
             discover::discover_replica_set,
+            discover::find_local_mongodb,
             discover::resolve_srv_seed_list,
             load_app_settings,
             save_app_settings,

@@ -1,6 +1,7 @@
 //! Database-operation modules (split out of lib.rs).
 
 pub mod aggregate;
+pub(crate) mod collation;
 pub mod copy;
 pub mod ddl;
 pub mod documents;
@@ -14,6 +15,7 @@ pub mod query;
 pub mod schema;
 pub mod stats;
 pub mod tasks;
+pub mod transaction;
 pub mod users;
 pub mod version;
 

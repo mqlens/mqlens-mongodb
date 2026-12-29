@@ -1,9 +1,11 @@
 //! Aggregation pipelines: execute and explain. Real-connection-only.
 
+use crate::db::collation::{add_collation, collation_for};
 use crate::limits::MAX_AGGREGATE_RESULTS;
 use crate::state::LockExt;
 use crate::write_guard::{guard_writable, stage_is_disallowed, WriteOp};
 use crate::AppState;
+use mongodb::action::Action;
 
 /// #188 security review Fix 1 (CRITICAL): `$out`/`$merge` stages write the
 /// pipeline's output into a collection — `$out` replaces it outright,
@@ -24,8 +26,22 @@ pub async fn execute_aggregate_impl(
     pipeline: &str,
     confirmed: bool,
 ) -> Result<Vec<String>, String> {
+    execute_aggregate_collated(state, id, database, collection, pipeline, confirmed, None).await
+}
+
+/// [`execute_aggregate_impl`], comparing strings as `collation` (JSON) does.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_aggregate_collated(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    pipeline: &str,
+    confirmed: bool,
+    collation: Option<&str>,
+) -> Result<Vec<String>, String> {
     let started = std::time::Instant::now();
-    let result = execute_aggregate_inner(state, id, database, collection, pipeline, confirmed).await;
+    let result = execute_aggregate_inner(state, id, database, collection, pipeline, confirmed, collation).await;
     let has_write_stage = serde_json::from_str::<serde_json::Value>(pipeline)
         .ok()
         .and_then(|v| v.as_array().cloned())
@@ -70,7 +86,9 @@ async fn execute_aggregate_inner(
     collection: &str,
     pipeline: &str,
     confirmed: bool,
+    collation: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    let collation = collation_for(state, id, collation)?;
     // Parse and validate the pipeline (a JSON array of stage documents) up front so a
     // malformed pipeline fails clearly regardless of the connection type.
     let pipeline_val: serde_json::Value = if pipeline.trim().is_empty() {
@@ -126,6 +144,7 @@ async fn execute_aggregate_inner(
 
     let mut cursor = coll
         .aggregate(stages)
+        .optional(collation, |aggregate, c| aggregate.collation(c))
         .with_type::<mongodb::bson::RawDocumentBuf>()
         .await
         .map_err(|e| format!("Aggregation failed: {}", e))?;
@@ -155,8 +174,21 @@ pub async fn explain_aggregate_query_impl(
     collection: &str,
     pipeline: &str,
 ) -> Result<String, String> {
+    explain_aggregate_query_collated(state, id, database, collection, pipeline, None).await
+}
+
+/// [`explain_aggregate_query_impl`], comparing strings as `collation` (JSON) does.
+#[allow(clippy::too_many_arguments)]
+pub async fn explain_aggregate_query_collated(
+    state: &AppState,
+    id: &str,
+    database: &str,
+    collection: &str,
+    pipeline: &str,
+    collation: Option<&str>,
+) -> Result<String, String> {
     let started = std::time::Instant::now();
-    let result = explain_aggregate_query_impl_inner(state, id, database, collection, pipeline).await;
+    let result = explain_aggregate_query_impl_inner(state, id, database, collection, pipeline, collation).await;
     crate::audit::maybe_record_result(
         state,
         Some(id),
@@ -179,7 +211,9 @@ async fn explain_aggregate_query_impl_inner(
     database: &str,
     collection: &str,
     pipeline: &str,
+    collation: Option<&str>,
 ) -> Result<String, String> {
+    collation_for(state, id, collation)?;
     // Parse and validate the pipeline (a JSON array of stage documents) up front.
     let pipeline_val: serde_json::Value = if pipeline.trim().is_empty() {
         serde_json::Value::Array(Vec::new())
@@ -224,12 +258,14 @@ async fn explain_aggregate_query_impl_inner(
     };
 
     let db = client.database(database);
+    let mut aggregate = mongodb::bson::doc! {
+        "aggregate": collection,
+        "pipeline": stages,
+        "cursor": {}
+    };
+    add_collation(&mut aggregate, collation)?;
     let command = mongodb::bson::doc! {
-        "explain": {
-            "aggregate": collection,
-            "pipeline": stages,
-            "cursor": {}
-        },
+        "explain": aggregate,
         "verbosity": "executionStats"
     };
 

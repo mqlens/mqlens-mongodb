@@ -54,6 +54,62 @@ mod integration {
             .expect("seed insert_many");
     }
 
+    /// The main test server is a standalone; the test below runs the
+    /// transactions themselves, on the replica set at MQLENS_TEST_MONGO_REPLSET_URI.
+    #[tokio::test]
+    async fn it_transactions_say_what_they_need_real() {
+        use crate::db::transaction::{run_transaction_impl, TransactionOp};
+        let Some((state, id, db)) = connect().await else { return };
+        let hello = client_of(&state, &id).database("admin").run_command(doc! { "hello": 1 }).await.unwrap();
+        if crate::monitoring::classify_topology(&hello) == "standalone" {
+            let op = TransactionOp::Insert { database: db.clone(), collection: "a".into(), document: "{}".into() };
+            let err = run_transaction_impl(&state, &id, vec![op], true, false).await.unwrap_err();
+            assert_eq!(err, "Transactions need a replica set or a sharded cluster. This is a standalone server.");
+        }
+        cleanup(&state, &id, &db).await;
+    }
+
+    #[tokio::test]
+    async fn it_transaction_commits_all_or_nothing_real() {
+        use crate::db::transaction::{run_transaction_impl, OpResult, TransactionOp};
+        let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_REPLSET_URI") else { return };
+        let state = AppState::new();
+        let id = connect_db_impl(&state, &uri, None).await.expect("connect to the replica set");
+        let db = format!("mqlens_it_{}", uuid::Uuid::new_v4().simple());
+        seed(&state, &id, &db, "a", vec![doc! { "_id": 1, "n": 1 }, doc! { "_id": 2, "n": 1 }]).await;
+        seed(&state, &id, &db, "b", vec![doc! { "_id": 1 }]).await;
+        let insert = |key: i32| TransactionOp::Insert { database: db.clone(), collection: "b".into(), document: format!("{{\"_id\": {key}}}") };
+        let update = || TransactionOp::Update {
+            database: db.clone(), collection: "a".into(), filter: "{}".into(), update: "{\"$inc\": {\"n\": 1}}".into(), many: true,
+        };
+        let delete = || TransactionOp::Delete { database: db.clone(), collection: "a".into(), filter: "{\"_id\": 1}".into(), many: false };
+        let client = client_of(&state, &id);
+        let count = |coll: &'static str, filter: Document| {
+            let coll = client.database(&db).collection::<Document>(coll);
+            async move { coll.count_documents(filter).await.unwrap() }
+        };
+
+        // A test shows what would happen and changes nothing.
+        let tried = run_transaction_impl(&state, &id, vec![insert(2), update(), delete()], false, false).await.unwrap();
+        assert!(!tried.committed && tried.failed.is_none());
+        let expected = vec![OpResult { matched: 1, changed: 1 }, OpResult { matched: 2, changed: 2 }, OpResult { matched: 1, changed: 1 }];
+        assert_eq!(tried.results, expected);
+        assert_eq!((count("b", doc! {}).await, count("a", doc! { "n": 1 }).await), (1, 2));
+
+        // A failure at the end takes back what came before it.
+        let failed = run_transaction_impl(&state, &id, vec![update(), insert(1)], true, false).await.unwrap();
+        assert!(!failed.committed);
+        assert_eq!(failed.results.len(), 1);
+        assert_eq!(failed.failed.unwrap().index, 1);
+        assert_eq!(count("a", doc! { "n": 1 }).await, 2);
+
+        let done = run_transaction_impl(&state, &id, vec![insert(2), update(), delete()], true, false).await.unwrap();
+        assert!(done.committed);
+        assert_eq!(done.results, expected);
+        assert_eq!((count("b", doc! {}).await, count("a", doc! { "n": 2 }).await), (2, 1));
+        cleanup(&state, &id, &db).await;
+    }
+
     async fn cleanup(state: &AppState, id: &str, db: &str) {
         let _ = client_of(state, id).database(db).drop().await;
         let _ = disconnect_db_impl(state, id).await;
@@ -2170,6 +2226,61 @@ mod integration {
         drop_user_impl(&state, &id, &db, "app").await.unwrap();
         drop_role_impl(&state, &id, "admin", &role).await.unwrap();
         assert!(list_custom_roles_impl(&state, &id, "admin").await.unwrap().iter().all(|r| r.role != role));
+        cleanup(&state, &id, &db).await;
+    }
+
+    // Every read and bulk write over a filter compares strings as the chosen
+    // collation does, so the rows, their count and what a Delete Many removes
+    // are one set.
+    #[tokio::test]
+    async fn it_collation_applies_to_every_query_real() {
+        use crate::db::{aggregate::*, documents::*, query::*};
+        let Some((state, id, db)) = connect().await else {
+            return;
+        };
+        let docs = ["bob", "BOB", "Alice", "x10", "x9"].map(|n| doc! { "n": n });
+        seed(&state, &id, &db, "people", docs.to_vec()).await;
+        let c = Some(r#"{"locale":"en","strength":2,"numericOrdering":true}"#);
+        let bob = r#"{"n":"Bob"}"#;
+
+        let found = execute_mql_query_collated(&state, &id, &db, "people", bob, "{}", "{}", 10, 0, c);
+        assert_eq!(found.await.unwrap().len(), 2);
+        let plain = execute_mql_query_impl(&state, &id, &db, "people", bob, "{}", "{}", 10, 0);
+        assert_eq!(plain.await.unwrap().len(), 0);
+
+        let xs = r#"{"n":{"$regex":"^x"}}"#;
+        let sorted = execute_mql_query_collated(
+            &state, &id, &db, "people", xs, r#"{"n":1}"#, r#"{"_id":0}"#, 10, 0, c,
+        );
+        assert_eq!(sorted.await.unwrap(), [r#"{"n":"x9"}"#, r#"{"n":"x10"}"#]);
+
+        assert_eq!(count_documents_collated(&state, &id, &db, "people", bob, c).await.unwrap(), 2);
+        let pipeline = r#"[{"$match":{"n":"Bob"}}]"#;
+        let rows = execute_aggregate_collated(&state, &id, &db, "people", pipeline, false, c);
+        assert_eq!(rows.await.unwrap().len(), 2);
+
+        let plan = explain_mql_query_collated(&state, &id, &db, "people", bob, c).await.unwrap();
+        assert!(plan.contains(r#""strength": 2"#), "{plan}");
+        let plan = explain_aggregate_query_collated(&state, &id, &db, "people", pipeline, c);
+        let plan = plan.await.unwrap();
+        assert!(plan.contains(r#""strength": 2"#), "{plan}");
+
+        let sampled = crate::db::export::sample_export_fields_impl(&state, &id, &db, "people", bob, "", c);
+        assert!(sampled.await.unwrap().contains(&"n".to_string()));
+        let options = crate::db::export::options::ExportOptions {
+            collation: c.map(str::to_string),
+            ..Default::default()
+        };
+        let preview = crate::db::export::preview_export_impl(
+            &state, &id, &db, "people", "ndjson", bob, "{}", "{}", "", Some(options),
+        );
+        assert_eq!(preview.await.unwrap().lines().count(), 2);
+
+        let set = r#"{"$set":{"seen":true}}"#;
+        let updated = update_many_collated(&state, &id, &db, "people", bob, set, true, c);
+        assert_eq!(updated.await.unwrap(), 2);
+        let deleted = delete_many_collated(&state, &id, &db, "people", bob, true, c);
+        assert_eq!(deleted.await.unwrap(), 2);
         cleanup(&state, &id, &db).await;
     }
 }

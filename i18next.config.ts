@@ -72,6 +72,9 @@ import { defineConfig } from 'i18next-cli';
  * its two siblings at the end of the list: reached through `shellDocErrorKey`,
  * with its `{{flag}}` filled in from `shellDocErrorParams`. Any future
  * ShellDocErrorCode needs an entry here too, or extraction prunes it.
+ *
+ * `documents:collation.*` is read by option and choice in CollationControl.tsx
+ * via `` t(`collation.${option}.${choice}`) ``.
  */
 export default defineConfig({
   locales: ['en'],
@@ -85,7 +88,21 @@ export default defineConfig({
     // Fail loudly rather than inventing English copy from a key name.
     defaultValue: '',
     preservePatterns: [
+      'documents:collation.alternate.shifted',
+      'documents:collation.caseFirst.lower',
+      'documents:collation.caseFirst.upper',
+      'documents:collation.strength.1',
+      'documents:collation.strength.2',
+      'documents:collation.strength.3',
+      'documents:collation.strength.4',
+      'documents:collation.strength.5',
+      'documents:collation.backwards',
+      'documents:collation.caseLevel',
+      'documents:collation.numericOrdering',
       'common:appName',
+      // TransactionView labels an operation's text boxes by field name.
+      'admin:transactionView.document',
+      'admin:transactionView.filter',
       // WatchPanel renders an event's operation label with
       // `t(`watch.operations.${event.operationType}`)` — the server names the
       // operation, so the key is only ever a variable. The four the filter
@@ -164,6 +181,7 @@ export default defineConfig({
       // template literal keyed off runtime data, not a string literal the
       // extractor's static analysis can see.
       'shell:tools.errors.oidcUnsupportedByDatabaseTools',
+      'shell:tools.errors.oidcHostNotAllowed',
       'errors:conn.tlsNotTrusted',
       'errors:conn.tlsNotTrustedHint',
       'errors:conn.authFailed',

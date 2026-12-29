@@ -46,6 +46,7 @@ export type QueryTabType =
   | 'activity'
   | 'schema'
   | 'create-view'
+  | 'transaction'
   | 'gridfs'
   | 'monitoring'
   | 'users'
@@ -65,6 +66,7 @@ export interface PersistedTab {
   indexName?: string;
   lastQuery?: unknown;
   lastAggregate?: unknown;
+  lastCollation?: unknown;
   builderState?: unknown;
   documentEdit?: unknown;
 }
@@ -94,6 +96,7 @@ export interface PersistableTab {
   indexName?: string;
   lastQuery?: unknown;
   lastAggregate?: unknown;
+  lastCollation?: unknown;
   documentEdit?: unknown;
 }
 
@@ -139,6 +142,7 @@ export interface RestoredTab {
   explainResult: string | null;
   lastQuery?: unknown;
   lastAggregate?: unknown;
+  lastCollation?: unknown;
   documentEdit?: unknown;
 }
 
@@ -229,6 +233,7 @@ export function toPersistedTab(
       indexName: tab.indexName,
       lastQuery: tab.lastQuery,
       lastAggregate: tab.lastAggregate,
+      lastCollation: tab.lastCollation,
       builderState,
       documentEdit: carriedDocumentEdit(tab.documentEdit),
     };
@@ -247,6 +252,7 @@ export function toPersistedTab(
     indexName: tab.indexName,
     lastQuery: tab.lastQuery,
     lastAggregate: tab.lastAggregate,
+    lastCollation: tab.lastCollation,
     builderState,
     documentEdit: carriedDocumentEdit(tab.documentEdit),
   };
@@ -301,6 +307,7 @@ export function toDisconnectedSnapshot(
     explainResult: null,
     lastQuery: t.lastQuery,
     lastAggregate: t.lastAggregate,
+    lastCollation: t.lastCollation,
     // The other way a tab reaches a new window. "Detach to New Window" boots
     // the destination renderer through `workspace_get` and this function, not
     // through `materializeArrivingTab` — so leaving it out here discarded the
@@ -362,6 +369,7 @@ export function materializeArrivingTab(
       explainResult: null,
       lastQuery: tab.lastQuery,
       lastAggregate: tab.lastAggregate,
+      lastCollation: tab.lastCollation,
       // Carried through so a moved tab arrives with the text the user was
       // typing rather than an empty dialog (#326 review).
       documentEdit: tab.documentEdit,

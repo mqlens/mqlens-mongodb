@@ -196,6 +196,12 @@
     "selectCertificateTitle": "选择证书文件",
     "textFilter": "文本"
   },
+  "fix": {
+    "editCredentials": "编辑凭据",
+    "editServer": "编辑服务器",
+    "enableTls": "启用 TLS",
+    "useCaFile": "使用 CA 文件…"
+  },
   "folder": {
     "closeDialogAria": "关闭文件夹对话框",
     "delete": "删除文件夹",
@@ -366,6 +372,11 @@
     "tenant": "租户",
     "title": "MQLens Server",
     "url": "服务器 URL"
+  },
+  "local": {
+    "found": "本机正在运行 MongoDB",
+    "foundVersion": "本机正在运行 MongoDB {{version}}",
+    "signIn": "登录…"
   },
   "passwordPrompt": {
     "message": "此连接保存时未包含密码。密码仅用于本次连接，不会被保存。",

@@ -949,6 +949,25 @@ pub struct OidcSession {
     authorization_url: StdMutex<Option<String>>,
     sink: PhaseSink,
     cache: StdMutex<Option<Arc<crate::oidc_cache::TokenCache>>>,
+    held: StdMutex<Option<HeldLogin>>,
+    allowed_hosts: StdMutex<Vec<String>>,
+    /// Held while a flow runs, so the driver and `renew` never redeem the same
+    /// refresh token at once: an IdP that rotates them may revoke the login.
+    running: tokio::sync::Mutex<()>,
+}
+
+/// What the last successful login gave, and what renewing it takes. In memory
+/// only, and dropped with the connection.
+#[derive(Clone)]
+pub(crate) struct HeldLogin {
+    /// The token MongoDB was given: the access token, or the ID token when the
+    /// profile says so.
+    pub token: String,
+    pub expires: Option<std::time::Instant>,
+    pub refresh_token: Option<String>,
+    pub idp_info: Option<IdpServerInfo>,
+    pub http: reqwest::Client,
+    pub choice: TokenChoice,
 }
 
 impl OidcSession {
@@ -958,7 +977,43 @@ impl OidcSession {
             authorization_url: StdMutex::new(None),
             sink,
             cache: StdMutex::new(None),
+            held: StdMutex::new(None),
+            allowed_hosts: StdMutex::new(Vec::new()),
+            running: tokio::sync::Mutex::new(()),
         })
+    }
+
+    pub(crate) fn held(&self) -> Option<HeldLogin> {
+        self.held.lock().unwrap().clone()
+    }
+
+    pub(crate) fn hold(&self, login: HeldLogin) {
+        *self.held.lock().unwrap() = Some(login);
+    }
+
+    /// Whether the profile's allowed hosts let this login's token go to `host`,
+    /// decided as the driver decides it. Through an SSH tunnel the list is the
+    /// driver's defaults, the real host having been checked at connect.
+    pub(crate) fn admits(&self, host: &str) -> bool {
+        host_is_allowed(host, &self.allowed_hosts.lock().unwrap())
+    }
+
+    /// Get a fresh token with the refresh token, never with a browser. False
+    /// when there is nothing to renew with, or the IdP refuses. Finishes even if
+    /// the caller stops waiting: the IdP may have retired the old refresh token.
+    pub(crate) async fn renew(self: &Arc<Self>) -> bool {
+        let Some(held) = self.held().filter(|held| held.refresh_token.is_some()) else {
+            return false;
+        };
+        let context = CallbackContext::builder()
+            .version(1u32)
+            .timeout(Some(std::time::Instant::now() + IDP_REQUEST_TIMEOUT * 2))
+            .refresh_token(held.refresh_token)
+            .idp_info(held.idp_info)
+            .build();
+        let open: BrowserOpener = Arc::new(|_| Err(OidcError::BrowserLaunchFailed));
+        let flow = run_flow(context, self.clone(), open, held.http, held.choice);
+        tokio::spawn(flow).await.is_ok_and(|result| result.is_ok())
     }
 
     pub fn set_cache(&self, cache: Option<Arc<crate::oidc_cache::TokenCache>>) {
@@ -1027,7 +1082,7 @@ async fn wait_for_deadline(deadline: Option<std::time::Instant>) {
 /// `Completed` alone, with no `WaitingForBrowser` — the whole point of the
 /// refresh grant is that no browser is ever involved.
 pub async fn run_flow(
-    ctx: CallbackContext,
+    mut ctx: CallbackContext,
     session: Arc<OidcSession>,
     open: BrowserOpener,
     http: reqwest::Client,
@@ -1047,9 +1102,31 @@ pub async fn run_flow(
     // discarded by a random tie-break. Losing arms drop the flow future, and
     // with it any bound `LoopbackListener`, whose `Drop` releases the port.
     let deadline = ctx.timeout;
+    let flow = async {
+        let _running = session.running.lock().await;
+        // The driver's refresh token may be one `renew` has since redeemed. With
+        // none from the driver, MongoDB refused what a refresh gave, and only a
+        // new login helps.
+        if ctx.refresh_token.is_some() {
+            ctx.refresh_token = session.held().and_then(|held| held.refresh_token).or(ctx.refresh_token);
+        }
+        let idp_info = ctx.idp_info.clone();
+        let result = run_flow_inner(ctx, &session, open, http.clone(), choice).await;
+        if let Ok((response, _)) = &result {
+            session.hold(HeldLogin {
+                token: response.access_token.clone(),
+                expires: response.expires,
+                refresh_token: response.refresh_token.clone(),
+                idp_info,
+                http,
+                choice,
+            });
+        }
+        result
+    };
     let result = tokio::select! {
         biased;
-        result = run_flow_inner(ctx, &session, open, http, choice) => result,
+        result = flow => result,
         _ = wait_for_deadline(deadline) => Err(OidcError::TimedOut),
         _ = wait_for_cancel(&session) => Err(OidcError::Cancelled),
     };
@@ -1214,6 +1291,7 @@ pub fn attach_human_callback(
         return;
     }
 
+    *session.allowed_hosts.lock().unwrap() = config.allowed_hosts.clone();
     if !config.allowed_hosts.is_empty() {
         let hosts: mongodb::bson::Array = config
             .allowed_hosts
@@ -2786,6 +2864,88 @@ mod tests {
             !phases.lock().unwrap().iter().any(|p| p == "WaitingForBrowser"),
             "refresh must not announce a browser wait"
         );
+    }
+
+    /// Dump and restore renew the login beside the driver (#432). An IdP that
+    /// rotates refresh tokens has then retired the one the driver still holds.
+    #[tokio::test]
+    async fn a_refresh_uses_the_sessions_latest_refresh_token_over_the_drivers_older_one() {
+        let idp = MockIdp::start();
+        let (session, _) = test_session();
+        let (opener, opened) = simulating_opener();
+        let run = |refresh| {
+            run_flow(context_for(&idp, refresh), session.clone(), opener.clone(), reqwest::Client::new(), TokenChoice::AccessToken)
+        };
+
+        run(Some("driver-token")).await.unwrap();
+        run(Some("driver-token")).await.unwrap();
+        assert_eq!(idp.last_token_request().unwrap().refresh_token.as_deref(), Some("test-refresh-token"));
+        assert!(opened.lock().unwrap().is_empty());
+
+        // The driver offers none once MongoDB refused what a refresh gave:
+        // only a new login helps then.
+        run(None).await.unwrap();
+        assert_eq!(opened.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn renewing_a_login_never_opens_the_browser() {
+        let idp = MockIdp::start();
+        let (session, _) = test_session();
+        assert!(!session.renew().await, "nothing to renew before a login");
+        let (opener, opened) = simulating_opener();
+        let response = run_flow(context_for(&idp, None), session.clone(), opener, reqwest::Client::new(), TokenChoice::AccessToken)
+            .await
+            .unwrap();
+        let held = session.held().expect("the login is held");
+        assert_eq!(held.token, response.access_token);
+        assert_eq!(held.expires, response.expires);
+
+        session.hold(HeldLogin { token: "old".into(), ..held });
+        assert!(session.renew().await);
+        assert_ne!(session.held().unwrap().token, "old");
+
+        idp.reject_refresh_tokens();
+        assert!(!session.renew().await);
+        assert_eq!(opened.lock().unwrap().len(), 1, "only the first login opened it");
+    }
+
+    /// Cancelling a dump drops whoever awaits the renewal. The IdP may have
+    /// retired the old refresh token by then, so the new one must still land.
+    #[tokio::test]
+    async fn a_renewal_nobody_waits_for_any_more_still_finishes() {
+        let idp = MockIdp::start();
+        let (session, _) = test_session();
+        let (opener, _) = simulating_opener();
+        run_flow(context_for(&idp, None), session.clone(), opener, reqwest::Client::new(), TokenChoice::AccessToken)
+            .await
+            .unwrap();
+        session.hold(HeldLogin { token: "old".into(), ..session.held().unwrap() });
+        idp.on_discovery(|| std::thread::sleep(std::time::Duration::from_millis(300)));
+
+        let given_up = tokio::time::timeout(std::time::Duration::from_millis(50), session.renew()).await;
+        assert!(given_up.is_err(), "the renewal was still running");
+
+        for _ in 0..100 {
+            if session.held().unwrap().token != "old" {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the renewal was dropped with its caller");
+    }
+
+    #[test]
+    fn a_session_admits_only_its_profiles_allowed_hosts() {
+        let (session, _) = test_session();
+        let mut options = ClientOptions::builder()
+            .credential(mongodb::options::Credential::builder().mechanism(AuthMechanism::MongoDbOidc).build())
+            .build();
+        let config = crate::connections::OidcProfileConfig { allowed_hosts: vec!["*.corp".into()], ..Default::default() };
+        attach_human_callback(&mut options, session.clone(), &config, recording_opener().0, reqwest::Client::new());
+
+        assert!(session.admits("db.corp:27017"));
+        assert!(!session.admits("localhost:27017"));
     }
 
     #[tokio::test]

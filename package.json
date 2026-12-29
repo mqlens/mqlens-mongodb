@@ -19,7 +19,7 @@
     "test:e2e:merge-coverage": "esbuild e2e/coverage-setup/merge-shards.ts --bundle --platform=node --format=esm --packages=external --outfile=coverage/merge-shards.mjs --log-level=warning && node coverage/merge-shards.mjs",
     "check:tauri-versions": "node scripts/check-tauri-versions.js",
     "coverage:frontend": "vitest run --coverage",
-    "coverage:backend": "cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only --ignore-filename-regex 'src-tauri/src/((lib|main)\\.rs|server/pb/)'",
+    "coverage:backend": "cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only --ignore-filename-regex 'src-tauri/src/((lib|main)\\.rs|server/pb/)|src-tauri/vendor/'",
     "coverage": "npm run coverage:frontend && npm run coverage:backend",
     "media:capture": "playwright test --config playwright.media.config.ts",
     "test:website": "playwright test --config playwright.website.config.ts"
