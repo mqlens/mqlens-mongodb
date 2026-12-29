@@ -213,6 +213,25 @@ async fn cancelling_a_connection_test_reports_the_cancelled_login_not_a_ping_err
     assert!(state.oidc_sessions.lock().unwrap().is_empty(), "a cancelled test leaves no login behind");
 }
 
+/// A dump or restore hands this connection's token to mongodump, which sends it
+/// as a machine login: the token at once, with no browser step (#432). The
+/// server must take the token that way too.
+async fn assert_the_held_token_signs_in(state: &AppState, id: &str, uri: &str) {
+    let session = state.conn_oidc_sessions.lock().unwrap().get(id).cloned().expect("the login is kept");
+    let token = session.held().expect("the token is held").token;
+    let mut options = ClientOptions::parse(uri).await.unwrap();
+    options.credential.as_mut().unwrap().oidc_callback = Callback::machine(move |_| {
+        let token = token.clone();
+        async move { Ok(IdpServerResponse::builder().access_token(token).build()) }.boxed()
+    });
+    mongodb::Client::with_options(options)
+        .unwrap()
+        .database("admin")
+        .run_command(doc! { "ping": 1 })
+        .await
+        .unwrap_or_else(|e| panic!("a machine login with the held token: {e}"));
+}
+
 /// `connect_db`'s path attaches the callback and keeps the authenticated
 /// client, and the login's entry is gone once connect returns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -242,6 +261,7 @@ async fn connecting_runs_the_login_and_keeps_the_authenticated_client() {
         !state.conn_oidc_id_token.lock().unwrap().contains(&id),
         "a login that sends the access token must not start mongosh with the ID-token flag"
     );
+    assert_the_held_token_signs_in(&state, &id, &uri).await;
 }
 
 /// Ruling 1's whole point: Connect has no channel, yet its login can be
@@ -638,6 +658,7 @@ async fn with_the_id_token_option_an_idp_whose_access_tokens_mongodb_refuses_sti
         state.conn_oidc_id_token.lock().unwrap().contains(&id),
         "the embedded shell on this connection must be told to send the ID token too"
     );
+    assert_the_held_token_signs_in(&state, &id, &uri).await;
 }
 
 /// (c) An ID token minted for another login (wrong nonce) is refused before

@@ -181,6 +181,9 @@ pub struct AppState {
     /// embedded shell runs its own login from the URI alone, which cannot
     /// carry that setting, so it is recorded here for mongosh's launch.
     pub conn_oidc_id_token: Mutex<HashSet<String>>,
+    /// The login of each live MONGODB-OIDC connection, for the Database Tools,
+    /// which cannot run a browser login of their own (#432).
+    pub(crate) conn_oidc_sessions: Mutex<HashMap<String, Arc<crate::oidc::OidcSession>>>,
     /// In-memory cache of the workspace.json document. `None` until the
     /// first `workspace_get`/`workspace_apply` call populates it (see
     /// `workspace::get_impl`/`workspace::apply_impl`).
@@ -270,6 +273,7 @@ impl AppState {
             server: Default::default(),
             conn_uris: Mutex::new(HashMap::new()),
             conn_oidc_id_token: Mutex::new(HashSet::new()),
+            conn_oidc_sessions: Mutex::new(HashMap::new()),
             workspace: Mutex::new(None),
             workspace_write_gen: Arc::new(AtomicU64::new(0)),
             namespaces: Mutex::new(Default::default()),

@@ -2,8 +2,6 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { describeToolTaskError } from '../describeToolTaskError';
 
-const FOLLOW_UP_ISSUE = 'https://github.com/mqlens/mqlens-mongodb/issues/432';
-
 describe('describeToolTaskError', () => {
   it('translates the Database Tools OIDC error key through the shell namespace', () => {
     const t = (key: string) =>
@@ -28,10 +26,10 @@ describe('describeToolTaskError', () => {
     expect(describeToolTaskError(undefined, t)).toBe(undefined);
   });
 
-  // The message points at the follow-up issue for browser login in the
-  // Database Tools, in every shipped language.
-  it.each(['en', 'de', 'zh-Hans'])('%s links the Database Tools OIDC follow-up issue', (lng) => {
+  // MQLens hands its login to the tools (#432), which only newer ones can read.
+  it.each(['en', 'de', 'zh-Hans'])('%s names the first Database Tools version that supports OIDC', (lng) => {
     const catalog = JSON.parse(readFileSync(`src/locales/${lng}/shell.json`, 'utf-8'));
-    expect(catalog.tools.errors.oidcUnsupportedByDatabaseTools).toContain(FOLLOW_UP_ISSUE);
+    expect(catalog.tools.errors.oidcUnsupportedByDatabaseTools).toContain('100.15.0');
+    expect(catalog.tools.errors.oidcHostNotAllowed).toBeTruthy();
   });
 });
