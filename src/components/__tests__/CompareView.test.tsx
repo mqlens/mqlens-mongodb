@@ -28,6 +28,7 @@ function Host({ mode }: { mode: 'normal' | 'confirm_destructive' }) {
         tasks={tasks}
         onTaskStarted={(one) => setTasks((all) => [...all, one])}
         onCancel={onCancel}
+        trackSync={(_, start) => start()}
       />
     </DialogProvider>
   );

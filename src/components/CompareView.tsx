@@ -20,6 +20,8 @@ interface CompareViewProps {
   tasks: ExportTaskInfo[];
   onTaskStarted: (task: ExportTaskInfo) => void;
   onCancel: (taskId: string) => void;
+  /** Starts a sync, and counts it as a write to `target` until it ends. */
+  trackSync: (target: { connectionId: string; db: string; collection: string }, start: () => Promise<ExportTaskInfo>) => Promise<ExportTaskInfo>;
 }
 
 type Kind = 'added' | 'changed' | 'removed';
@@ -48,7 +50,7 @@ const fieldClass =
  * The backend keeps the comparison and a sync names it, so what is written is
  * what was listed here.
  */
-export const CompareView: React.FC<CompareViewProps> = ({ connectionId, database, collection, connections, tasks, onTaskStarted, onCancel }) => {
+export const CompareView: React.FC<CompareViewProps> = ({ connectionId, database, collection, connections, tasks, onTaskStarted, onCancel, trackSync }) => {
   const { t } = useTranslation('transfer');
   const { confirm, prompt } = useDialogs();
   const listId = useId();
@@ -173,7 +175,9 @@ export const CompareView: React.FC<CompareViewProps> = ({ connectionId, database
       : await confirm({ title, message, confirmLabel: t('compareView.sync') });
     if (!agreed) return;
     try {
-      const started = await invoke<ExportTaskInfo>('start_sync', { taskId: compared, choice, confirmed: typed });
+      const started = await trackSync({ connectionId: target.id, db: target.database.trim(), collection: target.collection.trim() }, () =>
+        invoke<ExportTaskInfo>('start_sync', { taskId: compared, choice, confirmed: typed }),
+      );
       onTaskStarted(started);
       setSyncId(started.id);
     } catch (e) {

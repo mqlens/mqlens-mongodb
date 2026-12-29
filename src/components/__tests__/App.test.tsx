@@ -4542,6 +4542,53 @@ describe('App Component', () => {
       ).toHaveLength(1);
     });
 
+    it('counts a sync as a write to its target: no Undo over it, and the open rows are read again', async () => {
+      let tasks: any[] = [];
+      let n = 1;
+      const task = (id: string, status: string) => ({ id, kind: id, label: '', status, processed: 0, total: 0, message: '', createdAtMs: 0 });
+      mockInvoke.mockImplementation((cmd: string) => {
+        if (cmd === 'connection_list') return Promise.resolve([
+          { id: 'conn-1', profileId: 'p1', name: 'Orders', viaMcp: false },
+          { id: 'conn-2', profileId: 'p2', name: 'Backup', viaMcp: false },
+        ]);
+        if (cmd === 'execute_mql_query') return Promise.resolve([JSON.stringify({ _id: '1', name: `v${n}` })]);
+        if (cmd === 'update_document') return Promise.resolve(1);
+        if (cmd === 'list_export_tasks') return Promise.resolve(tasks);
+        if (cmd === 'start_compare') return Promise.resolve((tasks = [task('compare', 'completed')])[0]);
+        if (cmd === 'start_sync') return Promise.resolve((tasks = [task('sync', 'running')])[0]);
+        if (cmd === 'get_comparison') return Promise.resolve({ counts: { added: 0, changed: 1, removed: 0, identical: 0, truncated: false }, rows: [] });
+        return Promise.resolve([]);
+      });
+      const { act, fireEvent, waitFor } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      // Compared from the backup, so the open collection is what a sync writes to.
+      fireEvent.click(await screen.findByTestId('mock-compare-conn-2'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Compare' }));
+      const sync = await screen.findByRole('button', { name: 'Sync…' });
+      fireEvent.click(screen.getByTestId('select-collection-btn'));
+      expect(await screen.findByText(/"v1"/)).toBeInTheDocument();
+      fireEvent.click(sync);
+      fireEvent.click(await screen.findByTestId('dialog-confirm'));
+      await waitFor(() => expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === 'start_sync')).toHaveLength(1));
+      await act(async () => {});
+
+      const save = async (name: string) => {
+        fireEvent.click(screen.getAllByTestId('edit-doc-btn')[0]);
+        fireEvent.change(await screen.findByTestId('document-json-input'), { target: { value: JSON.stringify({ _id: '1', name }) } });
+        fireEvent.click(screen.getByTestId('document-save-btn'));
+        await waitFor(() => expect(screen.queryByTestId('document-json-input')).toBeNull());
+      };
+      await save('mine');
+      expect(await screen.findByText(/Document saved in customers/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+
+      n = 2;
+      tasks = [task('sync', 'completed')];
+      expect(await screen.findByText(/"v2"/, undefined, { timeout: 3000 })).toBeInTheDocument();
+      await save('later');
+      expect(await screen.findByRole('button', { name: 'Undo' })).toBeInTheDocument();
+    });
+
     it('offers no sample connection to compare with', async () => {
       mockInvoke.mockImplementation((cmd: string) =>
         Promise.resolve(cmd === 'connection_list' ? [

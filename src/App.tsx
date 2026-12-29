@@ -732,7 +732,7 @@ function Workspace() {
   // row as it was before the undo, so its own Undo would put back the wrong
   // values: it gets none.
   const undoInFlightRef = useRef(0);
-  // Each document write, and each Update Many on a collection, takes the next
+  // Each document write, and each Update Many on or sync into a collection, takes the next
   // number in a sequence when it lands on the server, failed or not (a failed
   // bulk update may have written part of it), and counts as out from when it
   // is sent until the grid is refreshed after it. Each tab keeps the number
@@ -748,7 +748,7 @@ function Workspace() {
   const pendingWritesRef = useRef(new Map<string, number>());
   const rowsLoadedAtRef = useRef(new Map<string, number>());
   const writesAtOpenRef = useRef(new Map<string, number | null>());
-  const bulkKey = (tab: QueryTab) => `${tab.connectionId}\u0000${tab.db}\u0000${tab.collection}`;
+  const bulkKey = (tab: Pick<QueryTab, 'connectionId' | 'db' | 'collection'>) => `${tab.connectionId}\u0000${tab.db}\u0000${tab.collection}`;
   const docKey = (tab: QueryTab, target: Record<string, any> | null | undefined) =>
     `${bulkKey(tab)}\u0000${JSON.stringify(target?._id)}`;
   const bump = (counts: Map<string, number>, key: string, by: number) => counts.set(key, (counts.get(key) ?? 0) + by);
@@ -4507,6 +4507,37 @@ function Workspace() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exportTasks]);
 
+  // The target of each sync still running. It counts as a write to all of the
+  // collection, as an Update Many does, from before it is sent until the open
+  // tabs are refreshed after it. One missing from the task list has ended too:
+  // finished tasks can be cleared.
+  const syncTargetsRef = useRef(new Map<string, Pick<QueryTab, 'connectionId' | 'db' | 'collection'>>());
+  const trackSync: React.ComponentProps<typeof CompareView>['trackSync'] = async (target, start) => {
+    const written = bulkKey(target);
+    undoTokensRef.current.retire();
+    beginWrite(written);
+    try {
+      await undoWriteRef.current;
+      const task = await start();
+      insertExportTasks([task]);
+      syncTargetsRef.current.set(task.id, target);
+      return task;
+    } catch (e) {
+      endWrite(written);
+      throw e;
+    }
+  };
+  useEffect(() => {
+    for (const [taskId, target] of syncTargetsRef.current) {
+      if (exportTasks.find((task) => task.id === taskId)?.status === 'running') continue;
+      syncTargetsRef.current.delete(taskId);
+      const written = bulkKey(target);
+      writeLanded(written);
+      void Promise.allSettled(collectionTabsMatching(tabsRef.current, target).map((tab) => refreshTabResults(tab))).then(() => endWrite(written));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exportTasks]);
+
   // Only the active tab's edit is rendered, so opening one no longer replaces
   // another tab's work — each tab keeps its own until it is saved or closed.
   // Replacing the whole object is what starts a new edit, so nothing has to
@@ -5609,6 +5640,7 @@ function Workspace() {
             tasks={exportTasks}
             onTaskStarted={(task) => insertExportTasks([task])}
             onCancel={(id) => void handleCancelTask(id)}
+            trackSync={trackSync}
           />
         )}
         {tab.type === 'validation' && (
