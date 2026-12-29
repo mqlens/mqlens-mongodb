@@ -63,6 +63,7 @@
     "methodLdap": "LDAP (PLAIN)",
     "methodNone": "Keine (Gastzugriff)",
     "methodOidc": "OIDC (Browser-Anmeldung)",
+    "methodPassword": "Benutzername und Passwort",
     "methodScram1": "SCRAM-SHA-1",
     "methodScram256": "SCRAM-SHA-256 (Standard)",
     "methodX509": "x.509-Clientzertifikat",
@@ -169,7 +170,8 @@
     "folderNameExists": "Ein Ordner mit diesem Namen existiert bereits",
     "folderNameRequired": "Ordnername ist erforderlich",
     "importFileEmpty": "Die Datei ist leer",
-    "importNoUriFound": "Keine mongodb:// oder mongodb+srv://-URI in der Datei gefunden"
+    "importNoUriFound": "Keine mongodb:// oder mongodb+srv://-URI in der Datei gefunden",
+    "uriNotRecognised": "Das ist keine MongoDB-Verbindungszeichenfolge. Eine solche beginnt mit mongodb:// oder mongodb+srv://."
   },
   "export": {
     "allDescription_one": "Exportiere {{count}} gespeicherte Verbindung als JSON (einschließlich Ordnerstruktur). Kompatibel mit dem MQLens-Import und Studio-3T-artigen Verbindungsdateien.",
@@ -228,6 +230,7 @@
     "discoverNoSsh": "Ermitteln ist über einen SSH-Tunnel nicht verfügbar, da er nur einen Host erreicht.",
     "discoverTitle": "Ein Mitglied nach dem Namen des Replica Sets und allen Mitgliedern fragen",
     "displayName": "Anzeigename",
+    "enterManually": "Angaben manuell eingeben",
     "folder": "Ordner",
     "hostList": "Hostliste",
     "hostListHostnameOnly": "(nur Hostname)",
@@ -240,6 +243,7 @@
     "noColor": "Keine Farbe",
     "parseIntoFields": "In Formularfelder übernehmen",
     "parseUriTitle": "Füllt die Felder in Server und Authentifizierung aus dieser URI, damit du sie bearbeiten kannst",
+    "pasteUriHelp": "MQLens verbindet sich genau mit dieser Zeichenfolge.",
     "pickCustomColor": "Eigene Farbe wählen",
     "removeMember": "{{host}} entfernen",
     "replicaSetName": "Replikatset-Name",
