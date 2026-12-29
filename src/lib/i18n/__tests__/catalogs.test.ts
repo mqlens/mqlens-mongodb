@@ -182,6 +182,11 @@ const ALLOWED_IDENTICAL_VALUES = new Set([
   // both languages.
   'transfer:compareView.collection', // Collection — MongoDB term, kept
   'transfer:compareView.filter', // Filter — the same word in German
+  'admin:transactionView.collection', // Collection — MongoDB term, kept
+  'admin:transactionView.commit', // Commit — the MongoDB transaction verb, kept
+  'admin:transactionView.filter', // Filter — the same word in German
+  'admin:transactionView.operation', // Operation — the same word in German
+  'admin:transactionView.unreadable', // "Operation {{number}}: {{message}}" — the same word plus interpolation
   'admin:monitoringView.title', // Monitoring — established German loanword for ops/infra monitoring
   'admin:monitoringView.tabs.opsCount_one', // " ({{count}})" — punctuation + interpolation only
   'admin:monitoringView.tabs.opsCount_other', // " ({{count}})" — punctuation + interpolation only

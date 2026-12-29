@@ -110,6 +110,19 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
+      # Transactions need a replica set, and `services:` can neither pass
+      # --replSet nor initiate one.
+      - name: Start a one-member replica set
+        run: |
+          docker run -d --name replset -p 27019:27019 mongo:7 --replSet rs0 --port 27019 --bind_ip_all
+          for _ in $(seq 30); do
+            docker exec replset mongosh --quiet --port 27019 --eval 'db.runCommand({ ping: 1 }).ok' && break
+            sleep 1
+          done
+          docker exec replset mongosh --quiet --port 27019 --eval '
+            rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "localhost:27019" }] });
+            while (!db.hello().isWritablePrimary) sleep(200);'
+          echo "MQLENS_TEST_MONGO_REPLSET_URI=mongodb://localhost:27019/?replicaSet=rs0" >> "$GITHUB_ENV"
       # The real MONGODB-OIDC handshake test (#430) needs Percona configured
       # with the test's mock IdP as an identity provider. That takes
       # `--setParameter` arguments and a TEST-ONLY CA installed before mongod
@@ -131,7 +144,7 @@ jobs:
         # The generated MQLens Server client (src/server/pb) is excluded: it is
         # produced by buf, not written here, and most of it is client methods a
         # given build never calls.
-        run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only --fail-under-lines 70 --ignore-filename-regex 'src-tauri/src/((lib|main)\.rs|server/pb/)'
+        run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only --fail-under-lines 70 --ignore-filename-regex 'src-tauri/src/((lib|main)\.rs|server/pb/)|src-tauri/vendor/'
       - name: Stop the MONGODB-OIDC Percona fixture
         if: always()
         run: bash scripts/oidc-percona-fixture.sh stop

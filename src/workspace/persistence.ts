@@ -46,6 +46,7 @@ export type QueryTabType =
   | 'activity'
   | 'schema'
   | 'create-view'
+  | 'transaction'
   | 'gridfs'
   | 'monitoring'
   | 'users'

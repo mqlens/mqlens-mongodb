@@ -34,6 +34,13 @@ describe('docToShell', () => {
 });
 
 describe('shellToEjson', () => {
+  it('makes a new id or date for a constructor without arguments, as mongosh does', () => {
+    const { _id, at, n } = JSON.parse(shellToEjson('{"_id": ObjectId(), "at": ISODate( ), "n": ObjectId("")}'));
+    expect(_id.$oid).toMatch(/^[0-9a-f]{24}$/);
+    expect(Date.now() - Date.parse(at.$date)).toBeLessThan(5000);
+    expect(n).toEqual({ $oid: '' });
+  });
+
   it('converts shell constructors back to Extended JSON', () => {
     const shell = '{\n  "_id": ObjectId("507f1f77bcf86cd799439011"),\n  "createdAt": ISODate("2025-01-04T00:00:00.000Z"),\n  "big": NumberLong("42"),\n  "price": NumberDecimal("12.50"),\n  "n": NumberInt(7)\n}';
     const parsed = JSON.parse(shellToEjson(shell));

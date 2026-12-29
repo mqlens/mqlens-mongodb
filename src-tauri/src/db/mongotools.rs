@@ -16,6 +16,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use uuid::Uuid;
 
 use crate::db::tasks::{fail_task, finish_task, now_ms, update_task};
+use crate::oidc::OidcSession;
 use crate::state::{AppState, LockExt};
 use crate::write_guard::{guard_writable, WriteOp};
 use crate::TaskInfo;
@@ -356,8 +357,10 @@ fn redact_uris_in_text(text: &str) -> String {
 /// Returns `None` for every other failure, which keeps today's redacted
 /// raw-stderr behavior unchanged.
 fn explain_database_tools_oidc_failure(stderr: &str) -> Option<&'static str> {
-    if stderr.contains("OIDCHumanCallback") && stderr.contains("ENVIRONMENT authMechanismProperty")
-    {
+    let no_human_login =
+        stderr.contains("OIDCHumanCallback") && stderr.contains("ENVIRONMENT authMechanismProperty");
+    // Tools before 100.15.0 cannot read a token from a file (#432).
+    if no_human_login || stderr.contains(r#""ENVIRONMENT" "k8s" not supported"#) {
         Some("tools.errors.oidcUnsupportedByDatabaseTools")
     } else {
         None
@@ -719,6 +722,135 @@ enum ToolOutcome {
     Cancelled,
 }
 
+/// The token on its own in a private file, deleted when the path is dropped.
+/// 0600 on unix, as `tempfile` makes them; see `write_tool_config` for Windows.
+fn write_token(token: &str) -> Result<tempfile::TempPath, String> {
+    let write = || {
+        let mut file = tempfile::NamedTempFile::new()?;
+        file.write_all(token.as_bytes())?;
+        Ok(file.into_temp_path())
+    };
+    write().map_err(|e: std::io::Error| format!("Failed to write the login's temp file: {}", e))
+}
+
+/// How long before a token expires it is renewed, and how often that is checked.
+const TOKEN_RENEW_MARGIN: Duration = Duration::from_secs(120);
+const TOKEN_CHECK_EVERY: Duration = Duration::from_secs(20);
+
+/// The app's own OIDC login, which a tool signs in with (#432). The tools have
+/// no browser login, but do read a token from a file, and read it again when
+/// the server asks for a new one.
+struct ToolLogin {
+    session: Arc<OidcSession>,
+    client: mongodb::Client,
+}
+
+fn expires_soon(session: &OidcSession) -> bool {
+    let soon = std::time::Instant::now() + TOKEN_RENEW_MARGIN;
+    session.held().and_then(|held| held.expires).is_some_and(|at| at < soon)
+}
+
+impl ToolLogin {
+    fn of(state: &AppState, id: &str) -> Result<Option<Self>, String> {
+        let Some(session) = state.conn_oidc_sessions.lock_safe()?.get(id).cloned() else {
+            return Ok(None);
+        };
+        Ok(Some(Self { session, client: crate::require_real_client(state, id)? }))
+    }
+
+    /// For a tool about to connect with `uri`: the URI to give it, and a
+    /// private file holding a current token.
+    async fn hand_over(&self, uri: &str) -> Result<(String, tempfile::TempPath), String> {
+        if expires_soon(&self.session) && !self.session.renew().await {
+            // The driver signs in again, in the browser if it must, when the
+            // server no longer takes the old token.
+            self.admin(mongodb::bson::doc! { "ping": 1 }).await?;
+        }
+        let held = self.session.held().ok_or("The connection holds no OIDC login")?;
+        // Last, since the login above can take minutes.
+        let options = self.check_hosts(uri).await?;
+        Ok((pin_hosts(uri, &options), write_token(&held.token)?))
+    }
+
+    /// The tools send the token to every member they find and know nothing of
+    /// the profile's allowed hosts, so those are checked before they start.
+    /// ponytail: a member added while the tool runs is not checked. Only the
+    /// allowed servers, which hold the token already, can announce one.
+    async fn check_hosts(&self, uri: &str) -> Result<mongodb::options::ClientOptions, String> {
+        let options = mongodb::options::ClientOptions::parse(uri).await.map_err(|e| e.to_string())?;
+        let mut hosts: Vec<String> = options.hosts.iter().map(|host| host.to_string()).collect();
+        if options.direct_connection != Some(true) {
+            let hello = self.admin(mongodb::bson::doc! { "hello": 1 }).await?;
+            for list in ["hosts", "passives"] {
+                let members = hello.get_array(list).into_iter().flatten();
+                hosts.extend(members.filter_map(|host| host.as_str().map(str::to_string)));
+            }
+        }
+        match hosts.iter().all(|host| self.session.admits(host)) {
+            true => Ok(options),
+            false => Err("tools.errors.oidcHostNotAllowed".to_string()),
+        }
+    }
+
+    async fn admin(&self, command: mongodb::bson::Document) -> Result<mongodb::bson::Document, String> {
+        self.client.database("admin").run_command(command).await.map_err(|e| redact_uris_in_text(&e.to_string()))
+    }
+}
+
+/// Keep `file` holding the session's latest token, renewing it before it
+/// expires. Without a refresh token the tool fails when its token runs out.
+async fn keep_token_fresh(session: &Arc<OidcSession>, file: &Path, every: Duration) -> std::convert::Infallible {
+    let mut written = std::fs::read_to_string(file).unwrap_or_default();
+    loop {
+        tokio::time::sleep(every).await;
+        if expires_soon(session) {
+            session.renew().await;
+        }
+        let Some(held) = session.held().filter(|held| held.token != written) else { continue };
+        // Renamed into place, so the tool never reads half a token. Windows
+        // refuses that while the tool has the file open; the next round retries.
+        if write_token(&held.token).is_ok_and(|new| new.persist(file).is_ok()) {
+            written = held.token;
+        }
+    }
+}
+
+/// `uri` naming the hosts just checked, so that the tool does not look an SRV
+/// name up again and get others.
+fn pin_hosts(uri: &str, options: &mongodb::options::ClientOptions) -> String {
+    if !uri.starts_with("mongodb+srv://") {
+        return uri.to_string();
+    }
+    let hosts: Vec<String> = options.hosts.iter().map(|host| host.to_string()).collect();
+    let load_balanced = options.load_balanced == Some(true);
+    // No auth source from DNS: `token_file_uri` has already set it.
+    crate::discover::seed_list_uri(uri, &hosts, options.repl_set_name.as_deref(), None, load_balanced)
+}
+
+async fn wait_for_cancel(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// `uri` for a tool that reads its OIDC token from a file, or `None` when the
+/// URI already names an `ENVIRONMENT` the tool can sign in with by itself.
+fn token_file_uri(uri: &str) -> Option<String> {
+    let (base, query) = uri.split_once('?').unwrap_or((uri, ""));
+    let (properties, mut params): (Vec<&str>, Vec<&str>) =
+        query.split('&').filter(|p| !p.is_empty()).partition(|p| query_param_has_key(p, "authMechanismProperties"));
+    let mut properties: Vec<&str> = properties.iter().filter_map(|p| p.split_once('=')).map(|(_, v)| v).collect();
+    if properties.iter().any(|p| p.to_ascii_uppercase().contains("ENVIRONMENT")) {
+        return None;
+    }
+    properties.push("ENVIRONMENT:k8s");
+    // Before `strip_path_database` takes the path database for the auth one.
+    if !params.iter().any(|p| query_param_has_key(p, "authSource")) {
+        params.push("authSource=$external");
+    }
+    Some(format!("{base}?{}&authMechanismProperties={}", params.join("&"), properties.join(",")))
+}
+
 /// Spawn `tool_path` with `args` plus a `--config` pointing at a temp file
 /// holding `uri`, streaming stderr for progress while polling `cancel` every
 /// 250ms. The config file guard is kept alive for the whole process lifetime.
@@ -730,6 +862,34 @@ async fn run_tool_process(
     args: &[String],
     uri: &str,
     direct_connection: bool,
+    login: Option<&ToolLogin>,
+) -> Result<ToolOutcome, String> {
+    let signed_in = login.and_then(|login| Some((login, token_file_uri(uri)?)));
+    let Some((login, uri)) = signed_in else {
+        return spawn_tool(tasks, task_id, cancel, tool_path, args, uri, direct_connection, None).await;
+    };
+    let tool_uri = prepare_tool_uri(&uri, direct_connection);
+    let (uri, file) = tokio::select! {
+        handed = login.hand_over(&tool_uri) => handed?,
+        _ = wait_for_cancel(cancel) => return Ok(ToolOutcome::Cancelled),
+    };
+    tokio::select! {
+        outcome = spawn_tool(tasks, task_id, cancel, tool_path, args, &uri, direct_connection, Some(&file)) => outcome,
+        never = keep_token_fresh(&login.session, &file, TOKEN_CHECK_EVERY) => match never {},
+    }
+}
+
+/// `run_tool_process`, with the file the tool reads its OIDC token from, if any.
+#[allow(clippy::too_many_arguments)]
+async fn spawn_tool(
+    tasks: &Arc<Mutex<HashMap<String, TaskInfo>>>,
+    task_id: &str,
+    cancel: &Arc<AtomicBool>,
+    tool_path: &str,
+    args: &[String],
+    uri: &str,
+    direct_connection: bool,
+    token_file: Option<&Path>,
 ) -> Result<ToolOutcome, String> {
     // mongodump/mongorestore treat a URI path database as a db selector that
     // conflicts with --db/--collection/--nsInclude; strip it (preserving auth
@@ -748,6 +908,13 @@ async fn run_tool_process(
         .args(&tls_flags)
         .arg("--config")
         .arg(cfg.path())
+        // Only the path: a token must never be an argument. The tools look at
+        // Azure's variable first, so one already set there must not win.
+        .envs(
+            token_file.into_iter().flat_map(|file| {
+                ["AWS_WEB_IDENTITY_TOKEN_FILE", "AZURE_FEDERATED_TOKEN_FILE"].map(|name| (name, file))
+            }),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -927,11 +1094,12 @@ async fn run_tool_task(
     args: Vec<String>,
     uri: String,
     direct_connection: bool,
+    login: Option<ToolLogin>,
     verb: &'static str,
     audit: Option<(crate::audit::TaskAuditContext, std::time::Instant)>,
 ) {
     let outcome =
-        run_tool_process(&tasks, &task_id, &cancel, &tool_path, &args, &uri, direct_connection)
+        run_tool_process(&tasks, &task_id, &cancel, &tool_path, &args, &uri, direct_connection, login.as_ref())
             .await;
     match outcome {
         Ok(ToolOutcome::Success(processed)) => {
@@ -973,6 +1141,7 @@ pub async fn start_dump_task_impl(
     }
     let uri = require_real_conn_uri(state, id)?;
     let tunneled = state.ssh_tunnels.lock_safe()?.contains_key(id);
+    let login = ToolLogin::of(state, id)?;
     let args = build_dump_args(&options)?;
     let dest = dump_destination(&options.target).to_string();
     let label = format!("Dump {} \u{2192} {}", dump_scope_desc(&options.scope), basename(&dest));
@@ -1004,7 +1173,7 @@ pub async fn start_dump_task_impl(
     let task_id2 = task_id.clone();
     tokio::spawn(async move {
         run_tool_task(
-            tasks, cancels, task_id2, cancel, tool_path, args, uri, tunneled, "Dump", None,
+            tasks, cancels, task_id2, cancel, tool_path, args, uri, tunneled, login, "Dump", None,
         )
         .await;
     });
@@ -1051,6 +1220,7 @@ async fn start_restore_task_inner(
 
     let uri = require_real_conn_uri(state, id)?;
     let tunneled = state.ssh_tunnels.lock_safe()?.contains_key(id);
+    let login = ToolLogin::of(state, id)?;
     let args = build_restore_args(&options)?;
     let source = restore_source_path(&options.source).to_string();
     let label = format!("Restore {}", basename(&source));
@@ -1099,6 +1269,7 @@ async fn start_restore_task_inner(
             args,
             uri,
             tunneled,
+            login,
             "Restore",
             Some((audit_ctx, audit_started)),
         )
@@ -1344,6 +1515,170 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tool_is_told_to_read_its_oidc_token_from_a_file() {
+        assert_eq!(
+            token_file_uri("mongodb://h/app?authMechanism=MONGODB-OIDC").as_deref(),
+            Some("mongodb://h/app?authMechanism=MONGODB-OIDC&authSource=$external&authMechanismProperties=ENVIRONMENT:k8s")
+        );
+        assert_eq!(
+            token_file_uri("mongodb://h/?authmechanismproperties=A:b&authMechanism=MONGODB-OIDC&authsource=%24external").as_deref(),
+            Some("mongodb://h/?authMechanism=MONGODB-OIDC&authsource=%24external&authMechanismProperties=A:b,ENVIRONMENT:k8s")
+        );
+        for own in ["ENVIRONMENT:azure,TOKEN_RESOURCE:x", "environment%3Agcp"] {
+            assert_eq!(token_file_uri(&format!("mongodb://h/?authMechanismProperties={own}")), None);
+        }
+    }
+
+    /// A signed-in OIDC connection `c1` to 127.0.0.1, holding `token`.
+    fn signed_in_state(token: &str, uri: &str) -> (AppState, Arc<crate::oidc::OidcSession>) {
+        let state = AppState::new();
+        let session = crate::oidc::OidcSession::new(Arc::new(|_| {}));
+        session.hold(crate::oidc::HeldLogin {
+            token: token.into(),
+            expires: None,
+            refresh_token: None,
+            idp_info: None,
+            http: reqwest::Client::new(),
+            choice: crate::oidc::TokenChoice::AccessToken,
+        });
+        state.conn_uris.lock().unwrap().insert("c1".into(), uri.into());
+        state.conn_oidc_sessions.lock().unwrap().insert("c1".into(), session.clone());
+        let client = mongodb::Client::with_options(mongodb::options::ClientOptions::default()).unwrap();
+        state.connections.lock().unwrap().insert("c1".into(), client);
+        (state, session)
+    }
+
+    /// A stand-in mongodump that copies the token file, its path and the config
+    /// into its own folder. Unlike `write_fake_tool` it runs on Windows too.
+    fn token_recording_tool(dir: &Path) -> std::path::PathBuf {
+        #[cfg(windows)]
+        let (name, script) = ("tool.cmd", "@copy \"%AWS_WEB_IDENTITY_TOKEN_FILE%\" \"%~dp0token\" >nul\r\n@echo %AWS_WEB_IDENTITY_TOKEN_FILE%>\"%~dp0path\"\r\n@echo %AZURE_FEDERATED_TOKEN_FILE%>>\"%~dp0path\"\r\n@echo %*>\"%~dp0args\"\r\n:next\r\n@if not \"%~2\"==\"\" (shift /1 & goto next)\r\n@copy \"%~1\" \"%~dp0config\" >nul\r\n");
+        #[cfg(unix)]
+        let (name, script) = ("tool", "#!/bin/sh\nd=$(dirname \"$0\")\ncat \"$AWS_WEB_IDENTITY_TOKEN_FILE\" > \"$d/token\"\nprintf '%s\\n%s\\n' \"$AWS_WEB_IDENTITY_TOKEN_FILE\" \"$AZURE_FEDERATED_TOKEN_FILE\" > \"$d/path\"\necho \"$@\" > \"$d/args\"\nfor c in \"$@\"; do :; done\ncat \"$c\" > \"$d/config\"\n");
+        let tool = dir.join(name);
+        std::fs::write(&tool, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        tool
+    }
+
+    async fn run_dump(state: &AppState, tool: &Path) -> TaskInfo {
+        // Retries the fork/exec "Text file busy" race; see `start_dump_task_retrying`.
+        for _ in 0..10 {
+            let options = dump_defaults(DumpScope::Server);
+            let id = start_dump_task_impl(state, "c1", tool.to_str().unwrap(), options).await.unwrap().id;
+            let done = loop {
+                let task = state.tasks.lock().unwrap()[&id].clone();
+                if task.status != "running" {
+                    break task;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            if !done.error.as_deref().unwrap_or("").contains("Failed to start") {
+                return done;
+            }
+        }
+        panic!("the fake tool could not be started");
+    }
+
+    #[tokio::test]
+    async fn a_dump_on_an_oidc_connection_reads_the_logins_token_from_a_private_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = token_recording_tool(dir.path());
+        let (state, _) =
+            signed_in_state("the-token", "mongodb://bob@127.0.0.1:1/?directConnection=true&authMechanism=MONGODB-OIDC");
+
+        let task = run_dump(&state, &tool).await;
+
+        assert_eq!(task.status, "completed", "{task:?}");
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(read("token"), "the-token");
+        assert!(read("config").contains("ENVIRONMENT:k8s"), "{}", read("config"));
+        let paths = read("path");
+        let paths: Vec<&str> = paths.lines().map(str::trim).collect();
+        assert_eq!(paths[0], paths[1], "an inherited Azure token file must not win");
+        assert!(!Path::new(paths[0]).exists(), "the token file goes with the tool");
+        for seen in [read("args"), read("config"), format!("{task:?}")] {
+            assert!(!seen.contains("the-token"), "{seen}");
+        }
+    }
+
+    /// The tools do not know the profile's allowed hosts, so MQLens checks them
+    /// before it hands the token over.
+    #[tokio::test]
+    async fn a_dump_never_hands_the_token_to_a_host_the_profile_does_not_allow() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = token_recording_tool(dir.path());
+        let (state, _) =
+            signed_in_state("the-token", "mongodb://db.evil.test:1/?directConnection=true&authMechanism=MONGODB-OIDC");
+
+        let task = run_dump(&state, &tool).await;
+
+        assert_eq!(task.error.as_deref(), Some("tools.errors.oidcHostNotAllowed"));
+        assert!(!dir.path().join("token").exists(), "the tool never ran");
+    }
+
+    #[test]
+    fn the_tool_gets_the_hosts_that_were_checked_and_not_an_srv_name() {
+        let host = |name: &str| mongodb::options::ServerAddress::parse(name).unwrap();
+        let options = mongodb::options::ClientOptions::builder()
+            .hosts(vec![host("a.corp:27017"), host("b.corp:27018")])
+            .repl_set_name("rs0".to_string())
+            .build();
+        let pinned = pin_hosts("mongodb+srv://bob@db.corp/?authSource=$external&authMechanism=MONGODB-OIDC", &options);
+        assert!(pinned.starts_with("mongodb://bob@a.corp:27017,b.corp:27018/?"), "{pinned}");
+        for kept in ["authSource=$external", "authMechanism=MONGODB-OIDC", "replicaSet=rs0", "tls=true"] {
+            assert!(pinned.contains(kept), "{kept} in {pinned}");
+        }
+
+        let plain = "mongodb://a.corp/?authMechanism=MONGODB-OIDC";
+        assert_eq!(pin_hosts(plain, &options), plain);
+    }
+
+    #[tokio::test]
+    async fn the_token_file_is_renewed_before_the_token_expires() {
+        let idp = crate::oidc::mock_idp::MockIdp::start();
+        let (_, session) = signed_in_state("x", "");
+        let old = crate::oidc::HeldLogin {
+            token: "old".into(),
+            expires: Some(std::time::Instant::now() + Duration::from_secs(5)),
+            refresh_token: Some("r".into()),
+            idp_info: Some(
+                mongodb::options::oidc::IdpServerInfo::builder()
+                    .issuer(idp.issuer())
+                    .client_id(Some("mqlens-test".to_string()))
+                    .build(),
+            ),
+            ..session.held().unwrap()
+        };
+        session.hold(old);
+        let file = write_token("old").unwrap();
+
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            keep_token_fresh(&session, &file, Duration::from_millis(50)),
+        )
+        .await;
+
+        let now = std::fs::read_to_string(&file).unwrap();
+        assert_ne!(now, "old");
+        assert_eq!(now, session.held().unwrap().token);
+    }
+
+    // What the last tools built on Go driver 1.x (up to 100.14) say, from
+    // `x/mongo/driver/auth/oidc.go` at v1.17.3.
+    #[test]
+    fn tools_too_old_to_read_the_token_file_are_named_as_such() {
+        assert_eq!(
+            tool_failure_message("Failed: can't create session: \"ENVIRONMENT\" \"k8s\" not supported for MONGODB-OIDC"),
+            "tools.errors.oidcUnsupportedByDatabaseTools"
+        );
+    }
 
     // The real mongodump 100.17.0 stderr tail captured against a live Percona
     // OIDC server for a human MONGODB-OIDC URI (#430 Task 16 controller

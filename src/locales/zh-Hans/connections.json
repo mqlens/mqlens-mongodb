@@ -373,6 +373,11 @@
     "title": "MQLens Server",
     "url": "服务器 URL"
   },
+  "local": {
+    "found": "本机正在运行 MongoDB",
+    "foundVersion": "本机正在运行 MongoDB {{version}}",
+    "signIn": "登录…"
+  },
   "passwordPrompt": {
     "message": "此连接保存时未包含密码。密码仅用于本次连接，不会被保存。",
     "title": "{{name}} 的密码"

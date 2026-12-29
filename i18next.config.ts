@@ -100,6 +100,9 @@ export default defineConfig({
       'documents:collation.caseLevel',
       'documents:collation.numericOrdering',
       'common:appName',
+      // TransactionView labels an operation's text boxes by field name.
+      'admin:transactionView.document',
+      'admin:transactionView.filter',
       // WatchPanel renders an event's operation label with
       // `t(`watch.operations.${event.operationType}`)` — the server names the
       // operation, so the key is only ever a variable. The four the filter
@@ -178,6 +181,7 @@ export default defineConfig({
       // template literal keyed off runtime data, not a string literal the
       // extractor's static analysis can see.
       'shell:tools.errors.oidcUnsupportedByDatabaseTools',
+      'shell:tools.errors.oidcHostNotAllowed',
       'errors:conn.tlsNotTrusted',
       'errors:conn.tlsNotTrustedHint',
       'errors:conn.authFailed',
