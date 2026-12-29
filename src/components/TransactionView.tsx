@@ -109,7 +109,7 @@ export const TransactionView: React.FC<TransactionViewProps> = ({ tabId, connect
         connectionMode === 'confirm_destructive'
           ? await confirmByTypedName(
               prompt,
-              { title, kind: 'database', expectedName: databaseName, message: `${message} ${t('common:typedNameConfirm.messageDatabase')}`, destructive: true },
+              { title, kind: 'database', expectedName: databaseName, message: `${message} ${t('common:typedNameConfirm.messageDatabase')}`, destructive: true, confirmLabel: t('transactionView.commit') },
               t,
             )
           : await confirm({ title, message, confirmLabel: t('transactionView.commit'), destructive: true });
