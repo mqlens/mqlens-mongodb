@@ -50,13 +50,16 @@ interface Place {
   geoJson: boolean;
 }
 
-/** Every place in a document, those in lists of documents included. A list adds no key of its own. */
+/** Every place in a document, those in lists included. A list adds no key of its own. */
 function placesIn(value: unknown, keys: string[] = []): Place[] {
   const geoJson = geoJsonShapes(value);
   const shapes = geoJson.length > 0 ? geoJson : legacyPoint(value);
   if (keys.length > 0 && shapes.length > 0) return [{ keys, shapes, geoJson: geoJson.length > 0 }];
-  if (Array.isArray(value)) return value.filter(isDoc).flatMap((item) => placesIn(item, keys));
-  return isDoc(value) ? Object.entries(value).flatMap(([key, child]) => placesIn(child, [...keys, key])) : [];
+  if (Array.isArray(value)) return value.flatMap((item) => placesIn(item, keys));
+  if (!isDoc(value)) return [];
+  // GeoJSON that didn't hold up: its coordinates are not a list of places.
+  const broken = keys.length > 0 && typeof value.type === 'string' && typeof DEPTH[value.type] === 'number';
+  return Object.entries(value).flatMap(([key, child]) => (broken && key === 'coordinates' ? [] : placesIn(child, [...keys, key])));
 }
 
 /** A field that holds places. The label is for reading; only the id tells `{"a.b": …}` from `{a: {b: …}}`. */

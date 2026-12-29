@@ -19,6 +19,12 @@ describe('geoFields', () => {
     expect(geoFeatures(docs, 'areas')).toEqual([{ index: 0, geometry: point(5, 6) }]);
   });
 
+  it('finds coordinate pairs in a list', () => {
+    const docs = [{ stops: [[2, 48], [3, 49]] }];
+    expect(geoFields(docs)).toEqual(['stops']);
+    expect(geoFeatures(docs, 'stops')).toEqual([{ index: 0, geometry: point(2, 48) }, { index: 0, geometry: point(3, 49) }]);
+  });
+
   it('tells a field with a dot in its name from a nested one', () => {
     const docs = [{ 'ship.to': point(1, 2), ship: { to: point(3, 4) } }];
     expect(geoFields(docs)).toEqual(['"ship.to"', 'ship.to']);
