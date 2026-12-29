@@ -24,7 +24,7 @@
     "none": "Hier gibt es nichts.",
     "removed_one": "{{count}} entfernt",
     "removed_other": "{{count}} entfernt",
-    "skippedHint": "Übersprungene Dokumente wurden nach dem Vergleich geändert. Vergleiche erneut, um zu sehen, was noch offen ist.",
+    "skippedHint": "Etwaige übersprungene Dokumente wurden nach dem Vergleich geändert. Vergleiche erneut, um zu sehen, was noch offen ist.",
     "sync": "Übertragen",
     "syncButton": "Übertragen…",
     "truncated": "Nur die ersten 100.000 Unterschiede werden aufgelistet und übertragen. Übertrage sie und vergleiche erneut, oder grenze den Filter ein.",

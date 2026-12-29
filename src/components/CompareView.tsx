@@ -8,7 +8,7 @@ import { useDialogs } from './dialogs/DialogProvider';
 import { DocumentDiffModal } from './DocumentDiffModal';
 import type { CollectionInfo } from './Sidebar';
 import type { ExportTaskInfo } from './TaskManager';
-import { parseQueryObject } from '../lib/shellDoc';
+import { docToShell, parseQueryObject } from '../lib/shellDoc';
 import { confirmByTypedName } from '../lib/typedNameConfirm';
 
 interface CompareViewProps {
@@ -164,7 +164,7 @@ export const CompareView: React.FC<CompareViewProps> = ({ connectionId, database
     const agreed = typed
       ? await confirmByTypedName(
           prompt,
-          { title, kind: 'collection', expectedName: target.collection, message: `${message} ${t('common:typedNameConfirm.messageCollection')}`, destructive: true },
+          { title, kind: 'collection', expectedName: target.collection, message: `${message} ${t('common:typedNameConfirm.messageCollection')}`, destructive: true, confirmLabel: t('compareView.sync') },
           t,
         )
       : await confirm({ title, message, confirmLabel: t('compareView.sync') });
@@ -284,7 +284,7 @@ export const CompareView: React.FC<CompareViewProps> = ({ connectionId, database
             {page.rows.map((row) => (
               <li key={row.key}>
                 <button type="button" onClick={() => void show(row)} className="w-full truncate rounded px-2 py-1 text-left font-mono hover:bg-muted">
-                  {row.key}
+                  {docToShell(JSON.parse(row.key))}
                 </button>
               </li>
             ))}

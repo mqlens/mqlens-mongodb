@@ -24,7 +24,7 @@
     "none": "Nothing here.",
     "removed_one": "{{count}} removed",
     "removed_other": "{{count}} removed",
-    "skippedHint": "Skipped documents changed after the comparison. Compare again to see what is left.",
+    "skippedHint": "Any skipped documents changed after the comparison. Compare again to see what is left.",
     "sync": "Sync",
     "syncButton": "Sync…",
     "truncated": "Only the first 100,000 differences are listed and synced. Sync them and compare again, or narrow the filter.",

@@ -97,6 +97,16 @@ describe('CompareView (#212)', () => {
     expect(await screen.findByRole('button', { name: '"removed-1"' })).toBeInTheDocument();
   });
 
+  it('names documents the way the rest of the app writes values', async () => {
+    const answer = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args: unknown) => (cmd === 'get_comparison'
+      ? { counts, rows: [{ key: '{"$numberInt":"7"}', sourceId: '1', targetId: '1' }, { key: '{"$oid":"6b327f4aa67313c8b3c1c408"}', sourceId: '2', targetId: '2' }] }
+      : answer(cmd, args)));
+    await compared();
+    expect(await screen.findByRole('button', { name: 'NumberInt(7)' })).toBeInTheDocument();
+    expect(button('ObjectId("6b327f4aa67313c8b3c1c408")')).toBeInTheDocument();
+  });
+
   it('drops a page that arrives after another kind was chosen, or twice', async () => {
     counts = { ...COUNTS, changed: 450 };
     const waiting: (() => void)[] = [];
@@ -152,6 +162,7 @@ describe('CompareView (#212)', () => {
     fireEvent.click(screen.getByLabelText(/^Delete/));
     fireEvent.click(button('Sync…'));
     fireEvent.change(await screen.findByTestId('dialog-input'), { target: { value: 'orders' } });
+    expect(screen.getByTestId('dialog-confirm')).toHaveTextContent('Sync');
     fireEvent.click(screen.getByTestId('dialog-confirm'));
     await waitFor(() => expect(calls('start_sync')).toEqual([{ taskId: 'cmp', choice: { insert: true, update: true, delete: true }, confirmed: true }]));
   });
