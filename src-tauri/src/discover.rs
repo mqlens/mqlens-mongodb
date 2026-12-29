@@ -56,20 +56,70 @@ pub async fn discover_replica_set(uri: String) -> Result<DiscoveredMembers, Stri
         .map_err(|e| format!("Failed to parse connection URI: {e}"))?;
     let client = crate::driver_client::new_client(seed_options(options)).map_err(|e| e.to_string())?;
     let admin = client.database("admin");
-    let hello = hello_reply(|cmd| {
-        let admin = admin.clone();
-        async move {
-            admin.run_command(cmd).await.map_err(|e| {
-                let code = match *e.kind {
-                    mongodb::error::ErrorKind::Command(ref c) => Some(c.code),
-                    _ => None,
-                };
-                (code, e.to_string())
-            })
-        }
-    })
-    .await?;
+    let hello = hello_reply(|cmd| run_admin(admin.clone(), cmd)).await?;
     Ok(members_from_hello(&hello))
+}
+
+/// Run `cmd` on `admin`, giving a refusal's code apart from its text.
+async fn run_admin(admin: mongodb::Database, cmd: Document) -> Result<Document, (Option<i32>, String)> {
+    admin.run_command(cmd).await.map_err(|e| {
+        let code = match *e.kind {
+            mongodb::error::ErrorKind::Command(ref c) => Some(c.code),
+            _ => None,
+        };
+        (code, e.to_string())
+    })
+}
+
+/// A MongoDB found running on this computer (#367).
+#[derive(Serialize, Debug, PartialEq)]
+pub struct LocalServer {
+    pub uri: String,
+    pub host: String,
+    /// `None` when the server keeps it from clients that have not logged in.
+    pub version: Option<String>,
+    /// `standalone`, `replicaSet` or `sharded`, as the editor names them.
+    pub kind: &'static str,
+    pub needs_login: bool,
+}
+
+/// The MongoDB on this computer's default port, if one answers. It asks that
+/// one loopback address and nothing else, so it can never look like a scan.
+#[tauri::command]
+pub async fn find_local_mongodb() -> Option<LocalServer> {
+    probe_local_server(27017).await
+}
+
+async fn probe_local_server(port: u16) -> Option<LocalServer> {
+    let host = format!("127.0.0.1:{port}");
+    let mut options = ClientOptions::parse(format!("mongodb://{host}/?directConnection=true")).await.ok()?;
+    options.server_selection_timeout = Some(std::time::Duration::from_secs(1));
+    let admin = crate::driver_client::new_client(options).ok()?.database("admin");
+    let found = describe_local_server(&host, |cmd| run_admin(admin.clone(), cmd));
+    tokio::time::timeout(std::time::Duration::from_secs(3), found).await.ok()?
+}
+
+async fn describe_local_server<F, Fut>(host: &str, run: F) -> Option<LocalServer>
+where
+    F: Fn(Document) -> Fut,
+    Fut: std::future::Future<Output = Result<Document, (Option<i32>, String)>>,
+{
+    let hello = hello_reply(&run).await.ok()?;
+    let build = run(mongodb::bson::doc! { "buildInfo": 1 }).await.ok();
+    let databases = run(mongodb::bson::doc! { "listDatabases": 1, "nameOnly": true }).await;
+    Some(LocalServer {
+        uri: format!("mongodb://{host}/?directConnection=true"),
+        host: host.to_string(),
+        version: build.and_then(|b| b.get_str("version").ok().map(str::to_string)),
+        kind: if hello.contains_key("setName") {
+            "replicaSet"
+        } else if hello.get_str("msg") == Ok("isdbgrid") {
+            "sharded"
+        } else {
+            "standalone"
+        },
+        needs_login: matches!(databases, Err((Some(13), _))),
+    })
 }
 
 /// `hello`, or `isMaster` on a server that predates `hello` (before 4.2.10 /
@@ -168,6 +218,58 @@ mod tests {
             false,
         );
         assert_eq!(out, "mongodb://a.example.net:27017/app?w=1&tls=true");
+    }
+
+    /// A local server that answers `hello` with `hello`, and `listDatabases`
+    /// with a refusal when `locked`.
+    async fn local(hello: Document, locked: bool) -> Option<LocalServer> {
+        describe_local_server("127.0.0.1:27017", |cmd: Document| {
+            let reply = match cmd.keys().next().unwrap().as_str() {
+                "hello" => Ok(hello.clone()),
+                "buildInfo" => Ok(doc! { "version": "8.0.4" }),
+                "listDatabases" if locked => Err((Some(13), "requires authentication".to_string())),
+                _ => Ok(doc! {}),
+            };
+            async { reply }
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_local_server_is_described_by_what_it_says_unauthenticated() {
+        let open = local(doc! {}, false).await.unwrap();
+        assert_eq!(
+            open,
+            LocalServer {
+                uri: "mongodb://127.0.0.1:27017/?directConnection=true".into(),
+                host: "127.0.0.1:27017".into(),
+                version: Some("8.0.4".into()),
+                kind: "standalone",
+                needs_login: false,
+            }
+        );
+        assert_eq!(local(doc! { "setName": "rs0" }, false).await.unwrap().kind, "replicaSet");
+        assert_eq!(local(doc! { "msg": "isdbgrid" }, false).await.unwrap().kind, "sharded");
+        assert!(local(doc! {}, true).await.unwrap().needs_login);
+    }
+
+    #[tokio::test]
+    async fn something_that_is_not_mongodb_is_not_offered() {
+        let refused = describe_local_server("127.0.0.1:27017", |_cmd: Document| async {
+            Err((None, "connection reset".to_string()))
+        });
+        assert_eq!(refused.await, None);
+    }
+
+    #[tokio::test]
+    async fn a_silent_or_closed_port_is_given_up_on_quickly() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let started = std::time::Instant::now();
+        assert_eq!(probe_local_server(port).await, None);
+        drop(silent);
+        assert_eq!(probe_local_server(port).await, None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[tokio::test]

@@ -172,6 +172,7 @@ const LOCAL_COMMANDS: &[&str] = &[
     "server_connect", // connects through the server; no data touched yet
     "test_connection_uri", // ephemeral test connection, never tracked in connection_meta
     "discover_replica_set", // one unauthenticated hello to a seed member, never tracked
+    "find_local_mongodb", // hello, buildInfo and database names from loopback, before any login
     "resolve_srv_seed_list", // DNS SRV/TXT lookup for export, no connection
     "load_app_settings",
     "save_app_settings",
@@ -233,6 +234,7 @@ pub(crate) const GUARDED_WRITE_COMMANDS: &[&str] = &[
     "delete_index",
     "delete_document",
     "delete_many",
+    "run_transaction",
     "update_many",
     "upload_gridfs_file",
     "delete_gridfs_file",

@@ -162,7 +162,9 @@ it.
 - **Stored:** the connection URI, the optional allowed-hosts list, and
   whether **Use ID token instead of access token** is on. Nothing else.
 - **Never stored:** access tokens, ID tokens, refresh tokens, authorization
-  codes, or PKCE material.
+  codes, or PKCE material. The one exception is a dump or restore, which
+  keeps the current token in a private temporary file while it runs (see
+  **Export and import** below).
 - Tokens are released when you disconnect or close MQLens. Nothing
   OIDC-related is written to logs, exported URIs, or the clipboard.
 - With **Use ID token instead of access token** on, MongoDB receives your
@@ -214,12 +216,33 @@ applies its own rules for which hosts it will log in to.
 
 ## Export and import (mongodump / mongorestore)
 
-The bundled MongoDB Database Tools support OIDC only for automated
-(workload) environments, not browser login. Exporting or importing on an
-OIDC profile **fails immediately**, without contacting the server, and shows
-an explanatory message. Use a SCRAM user for exports and imports instead.
-Browser-login support for export and import is tracked in
-[issue #432](https://github.com/mqlens/mqlens-mongodb/issues/432).
+Dump and restore use the login you already made in MQLens. The Database Tools
+have no browser login of their own, but they can read a token from a file:
+
+- MQLens writes the connection's current token to a private temporary file,
+  gives the tool only the file's path, and deletes the file when the tool
+  ends. The token is never in the tool's arguments, in logs or in the dump. If
+  MQLens is killed while a tool runs, the file can stay in your temp folder
+  until you delete it. The token in it still expires as usual.
+- With **Use ID token instead of access token** on, the file holds the ID
+  token.
+- During a long dump or restore, MQLens replaces the token in the file before
+  it expires, using the refresh token. If your identity provider issues no
+  refresh token, a dump or restore that outlasts the token fails.
+- If the token has already run out when you start and can't be refreshed, a
+  browser login opens first.
+- If it is about to run out and can't be refreshed, the tool starts with it
+  and fails when it runs out. Disconnect and connect again first.
+
+The tools don't know your **Allowed hosts**, so MQLens checks the
+deployment's hosts against them before it starts a tool.
+
+**"This connection's token would go to a MongoDB host that is not in its allowed hosts for OIDC, so nothing was started. If you trust the host, add it under Allowed hosts and connect again."**
+The deployment reported a member outside the profile's allowed hosts. Add
+every member of the replica set, or a pattern such as `*.example.com`.
+
+**"These MongoDB Database Tools are too old for OIDC. Dump and restore on an OIDC connection need version 100.15.0 or newer. Update them in Settings."**
+MQLens is set to use older tools than the ones it can install for you.
 
 ## AI agents (MCP)
 
@@ -372,8 +395,6 @@ identity provider's access tokens** above).
 - No token persistence across restarts — every app restart requires a fresh
   browser login.
 - No device-code flow.
-- Export and import (mongodump / mongorestore) aren't supported on OIDC
-  profiles.
 - No cancel button for a login started from the sidebar, from a recent
   connection on the start page, or from a reconnect — MQLens abandons it on
   its own after 5 minutes.

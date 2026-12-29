@@ -926,6 +926,16 @@ mod tests {
         assert!(!state.conn_oidc_id_token.lock().unwrap().contains("conn-1"));
     }
 
+    #[tokio::test]
+    async fn disconnecting_forgets_the_connections_login() {
+        let state = AppState::new();
+        state.conn_oidc_sessions.lock().unwrap().insert("conn-1".to_string(), OidcSession::new(Arc::new(|_| {})));
+
+        crate::disconnect_db_impl(&state, "conn-1").await.unwrap();
+
+        assert!(state.conn_oidc_sessions.lock().unwrap().is_empty());
+    }
+
     // ---- allowed hosts through an SSH tunnel -----------------------------
 
     use super::test_support::{closed_port, ssh_to};

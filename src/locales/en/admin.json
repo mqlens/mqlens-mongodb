@@ -483,6 +483,32 @@
       "usageNoData": "n/a (no data since restart)"
     }
   },
+  "transactionView": {
+    "add": "Add operation",
+    "collection": "Collection",
+    "commit": "Commit",
+    "committed_one": "Committed {{count}} operation.",
+    "committed_other": "Committed {{count}} operations.",
+    "confirmMany_one": "{{count}} operation changes or deletes every document its filter matches.",
+    "confirmMany_other": "{{count}} operations change or delete every document their filters match.",
+    "confirmTitle": "Commit this transaction?",
+    "database": "Database",
+    "delete": "Delete",
+    "document": "Document",
+    "filter": "Filter",
+    "hint": "These operations run together: either all of them are kept, or none.",
+    "insert": "Insert",
+    "many": "All matching documents",
+    "operation": "Operation",
+    "remove": "Remove operation",
+    "result": "{{matched}} matched, {{changed}} changed",
+    "rolledBack": "Operation {{number}} failed, so everything was rolled back.",
+    "test": "Test",
+    "tested": "The test ran and was rolled back. Nothing was changed.",
+    "testHint": "Runs the operations, shows their results and rolls them back",
+    "unreadable": "Operation {{number}}: {{message}}",
+    "update": "Update"
+  },
   "userManagementView": {
     "actions": {
       "createUser": "Create User",

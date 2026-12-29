@@ -410,6 +410,36 @@ pub async fn update_many_collated(
     result
 }
 
+/// An update for many documents: operators, or a pipeline of them. Never a replacement.
+pub(crate) fn parse_update(update: &str) -> Result<mongodb::options::UpdateModifications, String> {
+    // A top-level array is an aggregation-pipeline update, as in mongosh: one
+    // operator per stage. Never a replacement.
+    if update.trim_start().starts_with('[') {
+        let stages = parse_json_array_docs(update)?;
+        if stages.is_empty()
+            || !stages
+                .iter()
+                .all(|s| s.len() == 1 && s.keys().all(|k| k.starts_with('$')))
+        {
+            return Err(
+                "A pipeline update needs stages that each use one operator, like [{ \"$set\": { … } }]"
+                    .to_string(),
+            );
+        }
+        Ok(stages.into())
+    } else {
+        let update_doc = json_to_bson_document(update)?;
+        // Require an operator-keyed update ({ "$set": … }); reject bare replacements
+        // / empty updates so a bulk op can't silently overwrite whole documents.
+        if update_doc.is_empty() || !update_doc.keys().all(|k| k.starts_with('$')) {
+            return Err(
+                "Update must use operators like $set (e.g. { \"$set\": { … } })".to_string(),
+            );
+        }
+        Ok(update_doc.into())
+    }
+}
+
 async fn update_many_inner(
     state: &AppState,
     id: &str,
@@ -425,32 +455,7 @@ async fn update_many_inner(
 
     use mongodb::options::UpdateModifications;
     let filter_doc = json_to_bson_document(filter)?;
-    // A top-level array is an aggregation-pipeline update, as in mongosh: one
-    // operator per stage. Never a replacement.
-    let update_mods: UpdateModifications = if update.trim_start().starts_with('[') {
-        let stages = parse_json_array_docs(update)?;
-        if stages.is_empty()
-            || !stages
-                .iter()
-                .all(|s| s.len() == 1 && s.keys().all(|k| k.starts_with('$')))
-        {
-            return Err(
-                "A pipeline update needs stages that each use one operator, like [{ \"$set\": { … } }]"
-                    .to_string(),
-            );
-        }
-        stages.into()
-    } else {
-        let update_doc = json_to_bson_document(update)?;
-        // Require an operator-keyed update ({ "$set": … }); reject bare replacements
-        // / empty updates so a bulk op can't silently overwrite whole documents.
-        if update_doc.is_empty() || !update_doc.keys().all(|k| k.starts_with('$')) {
-            return Err(
-                "Update must use operators like $set (e.g. { \"$set\": { … } })".to_string(),
-            );
-        }
-        update_doc.into()
-    };
+    let update_mods = parse_update(update)?;
     if connection_is_mock(state, id)? {
         return Ok(0); // mock connections don't persist updates
     }

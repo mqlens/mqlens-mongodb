@@ -63,6 +63,17 @@ test.describe('Connections', () => {
     expect((await app.calls('connect_db'))[0].args).toMatchObject({ uri });
   });
 
+  test('offers the MongoDB already running on this computer', async ({ app, page }) => {
+    await app.open({ servers: { 'mongodb://127.0.0.1:27017': SAMPLE_SERVER } });
+    await page.getByRole('button', { name: 'New connection', exact: true }).first().click();
+    await expect(page.getByTestId('local-server')).toContainText('127.0.0.1:27017');
+
+    await page.getByTestId('local-server').getByRole('button', { name: 'Connect' }).click();
+    await page.getByTestId('connect-save-btn').click();
+    await expect(page.getByRole('button', { name: 'Connection 127.0.0.1' })).toBeVisible();
+    expect(await app.calls('find_local_mongodb')).toHaveLength(1);
+  });
+
   test('connects before saving, then saves from the offer', async ({ app, page }) => {
     await app.open({ servers: { [STAGING_URI]: SAMPLE_SERVER } });
     await openNewConnectionEditor(page);
