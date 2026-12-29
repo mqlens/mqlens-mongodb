@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Binary, deserialize } from 'bson';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
@@ -102,8 +102,10 @@ export const CompareView: React.FC<CompareViewProps> = ({ connectionId, database
     };
   }, [compared, kind]);
 
-  // A result describes the comparison that ran, so any edit drops it.
+  // A result describes the comparison that ran, so any edit drops it, also one still starting.
+  const edits = useRef(0);
   const edited = () => {
+    edits.current += 1;
     setCompareId(undefined);
     setSyncId(undefined);
     setError(undefined);
@@ -115,6 +117,7 @@ export const CompareView: React.FC<CompareViewProps> = ({ connectionId, database
 
   const compare = async () => {
     edited();
+    const asked = edits.current;
     try {
       const started = await invoke<ExportTaskInfo>('start_compare', {
         request: {
@@ -126,9 +129,9 @@ export const CompareView: React.FC<CompareViewProps> = ({ connectionId, database
         },
       });
       onTaskStarted(started);
-      setCompareId(started.id);
+      if (asked === edits.current) setCompareId(started.id);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (asked === edits.current) setError(e instanceof Error ? e.message : String(e));
     }
   };
 

@@ -107,6 +107,25 @@ describe('CompareView (#212)', () => {
     expect(button('ObjectId("6b327f4aa67313c8b3c1c408")')).toBeInTheDocument();
   });
 
+  it('drops a comparison whose target was changed while it was starting', async () => {
+    let started = () => {};
+    const answer = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(async (cmd: string, args: unknown) => {
+      if (cmd === 'start_compare') await new Promise<void>((resolve) => (started = resolve));
+      return answer(cmd, args);
+    });
+    renderWithProviders(<Host mode="normal" />);
+    fireEvent.click(button('Compare'));
+    await waitFor(() => expect(calls('start_compare')).toHaveLength(1));
+    fireEvent.change(screen.getByLabelText('Collection'), { target: { value: 'archive' } });
+    await act(async () => started());
+    act(() => finish({ status: 'completed' }));
+    await act(async () => {});
+    // Syncing it would write to orders while the confirmation named archive.
+    expect(screen.queryByRole('button', { name: 'Sync…' })).toBeNull();
+    expect(calls('get_comparison')).toEqual([]);
+  });
+
   it('drops a page that arrives after another kind was chosen, or twice', async () => {
     counts = { ...COUNTS, changed: 450 };
     const waiting: (() => void)[] = [];
