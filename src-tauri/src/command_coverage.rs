@@ -234,6 +234,7 @@ pub(crate) const GUARDED_WRITE_COMMANDS: &[&str] = &[
     "delete_index",
     "delete_document",
     "delete_many",
+    "run_transaction",
     "update_many",
     "upload_gridfs_file",
     "delete_gridfs_file",

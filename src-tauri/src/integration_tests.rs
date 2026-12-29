@@ -54,6 +54,62 @@ mod integration {
             .expect("seed insert_many");
     }
 
+    /// The main test server is a standalone; the test below runs the
+    /// transactions themselves, on the replica set at MQLENS_TEST_MONGO_REPLSET_URI.
+    #[tokio::test]
+    async fn it_transactions_say_what_they_need_real() {
+        use crate::db::transaction::{run_transaction_impl, TransactionOp};
+        let Some((state, id, db)) = connect().await else { return };
+        let hello = client_of(&state, &id).database("admin").run_command(doc! { "hello": 1 }).await.unwrap();
+        if crate::monitoring::classify_topology(&hello) == "standalone" {
+            let op = TransactionOp::Insert { database: db.clone(), collection: "a".into(), document: "{}".into() };
+            let err = run_transaction_impl(&state, &id, vec![op], true, false).await.unwrap_err();
+            assert_eq!(err, "Transactions need a replica set or a sharded cluster. This is a standalone server.");
+        }
+        cleanup(&state, &id, &db).await;
+    }
+
+    #[tokio::test]
+    async fn it_transaction_commits_all_or_nothing_real() {
+        use crate::db::transaction::{run_transaction_impl, OpResult, TransactionOp};
+        let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_REPLSET_URI") else { return };
+        let state = AppState::new();
+        let id = connect_db_impl(&state, &uri, None).await.expect("connect to the replica set");
+        let db = format!("mqlens_it_{}", uuid::Uuid::new_v4().simple());
+        seed(&state, &id, &db, "a", vec![doc! { "_id": 1, "n": 1 }, doc! { "_id": 2, "n": 1 }]).await;
+        seed(&state, &id, &db, "b", vec![doc! { "_id": 1 }]).await;
+        let insert = |key: i32| TransactionOp::Insert { database: db.clone(), collection: "b".into(), document: format!("{{\"_id\": {key}}}") };
+        let update = || TransactionOp::Update {
+            database: db.clone(), collection: "a".into(), filter: "{}".into(), update: "{\"$inc\": {\"n\": 1}}".into(), many: true,
+        };
+        let delete = || TransactionOp::Delete { database: db.clone(), collection: "a".into(), filter: "{\"_id\": 1}".into(), many: false };
+        let client = client_of(&state, &id);
+        let count = |coll: &'static str, filter: Document| {
+            let coll = client.database(&db).collection::<Document>(coll);
+            async move { coll.count_documents(filter).await.unwrap() }
+        };
+
+        // A test shows what would happen and changes nothing.
+        let tried = run_transaction_impl(&state, &id, vec![insert(2), update(), delete()], false, false).await.unwrap();
+        assert!(!tried.committed && tried.failed.is_none());
+        let expected = vec![OpResult { matched: 1, changed: 1 }, OpResult { matched: 2, changed: 2 }, OpResult { matched: 1, changed: 1 }];
+        assert_eq!(tried.results, expected);
+        assert_eq!((count("b", doc! {}).await, count("a", doc! { "n": 1 }).await), (1, 2));
+
+        // A failure at the end takes back what came before it.
+        let failed = run_transaction_impl(&state, &id, vec![update(), insert(1)], true, false).await.unwrap();
+        assert!(!failed.committed);
+        assert_eq!(failed.results.len(), 1);
+        assert_eq!(failed.failed.unwrap().index, 1);
+        assert_eq!(count("a", doc! { "n": 1 }).await, 2);
+
+        let done = run_transaction_impl(&state, &id, vec![insert(2), update(), delete()], true, false).await.unwrap();
+        assert!(done.committed);
+        assert_eq!(done.results, expected);
+        assert_eq!((count("b", doc! {}).await, count("a", doc! { "n": 2 }).await), (2, 1));
+        cleanup(&state, &id, &db).await;
+    }
+
     async fn cleanup(state: &AppState, id: &str, db: &str) {
         let _ = client_of(state, id).database(db).drop().await;
         let _ = disconnect_db_impl(state, id).await;

@@ -117,6 +117,8 @@ import { tabCommandForKey, tabCommandFromMenu, targetTabId, type TabCommand } fr
 import { isMacPlatform } from './lib/shortcuts';
 import { ContextMenu, type ContextMenuItem } from './components/ContextMenu';
 import { CreateViewView } from './components/CreateViewView';
+import { TransactionView } from './components/TransactionView';
+import { hasQueuedOps, keepTransactionDrafts, renameTransactionDraft, retargetQueues } from './lib/transactionDrafts';
 import { ValidationRulesView } from './components/ValidationRulesView';
 import { GenerateView } from './components/GenerateView';
 import { GridFsView } from './components/GridFsView';
@@ -146,7 +148,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { FolderCode, KeyRound, Radio, X, ChevronsRight, XSquare, Play, Settings, Terminal, Rocket, Download, Upload, Table2, Eye, HardDrive, Activity, Copy, Users, ListChecks, DatabaseBackup, DatabaseZap, ShieldCheck, ExternalLink, MoveRight, Wand2, Lock, ShieldAlert, ScrollText } from 'lucide-react';
+import { FolderCode, KeyRound, Radio, X, ChevronsRight, XSquare, Play, Settings, Terminal, Rocket, Download, Upload, Table2, Eye, HardDrive, Activity, Copy, Users, ListOrdered, ListChecks, DatabaseBackup, DatabaseZap, ShieldCheck, ExternalLink, MoveRight, Wand2, Lock, ShieldAlert, ScrollText } from 'lucide-react';
 import logoMark from './assets/logo-mark.svg';
 import { getBehaviorSettings, useBehaviorSettings } from './lib/behaviorSettings';
 import { loadTabColors, saveTabColor, TAB_COLORS, tabColorCss, type TabColorId } from './lib/tabColors';
@@ -192,7 +194,7 @@ const newEditId = (): string =>
 
 export interface QueryTab {
   id: string;
-  type: 'collection' | 'index' | 'indexes' | 'shell' | 'settings' | 'quickstart' | 'export' | 'import' | 'tasks' | 'activity' | 'schema' | 'create-view' | 'gridfs' | 'monitoring' | 'users' | 'dump' | 'restore' | 'validation' | 'generate' | 'watch';
+  type: 'collection' | 'index' | 'indexes' | 'shell' | 'settings' | 'quickstart' | 'export' | 'import' | 'tasks' | 'activity' | 'schema' | 'create-view' | 'transaction' | 'gridfs' | 'monitoring' | 'users' | 'dump' | 'restore' | 'validation' | 'generate' | 'watch';
   connectionId: string;
   db: string;
   collection: string;
@@ -399,6 +401,7 @@ const TAB_COMMANDS: Partial<Record<string, string>> = {
   indexes: 'list_indexes',
   schema: 'analyze_schema',
   'create-view': 'create_view',
+  transaction: 'run_transaction',
   gridfs: 'list_gridfs_files',
   validation: 'set_validator',
   users: 'list_users',
@@ -522,6 +525,8 @@ const tabIconFor = (tab: QueryTab, isActive: boolean): React.ReactNode => {
       return <Table2 size={size} className={className} />;
     case 'create-view':
       return <Eye size={size} className={className} />;
+    case 'transaction':
+      return <ListOrdered size={size} className={className} />;
     case 'gridfs':
       return <HardDrive size={size} className={className} />;
     case 'monitoring':
@@ -577,6 +582,8 @@ export const tabLabelFor = (
       return t('tabs.schema', { collection: tab.collection });
     case 'create-view':
       return t('tabs.createView', { db: tab.db });
+    case 'transaction':
+      return t('tabs.transaction', { db: tab.db });
     case 'gridfs':
       return t('tabs.gridfs', { collection: tab.collection });
     case 'monitoring':
@@ -642,6 +649,7 @@ const CONNECTION_TAB_TYPES = new Set<QueryTab['type']>([
   'import',
   'schema',
   'create-view',
+  'transaction',
   'gridfs',
   'monitoring',
   'users',
@@ -1062,6 +1070,7 @@ function Workspace() {
       // So does the shell session — it is a live process, and leaving it under
       // the dead id would strand it while the rebound tab spawned another.
       renameShellSession(oldId, newId);
+      renameTransactionDraft(oldId, newId);
     }
 
     // Dispatched straight to the layout reducer via `dispatchLayout`,
@@ -2430,13 +2439,15 @@ function Workspace() {
     }
   };
 
-  // M7: open a Create-View tab for a database.
-  const handleOpenCreateViewTab = (connectionId: string, db: string) => {
-    const tabId = `create-view.${connectionId}.${db}`;
+  useEffect(() => keepTransactionDrafts(tabs.map((t) => t.id)), [tabs]);
+
+  // Open a database's Create View (M7) or Transaction (#213) tab.
+  const handleOpenDatabaseTab = (type: 'create-view' | 'transaction', connectionId: string, db: string) => {
+    const tabId = `${type}.${connectionId}.${db}`;
     if (!tabs.some(t => t.id === tabId)) {
       const newTab: QueryTab = {
         id: tabId,
-        type: 'create-view',
+        type,
         connectionId,
         db,
         collection: '',
@@ -2615,6 +2626,7 @@ function Workspace() {
     // for this collection.
     undoTokensRef.current.retire();
     writesAtOpenRef.current.clear();
+    retargetQueues(tabs.filter((tab) => tab.connectionId === connectionId).map((tab) => tab.id), { database: dbName, collection: oldName }, newName);
     const renameTab = (tab: QueryTab): QueryTab => {
       if (tab.connectionId !== connectionId || tab.db !== dbName || tab.collection !== oldName) {
         return tab;
@@ -2697,6 +2709,7 @@ function Workspace() {
   const handleDatabaseRenamed = (connectionId: string, oldName: string, newName: string) => {
     undoTokensRef.current.retire(); // as in handleCollectionRenamed
     writesAtOpenRef.current.clear();
+    retargetQueues(tabs.filter((tab) => tab.connectionId === connectionId).map((tab) => tab.id), { database: oldName }, newName);
     const renameTab = (tab: QueryTab): QueryTab => {
       if (tab.connectionId !== connectionId || tab.db !== oldName) {
         return tab;
@@ -2732,9 +2745,10 @@ function Workspace() {
           db: newName,
         };
       }
+      // Only the name changes: a tab type's own prefix is what keeps it apart from others.
       return {
         ...tab,
-        id: `${connectionId}.${newName}.${tab.collection}`,
+        id: tab.id.replace(`${connectionId}.${oldName}`, () => `${connectionId}.${newName}`),
         db: newName,
       };
     };
@@ -2754,6 +2768,7 @@ function Workspace() {
       // A rename mints a new tab id, so the shell session has to follow it —
       // otherwise the live mongosh child is stranded under the dead id and the
       // renamed tab starts a second one.
+      renameTransactionDraft(oldId, newId);
       const moved = renameShellSession(oldId, newId);
       if (isShell) {
         // Moving the session is not enough when the DATABASE is what changed:
@@ -3254,6 +3269,10 @@ function Workspace() {
    *  and flushing it would put a write in front of every move that never used
    *  to be there. */
   const readyForWindowChange = async (tabId: string): Promise<boolean> => {
+    if (hasQueuedOps(tabId)) {
+      toast(t('toast.transactionQueued'), 'error');
+      return false;
+    }
     const profileId = toProfileSpaceId(tabId, activeConnections);
     // The editor holds the last keys until typing pauses; they must reach the
     // tab before it is read, and again after every await below.
@@ -5554,6 +5573,14 @@ function Workspace() {
             validationBlocked={isCommandBlocked(tab.connectionId, 'set_validator')}
           />
         )}
+        {tab.type === 'transaction' && (
+          <TransactionView
+            tabId={tab.id}
+            connectionId={tab.connectionId}
+            databaseName={tab.db}
+            connectionMode={activeConnections.find((c) => c.id === tab.connectionId)?.mode}
+          />
+        )}
         {tab.type === 'create-view' && (
           <CreateViewView
             connectionId={tab.connectionId}
@@ -5907,7 +5934,8 @@ function Workspace() {
           onOpenUsers={handleOpenUsersTab}
           onAnalyzeSchema={handleOpenSchemaTab}
           onEditValidation={handleOpenValidationTab}
-          onCreateView={handleOpenCreateViewTab}
+          onCreateView={(connectionId, db) => handleOpenDatabaseTab('create-view', connectionId, db)}
+          onNewTransaction={(connectionId, db) => handleOpenDatabaseTab('transaction', connectionId, db)}
           onOpenGridfs={handleOpenGridfsTab}
           onOpenDump={handleOpenDumpTab}
           onOpenRestore={handleOpenRestoreTab}

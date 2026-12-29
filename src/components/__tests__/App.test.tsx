@@ -128,7 +128,7 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
 
 // Mock Sidebar component
 vi.mock('../Sidebar', () => ({
-  Sidebar: ({ onSelectCollection, onSelectIndex, onOpenIndexes, onCreateIndex, onDeleteIndex, onOpenSettings, onOpenDump, onOpenRestore, onEditValidation, onOpenGenerate, onDatabaseRenamed, onDatabaseDropped, onWatchCollection, activeConnections, onConnectProfile, isCommandBlocked, onOpenShell, onOpenUsers, onAnalyzeSchema, onOpenGridfs, onCreateView }: any) => (
+  Sidebar: ({ onSelectCollection, onSelectIndex, onOpenIndexes, onCreateIndex, onDeleteIndex, onOpenSettings, onOpenDump, onOpenRestore, onEditValidation, onOpenGenerate, onDatabaseRenamed, onDatabaseDropped, onWatchCollection, activeConnections, onConnectProfile, isCommandBlocked, onOpenShell, onOpenUsers, onAnalyzeSchema, onOpenGridfs, onCreateView, onNewTransaction }: any) => (
     <div data-testid="mock-sidebar">
       {(activeConnections ?? []).map((c: any) => (
         <button key={c.id} data-testid={`mock-open-shell-${c.id}`} onClick={() => onOpenShell?.(c.id, 'sales_db')} />
@@ -141,6 +141,7 @@ vi.mock('../Sidebar', () => ({
           <button data-testid={`mock-open-schema-${c.id}`} onClick={() => onAnalyzeSchema?.(c.id, 'sales_db', 'customers')} />
           <button data-testid={`mock-open-gridfs-${c.id}`} onClick={() => onOpenGridfs?.(c.id, 'sales_db', 'fs')} />
           <button data-testid={`mock-open-create-view-${c.id}`} onClick={() => onCreateView?.(c.id, 'sales_db')} />
+          <button data-testid={`mock-new-transaction-${c.id}`} onClick={() => onNewTransaction?.(c.id, 'sales_db')} />
         </span>
       ))}
       {(activeConnections ?? []).map((c: any) =>
@@ -4537,6 +4538,25 @@ describe('App Component', () => {
             c.args?.streamId === 'watch.c.conn-1.sales_db.customers'
         )
       ).toHaveLength(1);
+    });
+
+    it('keeps a database\'s tabs apart, and a transaction\'s queue, when the database is renamed', async () => {
+      const calls: any[] = [];
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        calls.push({ cmd, args });
+        return Promise.resolve(cmd === 'connection_list' ? [{ id: 'conn-1', profileId: 'p1', name: 'Orders', viaMcp: false }] : []);
+      });
+      const { fireEvent } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      fireEvent.click(await screen.findByTestId('mock-open-create-view-conn-1'));
+      fireEvent.click(screen.getByTestId('mock-new-transaction-conn-1'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Add operation' }));
+      calls.length = 0;
+      fireEvent.click(screen.getByTestId('rename-db-btn'));
+      const ids = calls.filter((c) => c.cmd === 'workspace_apply' && c.args?.op?.type === 'rename_tab').map((c) => c.args.op.new_id);
+      expect(ids.sort()).toEqual(['create-view.profile:p1.sales_db2', 'transaction.profile:p1.sales_db2']);
+      // Under the old name, a commit would create the old database again.
+      expect(await screen.findByLabelText('Database')).toHaveValue('sales_db2');
     });
 
     it('mirrors both rename_tab dispatches from a single-tick rename storm', async () => {

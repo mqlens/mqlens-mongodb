@@ -33,6 +33,7 @@
     "schema": "结构分析：{{collection}}",
     "settings": "设置",
     "tasks": "任务",
+    "transaction": "事务：{{db}}",
     "users": "用户：{{name}}",
     "validation": "校验规则：{{collection}}",
     "watch": "监听：{{target}}"
@@ -64,6 +65,7 @@
     "documentEditNotSynced": "无法保存此标签页的文档草稿，标签页未被移动。",
     "documentInsertedInto": "已向 {{collection}} 插入文档",
     "documentSaveInProgress": "请等待文档保存完成后再移动此标签页。",
+    "transactionQueued": "请先提交或移除排队的操作，再移动此标签页。",
     "documentSavedIn": "已在 {{collection}} 中保存文档",
     "downloadFailed": "下载失败：{{detail}}",
     "dumpFailedToStart": "备份导出启动失败：{{detail}}",
