@@ -377,6 +377,11 @@
     "title": "MQLens Server",
     "url": "Server-URL"
   },
+  "local": {
+    "found": "Auf diesem Computer läuft MongoDB",
+    "foundVersion": "Auf diesem Computer läuft MongoDB {{version}}",
+    "signIn": "Anmelden…"
+  },
   "passwordPrompt": {
     "message": "Diese Verbindung wurde ohne Passwort gespeichert. Es gilt nur für diese Verbindung und wird nicht gespeichert.",
     "title": "Passwort für {{name}}"

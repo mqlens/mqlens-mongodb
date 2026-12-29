@@ -407,6 +407,13 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
       if (!replSet?.isReplicaSet) return { set_name: null, hosts: [], arbiters: [] };
       return { set_name: replSet.set, hosts: (replSet.members ?? []).map((m) => m.name), arbiters: [] };
     },
+    // A MongoDB on this computer's default port, when the seed has one there.
+    find_local_mongodb: () => {
+      const key = serverKeyFor(state, 'mongodb://127.0.0.1:27017');
+      if (!key) return null;
+      const host = '127.0.0.1:27017';
+      return { uri: `mongodb://${host}/?directConnection=true`, host, version: state.servers[key].version, kind: 'standalone', needs_login: false };
+    },
     // Export's SRV -> seed list: every SRV name resolves to three shards.
     resolve_srv_seed_list: ({ uri }) => {
       const m = String(uri).match(/^mongodb\+srv:\/\/([^/?]*@)?([^/?]+)(\/[^?]*)?/i);
@@ -647,6 +654,40 @@ export function registerDataHandlers(backend: Backend, state: E2EState): void {
       const at = docs.findIndex((doc) => matches(doc, where));
       if (at < 0) return wrote(0);
       return wrote(1, docs.splice(at, 1)[0]);
+    },
+    // One transaction: the server's data goes back to how it was unless every
+    // operation works and the caller commits.
+    run_transaction: async ({ id, ops, commit, confirmed }, backend) => {
+      const list = ops as Array<Record<string, unknown> & { type: string; many?: boolean }>;
+      guardWritable(state, id);
+      if (commit) guardWritable(state, id, { destructive: list.some((op) => op.many), confirmed });
+      if (isMock(state, id)) throw 'Transactions are not supported on mock connections';
+      const replSet = state.monitoring[connection(id).uri]?.replSet as { isReplicaSet?: boolean } | undefined;
+      if (!replSet?.isReplicaSet) throw 'Transactions need a replica set or a sharded cluster. This is a standalone server.';
+      const before = structuredClone(server(id).databases);
+      const results: { matched: number; changed: number }[] = [];
+      let failed: { index: number; error: string } | null = null;
+      for (const [index, op] of list.entries()) {
+        try {
+          if (op.type === 'insert') {
+            await handlers.insert_document({ ...op, id }, backend);
+            results.push({ matched: 1, changed: 1 });
+            continue;
+          }
+          const where = parseJson<Doc>(op.filter, {}, 'filter');
+          const found = collection(id, op.database, op.collection).docs.filter((doc) => matches(doc, where));
+          const picked = op.many ? found : found.slice(0, 1);
+          const filter = op.many || !picked.length ? op.filter : JSON.stringify({ _id: picked[0]._id });
+          const changed = await handlers[op.type === 'update' ? 'update_many' : 'delete_many']({ ...op, filter, id, confirmed: true }, backend);
+          results.push({ matched: picked.length, changed: Number(changed) });
+        } catch (error) {
+          failed = { index, error: String(error) };
+          break;
+        }
+      }
+      const committed = Boolean(commit) && !failed;
+      if (!committed) server(id).databases = before;
+      return { committed, results, failed };
     },
     delete_many: ({ id, database: db, collection: coll, filter, confirmed }) => {
       guardWritable(state, id, { destructive: true, confirmed });

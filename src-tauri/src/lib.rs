@@ -953,10 +953,10 @@ pub(crate) async fn connect_db_with_login(
     // login is registered here instead.
     let _login = match early_login {
         Some(registration) => {
-            oidc_login::attach_human_login(&mut client_options, login, session)?;
+            oidc_login::attach_human_login(&mut client_options, login, session.clone())?;
             Some(registration)
         }
-        None => oidc_login::prepare_human_login(&mut client_options, &state.oidc_sessions, login, session)?,
+        None => oidc_login::prepare_human_login(&mut client_options, &state.oidc_sessions, login, session.clone())?,
     };
 
     let client = driver_client::new_client(client_options)
@@ -984,9 +984,12 @@ pub(crate) async fn connect_db_with_login(
         conn_uris.insert(connection_id.clone(), normalized_uri.clone());
     }
     // Only a connection that actually logs in with MONGODB-OIDC (it holds a
-    // registration) and whose profile sends the ID token.
-    if _login.is_some() && sends_id_token {
-        state.conn_oidc_id_token.lock_safe()?.insert(connection_id.clone());
+    // registration), and for the shell's flag, whose profile sends the ID token.
+    if _login.is_some() {
+        state.conn_oidc_sessions.lock_safe()?.insert(connection_id.clone(), session);
+        if sends_id_token {
+            state.conn_oidc_id_token.lock_safe()?.insert(connection_id.clone());
+        }
     }
     if let Some(t) = tunnel {
         let mut tunnels = state.ssh_tunnels.lock_safe()?;
@@ -1027,6 +1030,7 @@ pub async fn disconnect_db_impl(state: &AppState, id: &str) -> Result<(), String
         conn_uris.remove(id);
     }
     state.conn_oidc_id_token.lock_safe()?.remove(id);
+    state.conn_oidc_sessions.lock_safe()?.remove(id);
     // Tear down the SSH tunnel (if any) — dropping SshTunnel aborts its accept loop.
     {
         let mut tunnels = state.ssh_tunnels.lock_safe()?;
@@ -3441,6 +3445,17 @@ async fn delete_document(
 }
 
 #[tauri::command]
+async fn run_transaction(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    ops: Vec<db::transaction::TransactionOp>,
+    commit: bool,
+    confirmed: Option<bool>,
+) -> Result<db::transaction::TransactionResult, String> {
+    db::transaction::run_transaction_impl(&state, &id, ops, commit, confirmed.unwrap_or(false)).await
+}
+
+#[tauri::command]
 async fn delete_many(
     state: tauri::State<'_, AppState>,
     id: String,
@@ -4870,6 +4885,7 @@ pub fn run() {
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
             log_frontend_error,
+            run_transaction,
             connect_db,
             cancel_oidc_login,
             forget_oidc_login,
@@ -4987,6 +5003,7 @@ pub fn run() {
             server_connect,
             connections::test_connection_uri,
             discover::discover_replica_set,
+            discover::find_local_mongodb,
             discover::resolve_srv_seed_list,
             load_app_settings,
             save_app_settings,

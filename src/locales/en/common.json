@@ -33,6 +33,7 @@
     "schema": "Schema: {{collection}}",
     "settings": "Settings",
     "tasks": "Tasks",
+    "transaction": "Transaction: {{db}}",
     "users": "Users: {{name}}",
     "validation": "Validation: {{collection}}",
     "watch": "Watch: {{target}}"
@@ -111,6 +112,7 @@
     "savedTitle": "Saved",
     "sortCleared": "Cleared sort parameters",
     "tabMoving": "This tab is being moved to another window.",
+    "transactionQueued": "Commit or remove the queued operations before moving this tab.",
     "undo": "Undo",
     "undoFailed": "Could not undo the edit: {{detail}}",
     "undoneTitle": "Undone",

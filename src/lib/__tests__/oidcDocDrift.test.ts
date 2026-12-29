@@ -31,9 +31,11 @@ describe('docs/oidc.md troubleshooting coverage', () => {
     }
   });
 
-  it('links the Database Tools follow-up issue from the export and import section', () => {
+  it('explains both Database Tools OIDC errors in the export and import section', () => {
     const doc = readFileSync('docs/oidc.md', 'utf-8');
     const section = doc.split('## Export and import')[1]?.split('\n## ')[0] ?? '';
-    expect(section).toContain('https://github.com/mqlens/mqlens-mongodb/issues/432');
+    const { errors } = JSON.parse(readFileSync('src/locales/en/shell.json', 'utf-8')).tools;
+    expect(section).toContain(errors.oidcUnsupportedByDatabaseTools);
+    expect(section).toContain(errors.oidcHostNotAllowed);
   });
 });

@@ -274,6 +274,11 @@
   "list": {
     "colorDotTitle": "Connection color"
   },
+  "local": {
+    "found": "MongoDB is running on this computer",
+    "foundVersion": "MongoDB {{version}} is running on this computer",
+    "signIn": "Sign in…"
+  },
   "passwordPrompt": {
     "message": "This connection was saved without its password. It is used for this connection only and is not saved.",
     "title": "Password for {{name}}"

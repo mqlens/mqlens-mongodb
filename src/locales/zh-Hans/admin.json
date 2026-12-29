@@ -437,6 +437,30 @@
       "usageNoData": "不可用（自重启以来无数据）"
     }
   },
+  "transactionView": {
+    "add": "添加操作",
+    "collection": "集合",
+    "commit": "提交",
+    "committed_other": "已提交 {{count}} 个操作。",
+    "confirmMany_other": "{{count}} 个操作会更改或删除其筛选器匹配的所有文档。",
+    "confirmTitle": "提交此事务？",
+    "database": "数据库",
+    "delete": "删除",
+    "document": "文档",
+    "filter": "筛选器",
+    "hint": "这些操作一起运行：要么全部保留，要么全部不保留。",
+    "insert": "插入",
+    "many": "所有匹配的文档",
+    "operation": "操作",
+    "remove": "移除操作",
+    "result": "匹配 {{matched}} 个，更改 {{changed}} 个",
+    "rolledBack": "操作 {{number}} 失败，因此已全部回滚。",
+    "test": "测试",
+    "testHint": "运行这些操作，显示结果，然后回滚",
+    "tested": "测试已运行并回滚。未更改任何内容。",
+    "unreadable": "操作 {{number}}：{{message}}",
+    "update": "更新"
+  },
   "userManagementView": {
     "actions": {
       "createUser": "创建用户",

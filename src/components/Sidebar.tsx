@@ -104,6 +104,7 @@ import {
   Settings,
   Radio,
   Terminal,
+  ListOrdered,
   Eye,
   Archive,
   Cog,
@@ -227,6 +228,7 @@ interface SidebarProps {
   onAnalyzeSchema?: (connectionId: string, dbName: string, collName: string) => void;
   onEditValidation?: (connectionId: string, dbName: string, collName: string) => void;
   onCreateView?: (connectionId: string, dbName: string) => void;
+  onNewTransaction?: (connectionId: string, dbName: string) => void;
   onOpenGridfs?: (connectionId: string, dbName: string, bucket: string) => void;
   /** Open a Dump tab scoped to the whole connection, a database, or a single collection. */
   onOpenDump?: (connectionId: string, dbName?: string, collName?: string) => void;
@@ -370,6 +372,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onAnalyzeSchema,
   onEditValidation,
   onCreateView,
+  onNewTransaction,
   onOpenGridfs,
   onOpenDump,
   onOpenRestore,
@@ -2338,6 +2341,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             <ContextMenuItem className={ctxItemClass} onClick={() => onCreateView?.(conn.id, dbName)} {...gate(conn.id, 'create_view')}>
                               <Eye />
                               <span>{t('ctx.createView')}</span>
+                            </ContextMenuItem>
+                            <ContextMenuItem className={ctxItemClass} onClick={() => onNewTransaction?.(conn.id, dbName)} {...gate(conn.id, 'run_transaction')}>
+                              <ListOrdered />
+                              <span>{t('ctx.newTransaction')}</span>
                             </ContextMenuItem>
                             <ContextMenuItem className={ctxItemClass} onClick={() => onCopyToClipboard?.(conn.id, dbName, [])}>
                               <Copy />
