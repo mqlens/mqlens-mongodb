@@ -84,6 +84,7 @@ test.describe('Connecting from the editor', () => {
     await app.open({ servers: { [STAGING_URI]: SAMPLE_SERVER } });
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     await page.getByLabel('Display Name').fill('Staging');
     await page.getByTestId('host-list').fill('staging.example:27017');
 
@@ -99,6 +100,7 @@ test.describe('Connecting from the editor', () => {
     await app.open({ servers: { 'mongodb://cluster0.ab12c.mongodb.net:27017': SAMPLE_SERVER } });
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     await page.getByTestId('host-list').fill('cluster0.ab12c.mongodb.net:27017');
 
     await page.getByTestId('editor-connect-btn').click();
@@ -110,6 +112,7 @@ test.describe('Connecting from the editor', () => {
     await app.open();
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     await page.getByTestId('host-list').fill('nowhere.example:27017');
 
     await button(page, 'Test Connection').click();
@@ -153,6 +156,7 @@ test.describe('Importing connections', () => {
     });
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     const importFile = async (path: string) => {
       await page.evaluate((file) => {
         window.__MQLENS_E2E__!.state.dialog.open = file;
@@ -178,6 +182,7 @@ test.describe('Importing connections', () => {
     await app.open();
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     const paste = async (text: string) => {
       await importMenu(page, 'import-paste-manually');
       await page.getByTestId('dialog-input').fill(text);
@@ -210,6 +215,7 @@ test.describe('Importing connections', () => {
     await app.open();
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     const clip = (text: string) => page.evaluate((value) => navigator.clipboard.writeText(value), text);
 
     await clip('   ');
@@ -281,6 +287,7 @@ test.describe('Saved connection settings', () => {
     expect(await colorOf()).toBe('red');
 
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     await page.getByLabel('Display Name').fill('Tagged');
     await page.getByTestId('host-list').fill('c.example:27017');
     await button(page, 'Color tag').click();

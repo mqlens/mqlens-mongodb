@@ -5,6 +5,7 @@ import { test, expect } from '../fixtures';
 async function openNewConnectionEditor(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'New connection', exact: true }).first().click();
   await page.getByRole('button', { name: 'New...', exact: true }).click();
+  await page.getByTestId('enter-manually').click();
   await expect(page.getByRole('heading', { name: 'New Connection' })).toBeVisible();
 }
 

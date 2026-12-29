@@ -14,6 +14,7 @@ async function openUnsaved(app: App, page: Page): Promise<void> {
   await app.open({ servers: { [STAGING_URI]: SAMPLE_SERVER } });
   await page.getByRole('button', { name: 'New connection', exact: true }).first().click();
   await page.getByRole('button', { name: 'New...', exact: true }).click();
+  await page.getByTestId('enter-manually').click();
   await page.getByLabel('Display Name').fill('Staging');
   await page.getByTestId('host-list').fill('staging.example:27017');
   await page.getByTestId('editor-connect-btn').click();

@@ -22,6 +22,7 @@ test.describe('Connection editor', () => {
     await app.open({ dialog: { open: '/certs/staging-ca.pem' } });
     await openManager(page);
     await page.getByRole('button', { name: 'New...', exact: true }).click();
+    await page.getByTestId('enter-manually').click();
     await page.getByLabel('Display Name').fill('Staging (secured)');
     await page.getByTestId('host-list').fill('staging.example:27017');
 
@@ -130,6 +131,7 @@ test.describe('Connection editor', () => {
     });
     await openManager(page);
     await page.getByRole('button', { name: 'New...', exact: true }).click();
+    await page.getByTestId('enter-manually').click();
     const advanced = editorTab(page, 'Advanced');
     await expect(advanced).toHaveAttribute('aria-expanded', 'false');
     await expect(editorTab(page, 'SSH Tunnel')).toHaveCount(0);
@@ -153,6 +155,7 @@ test.describe('Connection editor', () => {
     await app.open();
     await openManager(page);
     await page.getByRole('button', { name: 'New...', exact: true }).click();
+    await page.getByTestId('enter-manually').click();
     await page.getByLabel('Display Name').fill('Tuned');
     await page.getByTestId('host-list').fill('tuned.example:27017');
 
@@ -192,6 +195,7 @@ test.describe('Replica set members', () => {
     await app.open({ servers: { 'mongodb://seed.example:27017': SAMPLE_SERVER }, monitoring: { replSet: REPLICA_SET } });
     await openManager(page);
     await page.getByRole('button', { name: 'New...', exact: true }).click();
+    await page.getByTestId('enter-manually').click();
     await page.getByLabel('Display Name').fill('Prod set');
     await chooseIn(page, 'Standalone / Direct', 'Replica Set');
     await page.getByTestId('member-host-0').fill('seed.example');
@@ -213,6 +217,7 @@ test.describe('Replica set members', () => {
     await app.open({ servers: { 'mongodb://seed.example:27017': SAMPLE_SERVER } });
     await openManager(page);
     await page.getByRole('button', { name: 'New...', exact: true }).click();
+    await page.getByTestId('enter-manually').click();
     await chooseIn(page, 'Standalone / Direct', 'Replica Set');
     await page.getByTestId('member-host-0').fill('seed.example');
     await page.getByTestId('discover-members-btn').click();
