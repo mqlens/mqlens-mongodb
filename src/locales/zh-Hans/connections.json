@@ -154,6 +154,7 @@
   "editor": {
     "duplicateTitle": "复制连接",
     "editTitle": "编辑连接",
+    "inUse": "使用中",
     "newTitle": "新建连接",
     "tabsAria": "连接设置分区"
   },
@@ -307,6 +308,7 @@
   "tabs": {
     "advanced": "高级",
     "auth": "身份验证",
+    "options": "驱动选项",
     "proxy": "代理",
     "server": "服务器",
     "ssh": "SSH 隧道",

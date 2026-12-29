@@ -19,6 +19,13 @@ import enErrors from '../../locales/en/errors.json';
 // ConnectionManager now uses the in-app dialog system, so it must render inside a provider.
 const render = (ui: ReactElement) => rtlRender(<DialogProvider>{ui}</DialogProvider>);
 
+/** A tab under Advanced, unfolding that first when it is folded. */
+function foldedTab(name: string) {
+  const advanced = screen.getByRole('button', { name: 'Advanced' });
+  if (advanced.getAttribute('aria-expanded') === 'false') fireEvent.click(advanced);
+  return screen.getByRole('button', { name });
+}
+
 async function pickSelectOption(testId: string, optionName: RegExp | string) {
   fireEvent.click(screen.getByTestId(testId));
   fireEvent.click(await screen.findByRole('option', { name: optionName }));
@@ -647,7 +654,7 @@ describe('SSH agent auth in the editor (issue #130)', () => {
   const openSshTab = async () => {
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
     fireEvent.click(await screen.findByTestId('enter-manually'));
-    fireEvent.click(screen.getByRole('button', { name: /ssh tunnel/i }));
+    fireEvent.click(foldedTab('SSH Tunnel'));
     fireEvent.click(screen.getByLabelText(/enable ssh tunnel/i));
   };
 
@@ -705,7 +712,7 @@ describe('SSH agent auth in the editor (issue #130)', () => {
     fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
 
     // The SSH tab reflects the persisted agent auth without touching anything.
-    fireEvent.click(screen.getByRole('button', { name: /ssh tunnel/i }));
+    fireEvent.click(foldedTab('SSH Tunnel'));
     expect(screen.getByTestId('ssh-agent-note')).toBeInTheDocument();
     expect(screen.queryByPlaceholderText('~/.ssh/id_ed25519')).not.toBeInTheDocument();
 
@@ -728,7 +735,7 @@ describe('SSH agent auth in the editor (issue #130)', () => {
     fireEvent.click((await screen.findAllByText('Atlas Cluster'))[0]);
     fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
 
-    fireEvent.click(screen.getByRole('button', { name: /ssh tunnel/i }));
+    fireEvent.click(foldedTab('SSH Tunnel'));
     expect(screen.getByTestId('ssh-srv-warning')).toBeInTheDocument();
     expect(screen.getByTestId('ssh-srv-warning')).toHaveTextContent(/cannot be used with the current single-host SSH tunnel/i);
   });
@@ -739,7 +746,7 @@ describe('SSH agent auth in the editor (issue #130)', () => {
     fireEvent.click((await screen.findAllByText('Bastion'))[0]);
     fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
 
-    fireEvent.click(screen.getByRole('button', { name: /ssh tunnel/i }));
+    fireEvent.click(foldedTab('SSH Tunnel'));
     expect(screen.queryByTestId('ssh-srv-warning')).not.toBeInTheDocument();
   });
 });
@@ -3914,7 +3921,7 @@ describe('URI options survive an edit and are editable on the Advanced tab', () 
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
     fireEvent.click(await screen.findByTestId('enter-manually'));
-    fireEvent.click(screen.getByRole('button', { name: /^advanced$/i }));
+    fireEvent.click(foldedTab('Driver Options'));
 
     await pickSelectOption('read-preference-select', /^nearest$/i);
     fireEvent.change(screen.getByLabelText(/read preference tags/i), { target: { value: 'dc:ny\n\n' } });
@@ -4098,7 +4105,7 @@ describe('Discover cannot be steered by what a server reports', () => {
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
     fireEvent.click(await screen.findByTestId('enter-manually'));
     await pickSelectOption('topology-select', /^replica set$/i);
-    fireEvent.click(screen.getByRole('button', { name: /ssh tunnel/i }));
+    fireEvent.click(foldedTab('SSH Tunnel'));
     fireEvent.click(screen.getByLabelText(/enable ssh tunnel/i));
     fireEvent.click(screen.getByRole('button', { name: /^server$/i }));
     expect(screen.getByRole('button', { name: /discover/i })).toBeDisabled();
@@ -4222,7 +4229,7 @@ describe('a client certificate with an encrypted key', () => {
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click((await screen.findAllByText('Secure'))[0]);
     fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
-    fireEvent.click(screen.getByRole('button', { name: /^tls \/ ssl$/i }));
+    fireEvent.click(foldedTab('TLS / SSL'));
     fireEvent.change(screen.getByLabelText(/client certificate/i), { target: { value: '/keys/client.pem' } });
     const passphrase = screen.getByLabelText(/key passphrase/i);
     expect(passphrase).toHaveAttribute('type', 'password');
@@ -4447,7 +4454,7 @@ describe("reusing another connection's SSH tunnel", () => {
     render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /new\.\.\./i }));
     fireEvent.click(await screen.findByTestId('enter-manually'));
-    fireEvent.click(screen.getByRole('button', { name: /^ssh tunnel$/i }));
+    fireEvent.click(foldedTab('SSH Tunnel'));
     fireEvent.click(screen.getByLabelText(/enable ssh tunnel/i));
     await pickSelectOption('ssh-reuse-select', /orders \(ops@bastion\.example:2222\)/i);
     expect(screen.getByLabelText(/ssh server host/i)).toHaveValue('bastion.example');
@@ -4676,7 +4683,7 @@ describe('the connection editor laid out as a tabbed form', () => {
 
   it('turns TLS on with a checkbox and picks the CA source with radio buttons', async () => {
     await openNew();
-    fireEvent.click(screen.getByRole('button', { name: /^tls \/ ssl$/i }));
+    fireEvent.click(foldedTab('TLS / SSL'));
     const useTls = screen.getByLabelText(/use tls/i);
     expect(useTls).not.toBeChecked();
     expect(screen.getByLabelText(/client certificate/i)).toBeDisabled();
@@ -4692,7 +4699,7 @@ describe('the connection editor laid out as a tabbed form', () => {
 
   it('keeps the own CA file choice when TLS is turned off and on again', async () => {
     await openNew();
-    fireEvent.click(screen.getByRole('button', { name: /^tls \/ ssl$/i }));
+    fireEvent.click(foldedTab('TLS / SSL'));
     const useTls = screen.getByLabelText(/use tls/i);
     fireEvent.click(useTls);
     fireEvent.click(screen.getByRole('radio', { name: /own ca file/i }));
@@ -4706,11 +4713,11 @@ describe('the connection editor laid out as a tabbed form', () => {
 
   it('keeps SSH and proxy fields on screen, disabled, while they are off', async () => {
     await openNew();
-    fireEvent.click(screen.getByRole('button', { name: /^ssh tunnel$/i }));
+    fireEvent.click(foldedTab('SSH Tunnel'));
     expect(screen.getByLabelText(/ssh server host/i)).toBeDisabled();
     fireEvent.click(screen.getByLabelText(/enable ssh tunnel/i));
     expect(screen.getByLabelText(/ssh server host/i)).toBeEnabled();
-    fireEvent.click(screen.getByRole('button', { name: /^proxy$/i }));
+    fireEvent.click(foldedTab('Proxy'));
     expect(screen.getByLabelText(/^proxy host$/i)).toBeDisabled();
     fireEvent.click(screen.getByLabelText(/enable socks5/i));
     expect(screen.getByLabelText(/^proxy host$/i)).toBeEnabled();
@@ -4994,6 +5001,110 @@ describe('custom connection order', () => {
   });
 });
 
+describe('the folded editor tabs (#368)', () => {
+  beforeEach(() => mockInvoke.mockReset());
+
+  const tab = (name: string) => screen.queryByRole('button', { name });
+  const toggle = () => screen.getByRole('button', { name: 'Advanced' });
+  const open = async (profile?: object, action: 'Edit' | 'Duplicate' = 'Edit') => {
+    mockInvoke.mockImplementation((cmd: string) =>
+      cmd === 'load_connection_profiles' ? Promise.resolve(profile ? [{ id: 'p1', name: 'Saved', ...profile }] : []) : Promise.resolve(null));
+    render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
+    if (!profile) {
+      fireEvent.click(await screen.findByRole('button', { name: 'New...' }));
+      return void fireEvent.click(screen.getByTestId('enter-manually'));
+    }
+    fireEvent.click((await screen.findAllByText('Saved'))[0]);
+    fireEvent.click(screen.getByRole('button', { name: action }));
+  };
+  const ssh = { enabled: true, host: 'bastion', port: 22, user: 'ops', auth: { type: 'agent' } };
+
+  it('shows Server and Authentication, and the rest once Advanced is open', async () => {
+    await open();
+    expect(tab('Server')).toBeInTheDocument();
+    expect(tab('Authentication')).toBeInTheDocument();
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+    const folded = ['TLS / SSL', 'SSH Tunnel', 'Proxy', 'Driver Options'];
+    for (const name of folded) expect(tab(name)).toBeNull();
+    // A blank form's own defaults are not settings anyone made.
+    expect(screen.queryByTestId('advanced-in-use')).toBeNull();
+
+    fireEvent.click(toggle());
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true');
+    for (const name of folded) expect(tab(name)).not.toHaveAttribute('title');
+  });
+
+  it('goes back to Server when it is folded with one of its tabs showing', async () => {
+    await open();
+    fireEvent.click(toggle());
+    fireEvent.click(tab('Proxy')!);
+    fireEvent.click(toggle());
+    expect(tab('Proxy')).toBeNull();
+    expect(tab('Server')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('host-list')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['TLS / SSL', { uri: 'mongodb://h:27017/?tls=true' }],
+    ['TLS / SSL', { uri: 'mongodb+srv://h.example/?tls=false' }],
+    ['TLS / SSL', { uri: 'mongodb+srv://h.example/?tlsCertificateKeyFile=%2Fc.pem' }],
+    ['SSH Tunnel', { uri: 'mongodb://h:27017', ssh }],
+    ['Proxy', { uri: 'mongodb://h:27017/?proxyHost=p.example' }],
+  ])('opens unfolded on a profile that uses %s (%j), and still names it when folded', async (name, profile) => {
+    await open(profile);
+    expect(tab(name)).toHaveAttribute('title', 'In use');
+    expect(screen.queryByTestId('advanced-in-use')).toBeNull();
+    fireEvent.click(toggle());
+    expect(screen.getByTestId('advanced-in-use')).toHaveTextContent(name);
+  });
+
+  it('stays folded for driver options alone, and names them', async () => {
+    await open({ uri: 'mongodb+srv://h.example/?retryWrites=true&w=majority' });
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('advanced-in-use')).toHaveTextContent(/^Driver Options$/);
+  });
+
+  it.each([
+    'mongodb://h:27017',
+    'mongodb://h:27017/?tls=false',
+    'mongodb+srv://h.example/?tls=true',
+    'mongodb://h:27017?appName=MQLens&connectTimeoutMS=10000&serverSelectionTimeoutMS=30000',
+  ])('marks nothing on %s', async (uri) => {
+    await open({ uri });
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('advanced-in-use')).toBeNull();
+  });
+
+  it('folds again when a connection string is imported next', async () => {
+    await open({ uri: 'mongodb://h:27017/?tls=true' });
+    expect(tab('TLS / SSL')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { readText: async () => 'mongodb://h2:27017' } } }));
+    fireEvent.pointerDown(await screen.findByTestId('import-uri-toolbar-btn'), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByTestId('import-from-clipboard'));
+    expect(await screen.findByRole('button', { name: 'Advanced' })).toHaveAttribute('aria-expanded', 'false');
+    vi.unstubAllGlobals();
+  });
+
+  it('unfolds on a copy of a profile too, and folds again for a new connection', async () => {
+    await open({ uri: 'mongodb://h:27017/?tls=true' }, 'Duplicate');
+    expect(tab('TLS / SSL')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'New...' }));
+    fireEvent.click(screen.getByTestId('enter-manually'));
+    expect(tab('TLS / SSL')).toBeNull();
+  });
+
+  it.each([['mongodb://h:27017/?tls=true', 'true'], ['mongodb://h:27017', 'false']])('carries %s from the paste screen with Advanced expanded: %s', async (uri, expanded) => {
+    mockInvoke.mockImplementation((cmd: string) => Promise.resolve(cmd === 'load_connection_profiles' ? [] : null));
+    render(<ConnectionManager isOpen={true} onClose={() => {}} onConnect={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'New...' }));
+    fireEvent.change(screen.getByLabelText('Connection URI'), { target: { value: uri } });
+    fireEvent.click(screen.getByTestId('enter-manually'));
+    expect(toggle()).toHaveAttribute('aria-expanded', expanded);
+  });
+});
+
 describe('adding a connection from its connection string (#365)', () => {
   const calls: { cmd: string; args: any }[] = [];
 
@@ -5189,7 +5300,7 @@ describe('offering a MongoDB that is already running here (#367)', () => {
     await screen.findByTestId('local-server');
     fireEvent.click(screen.getByRole('button', { name: /new\.\.\./i }));
     fireEvent.click(screen.getByTestId('enter-manually'));
-    fireEvent.click(screen.getByRole('button', { name: 'SSH Tunnel' }));
+    fireEvent.click(foldedTab('SSH Tunnel'));
     fireEvent.click(document.getElementById('ssh-enable')!);
     fireEvent.change(screen.getByPlaceholderText('ssh.server.com'), { target: { value: 'bastion.example' } });
     fireEvent.click(within(screen.getByTestId('local-server')).getByRole('button', { name: 'Connect' }));
@@ -5325,7 +5436,7 @@ describe('fixing a failed connection from its error (#366)', () => {
     ['Server selection timeout: No available servers'],
   ])('takes "%s" back to the server address', async (error) => {
     await failWith(error);
-    fireEvent.click(screen.getByRole('button', { name: 'TLS / SSL' }));
+    fireEvent.click(foldedTab('TLS / SSL'));
     fireEvent.click(screen.getByRole('button', { name: 'Edit server' }));
     expect(screen.getByLabelText(/connection uri/i)).toHaveFocus();
   });

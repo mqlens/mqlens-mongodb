@@ -382,11 +382,38 @@ const ConnectionColorDot = ({ color, className }: { color?: string | null; class
 const TABS = [
   { id: 'server', labelKey: 'tabs.server' },
   { id: 'auth', labelKey: 'tabs.auth' },
+];
+
+/** The tabs most connections never need, folded under Advanced (#368). */
+const ADVANCED_TABS = [
   { id: 'tls', labelKey: 'tabs.tls' },
   { id: 'ssh', labelKey: 'tabs.ssh' },
   { id: 'proxy', labelKey: 'tabs.proxy' },
-  { id: 'adv', labelKey: 'tabs.advanced' },
+  { id: 'adv', labelKey: 'tabs.options' },
 ];
+
+const DRIVER_OPTION_FIELDS = [
+  'defaultDb', 'readPreference', 'readPreferenceTags', 'compression', 'appName', 'connectTimeout',
+  'serverSelectionTimeout', 'socketTimeout', 'maxIdleTime', 'maxPoolSize', 'retryWrites', 'loadBalanced',
+  'writeConcernW', 'wtimeout', 'journal', 'extraOptions',
+] as const;
+
+/** Which of the folded tabs hold a setting that is in force. */
+const advancedInUse = (s: typeof BLANK_CONN): string[] => {
+  const used = s.sshEnabled ? ['ssh'] : [];
+  // A URI typed whole is used as typed; the fields these tabs show are not.
+  if (s.topology === 'uri') return used;
+  // mongodb+srv:// is TLS already, so there it is turning it off that counts.
+  const tls = s.protocol === 'mongodb+srv' ? s.tlsOffExplicit || s.tlsMode === 'file' || !!s.tlsClientCert : s.tlsMode !== 'off';
+  if (tls || s.tlsAllowInvalidHosts || s.tlsAllowInvalidCerts) used.unshift('tls');
+  if (s.proxyEnabled) used.push('proxy');
+  // Blank is a default too: what a saved URI leaves out reads back as blank.
+  if (DRIVER_OPTION_FIELDS.some((f) => s[f] && s[f] !== BLANK_CONN[f])) used.push('adv');
+  return used;
+};
+
+/** Open Advanced on a profile that uses it. Driver options alone only get named: most Atlas strings carry some. */
+const opensAdvanced = (s: typeof BLANK_CONN) => advancedInUse(s).some((id) => id !== 'adv');
 
 // Turn a raw mongodb driver error (often a huge "server selection timeout" with
 // the full topology dump) into a concise root-cause headline + actionable hint.
@@ -971,6 +998,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
   const [seedError, setSeedError] = useState<string | null>(null);
   const [editorState, setEditorState] = useState<typeof BLANK_CONN>(BLANK_CONN);
   const [activeEditorTab, setActiveEditorTab] = useState('server');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [revealUri, setRevealUri] = useState(false);
   // A new connection opens on its connection string alone (#365).
@@ -1091,6 +1119,23 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
   // Escape now answers the save offer, so dismissing an export preview would
   // have silently chosen 'Don't save' and taken the manager with it
   // (#369 review).
+  const inUse = advancedInUse(editorState);
+  const foldedTabActive = ADVANCED_TABS.some((tab) => tab.id === activeEditorTab);
+  const advancedShown = advancedOpen || foldedTabActive;
+  const editorTab = (tab: { id: string; labelKey: string }) => (
+    <button
+      key={tab.id}
+      type="button"
+      aria-pressed={activeEditorTab === tab.id}
+      title={inUse.includes(tab.id) ? t('editor.inUse') : undefined}
+      onClick={() => setActiveEditorTab(tab.id)}
+      className={cn(editorTabClass(activeEditorTab === tab.id), 'flex items-center gap-1.5')}
+    >
+      {t(tab.labelKey)}
+      {inUse.includes(tab.id) && <span className="size-1.5 rounded-full bg-primary" aria-hidden />}
+    </button>
+  );
+
   const nestedLayerOpen = !!exportDialog || showFolderDialog;
   useEscapeClose(isOpen && showEditDialog && !nestedLayerOpen, () => closeEditor());
 
@@ -1183,6 +1228,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     pristineEditorRef.current = null;
     setTesting(false);
     setActiveEditorTab('server');
+    setAdvancedOpen(false);
     setShowEditDialog(true);
   };
 
@@ -1231,6 +1277,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     pristineEditorRef.current = null;
     setTesting(false);
     setActiveEditorTab('server');
+    setAdvancedOpen(opensAdvanced(opened));
     pristineEditorRef.current = JSON.stringify(opened);
     setShowEditDialog(true);
   };
@@ -1240,7 +1287,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     if (!profile) return;
     
     setEditMode('duplicate');
-    setEditorState({
+    const copy: typeof BLANK_CONN = {
       ...BLANK_CONN,
       name: `${profile.name} (Copy)`,
       uri: profile.uri,
@@ -1266,7 +1313,9 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
       // silently dropping the safeguard back to unguarded `normal` would
       // be the surprising outcome here, not the safe one.
       connectionMode: profile.connection_mode ?? 'normal',
-    });
+    };
+    setEditorState(copy);
+    setAdvancedOpen(opensAdvanced(copy));
     setError(null);
     setTestResult(null);
     setPendingSave(null);
@@ -1971,7 +2020,9 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
   /** Leave the connection string for the form, taking what it said along. */
   const enterDetailsManually = () => {
     setPasteFirst(false);
-    setEditorState(prev => ({ ...prev, topology: BLANK_CONN.topology, ...pastedUri }));
+    const entered = { ...editorState, topology: BLANK_CONN.topology, ...pastedUri };
+    setEditorState(entered);
+    setAdvancedOpen(opensAdvanced(entered));
   };
 
   const openEditorForImport = () => {
@@ -1996,6 +2047,7 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
     setImportError(null);
     setTesting(false);
     setActiveEditorTab('server');
+    setAdvancedOpen(false);
     setShowEditDialog(true);
   };
 
@@ -3253,17 +3305,27 @@ export const ConnectionManager: React.FC<ConnectionManagerProps> = ({
             <div className="flex min-h-0 flex-1 flex-col">
             {!pendingSave && !pasteView && (
               <nav className="flex shrink-0 flex-wrap border-b border-border px-3" aria-label={t('editor.tabsAria')}>
-                {TABS.map(tab => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    aria-pressed={activeEditorTab === tab.id}
-                    onClick={() => setActiveEditorTab(tab.id)}
-                    className={editorTabClass(activeEditorTab === tab.id)}
-                  >
-                    {t(tab.labelKey)}
-                  </button>
-                ))}
+                {TABS.map(editorTab)}
+                <button
+                  type="button"
+                  aria-expanded={advancedShown}
+                  onClick={() => {
+                    setAdvancedOpen(!advancedShown);
+                    if (foldedTabActive) setActiveEditorTab('server');
+                  }}
+                  className={cn(editorTabClass(false), 'flex items-center gap-1')}
+                >
+                  <ChevronRight size={12} className={cn('transition-transform', advancedShown && 'rotate-90')} aria-hidden />
+                  {t('tabs.advanced')}
+                </button>
+                {advancedShown
+                  ? ADVANCED_TABS.map(editorTab)
+                  : inUse.length > 0 && (
+                    <span data-testid="advanced-in-use" title={t('editor.inUse')} className="flex items-center gap-1.5 text-ui-2xs text-muted-foreground">
+                      <span className="size-1.5 rounded-full bg-primary" aria-hidden />
+                      {ADVANCED_TABS.filter(tab => inUse.includes(tab.id)).map(tab => t(tab.labelKey)).join(', ')}
+                    </span>
+                  )}
               </nav>
             )}
 

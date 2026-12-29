@@ -1,11 +1,10 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures';
 import { SAMPLE_SERVER } from '../harness/seed';
-import { callFrom } from '../helpers';
+import { callFrom, openFoldedTab } from '../helpers';
 
 const STAGING_URI = 'mongodb://staging.example:27017';
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-const editorTab = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
 /** Quick Start → Connection Manager. */
 async function openManager(page: Page): Promise<void> {
@@ -75,7 +74,7 @@ test.describe('Connection editor checks', () => {
     await openManager(page);
     await newConnection(page, 'Behind a proxy', 'internal.example:27017');
 
-    await editorTab(page, 'Proxy').click();
+    await openFoldedTab(page, 'Proxy');
     await page.locator('#proxy-enable').check();
     await page.getByPlaceholder('proxy.internal').fill('proxy.corp.example');
     await page.getByPlaceholder('username').fill('relay');
