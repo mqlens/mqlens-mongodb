@@ -1,4 +1,4 @@
-use mongodb::bson::{doc, oid::ObjectId, DateTime};
+use mongodb::bson::{doc, oid::ObjectId, DateTime, Document};
 use mqlens_core::connect::{Connection, Find, PAGE_SIZE};
 use mqlens_core::connection_test::{test_saved, PhaseUpdate, TestPhase};
 use mqlens_core::oidc::mock_idp::MockIdp;
@@ -289,4 +289,97 @@ async fn an_untrusted_certificate_is_not_called_a_missing_server() {
     let (phase, _, message) = steps.last().unwrap();
     assert_eq!(phase, &TestPhase::Ping);
     assert!(message.as_ref().unwrap().starts_with(&untrusted), "{message:?}");
+}
+
+#[tokio::test]
+async fn one_document_can_be_changed_added_and_deleted() {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else { return };
+    let name = format!("mqlens_core_{}", uuid::Uuid::new_v4().simple());
+    let db = mongodb::Client::with_uri_str(&uri).await.unwrap().database(&name);
+    let raw = |document: &Document| mongodb::bson::RawDocumentBuf::from_document(document).unwrap();
+    let items = db.collection::<Document>("items");
+    let stored = |id: i32| {
+        let items = items.clone();
+        async move { items.find_one(doc! { "_id": id }).await.unwrap() }
+    };
+    let ada = doc! { "_id": 1, "name": "Ada", "a.b": f64::NAN, "price": { "amount": 5.0, "currency": "EUR" } };
+    items.insert_many([&ada, &doc! { "_id": 2, "name": "Bo" }, &doc! { "_id": 3 }]).await.unwrap();
+    let odd = doc! { "_id": 4, "price": { "$numberLong": "7" } };
+    db.collection::<mongodb::bson::RawDocumentBuf>("items").insert_one(raw(&odd)).await.unwrap();
+
+    let everything = Find::default();
+    let open = |mode: &str| {
+        let profile = profile(serde_json::json!({ "uri": uri, "connection_mode": mode }));
+        async move { Connection::open(&profile, no_browser_opener()).await.unwrap() }
+    };
+    // One document at a time needs no typed confirmation, as in the shipping app.
+    let connection = open("confirm_destructive").await;
+    assert!(!connection.is_read_only());
+
+    // The whole document is opened, though the row shows only part of it.
+    let opened = connection.open_document(&name, "items", &everything, &doc! { "_id": 1 }).await.unwrap();
+    assert_eq!(opened.cannot_edit, None);
+    assert_eq!(opened.id_text(), "_id: 1");
+    assert!(opened.text.contains(r#""a.b": NaN"#), "{}", opened.text);
+    connection.save_document(&name, "items", &opened, &opened.text.replace("Ada", "Ada Lund")).await.unwrap();
+    let mut changed = ada.clone();
+    changed.insert("name", "Ada Lund");
+    assert_eq!(raw(&stored(1).await.unwrap()), raw(&changed));
+
+    // Someone else's change since then is not written over.
+    let refused = connection.save_document(&name, "items", &opened, "{ _id: 1 }").await.unwrap_err();
+    assert!(refused.starts_with("Not saved. This document was changed"), "{refused}");
+    assert_eq!(raw(&stored(1).await.unwrap()), raw(&changed));
+    let bo = connection.open_document(&name, "items", &everything, &doc! { "_id": 2 }).await.unwrap();
+    items.delete_one(doc! { "_id": 2 }).await.unwrap();
+    let refused = connection.save_document(&name, "items", &bo, "{ _id: 2, a: 1 }").await.unwrap_err();
+    assert!(refused.starts_with("Not saved. This document was deleted"), "{refused}");
+    assert_eq!(stored(2).await, None);
+    assert!(connection.delete_document(&name, "items", &bo).await.unwrap_err().contains("already deleted"));
+
+    // A document keeps its _id.
+    let three = connection.open_document(&name, "items", &everything, &doc! { "_id": 3 }).await.unwrap();
+    for text in ["{ _id: 30 }", "{ a: 1 }"] {
+        let refused = connection.save_document(&name, "items", &three, text).await.unwrap_err();
+        assert!(refused.contains("_id cannot be changed"), "{refused}");
+    }
+    let refused = connection.save_document(&name, "items", &three, "{ _id: 3, }}").await.unwrap_err();
+    assert!(refused.starts_with("Line 1, column 12"), "{refused}");
+
+    // Text would turn this one's price into a number.
+    let opened = connection.open_document(&name, "items", &everything, &doc! { "_id": 4 }).await.unwrap();
+    assert!(opened.cannot_edit.is_some());
+    assert!(connection.save_document(&name, "items", &opened, "{ _id: 4 }").await.is_err());
+    let found: mongodb::bson::RawDocumentBuf = db.collection("items").find_one(doc! { "_id": 4 }).await.unwrap().unwrap();
+    assert_eq!(found, raw(&odd));
+
+    // A row that does not carry the stored _id does not say which document it is.
+    let renamed = Find::read("", "", "{ _id: '$name' }").unwrap();
+    assert!(connection.open_document(&name, "items", &renamed, &doc! { "_id": 3 }).await.is_err());
+    assert!(connection.open_document(&name, "items", &everything, &doc! { "a": 3 }).await.is_err());
+
+    connection.insert_document(&name, "items", "{ _id: 5, at: ISODate('2026-12-30') }").await.unwrap();
+    assert!(stored(5).await.unwrap().get_datetime("at").is_ok());
+    connection.insert_document(&name, "items", "{ _id: { a: 1 } }").await.unwrap();
+    let nested = connection.open_document(&name, "items", &everything, &doc! { "_id": { "a": 1 } }).await.unwrap();
+    assert_eq!(nested.id_text(), "_id: { a: 1 }");
+    let twice = connection.insert_document(&name, "items", "{ _id: 5 }").await.unwrap_err();
+    assert!(twice.contains("duplicate key") && !twice.contains("RawDocumentBuf"), "{twice}");
+    connection.delete_document(&name, "items", &three).await.unwrap();
+    assert_eq!(stored(3).await, None);
+
+    // Nothing is written through a read-only connection.
+    let reader = open("read_only").await;
+    assert!(reader.is_read_only());
+    let one = reader.open_document(&name, "items", &everything, &doc! { "_id": 1 }).await.unwrap();
+    for refused in [
+        reader.save_document(&name, "items", &one, "{ _id: 1 }").await,
+        reader.delete_document(&name, "items", &one).await,
+        reader.insert_document(&name, "items", "{ _id: 6 }").await,
+    ] {
+        assert!(refused.unwrap_err().starts_with("This connection is read-only"));
+    }
+    assert_eq!(raw(&stored(1).await.unwrap()), raw(&changed));
+    assert_eq!(stored(6).await, None);
+    db.drop().await.unwrap();
 }

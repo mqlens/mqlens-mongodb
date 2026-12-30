@@ -102,9 +102,8 @@ impl WriteOp {
     }
 }
 
-/// Exact rejection string for a `ReadOnly` connection (spec-mandated wording).
-pub const READ_ONLY_MSG: &str =
-    "This connection is read-only (production safeguard). Change the connection mode in its settings to modify data.";
+pub use mqlens_core::profiles::READ_ONLY_MSG;
+
 /// Exact rejection string for an unconfirmed destructive op on a `ConfirmDestructive` connection.
 pub const CONFIRM_MSG: &str =
     "This operation modifies production data on a safeguarded connection. Confirm by typing the collection name.";

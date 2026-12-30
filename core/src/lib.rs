@@ -12,6 +12,7 @@ pub mod connect;
 pub mod connection_test;
 pub mod driver_client;
 pub mod durable;
+pub mod edit;
 pub mod oidc;
 pub mod oidc_cache;
 pub mod oidc_login;

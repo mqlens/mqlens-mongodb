@@ -4,14 +4,14 @@ use crate::browse::{self, CollectionInfo};
 use crate::driver_client::{apply_main_timeouts, new_client};
 use crate::oidc::{BrowserOpener, OidcSession};
 use crate::oidc_login::{attach_human_login, check_real_host_before_tunnel, HumanLogin, LoginReport};
-use crate::profiles::ConnectionProfile;
+use crate::profiles::{ConnectionMode, ConnectionProfile};
 use crate::query_text;
 use crate::ssh_tunnel::{self, SshTunnel};
 use crate::summary::summarize;
 use crate::uri::{normalize_mongodb_uri_options, uri_requests_oidc};
 use futures::TryStreamExt as _;
 use mongodb::bson::{doc, Bson, Document, RawDocumentBuf};
-use mongodb::error::{Error, ErrorKind};
+use mongodb::error::{CommandError, Error, ErrorKind, WriteError, WriteFailure};
 use mongodb::options::ClientOptions;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,10 +24,11 @@ const CELL_CHARS: usize = 200;
 
 /// Has to be used inside a tokio runtime, but can be dropped anywhere.
 pub struct Connection {
-    client: mongodb::Client,
+    pub(crate) client: mongodb::Client,
     _sign_in: SignIn,
     /// Closes with the connection.
     _tunnel: Option<SshTunnel>,
+    pub(crate) mode: ConnectionMode,
 }
 
 /// The driver's own task runs the sign-in, so dropping the attempt does not end
@@ -89,7 +90,7 @@ impl Connection {
                 Some(key) => key.to_string(),
                 None => why_not(&e, &summarize(profile).hosts),
             })?;
-        Ok(Self { client, _sign_in: sign_in, _tunnel: tunnel })
+        Ok(Self { client, _sign_in: sign_in, _tunnel: tunnel, mode: profile.connection_mode })
     }
 
     pub async fn databases(&self) -> Result<Vec<String>, String> {
@@ -149,9 +150,12 @@ impl Connection {
 
 /// Why the server would not `act` on documents, without the raw reply that the
 /// driver adds to its words.
-fn refusal(act: &str, error: Error) -> String {
+pub(crate) fn refusal(act: &str, error: Error) -> String {
     match error.kind.as_ref() {
-        ErrorKind::Command(command) => format!("The server refused this: {}", command.message),
+        ErrorKind::Command(CommandError { message, .. })
+        | ErrorKind::Write(WriteFailure::WriteError(WriteError { message, .. })) => {
+            format!("The server refused this: {message}")
+        }
         _ => format!("Failed to {act} documents: {error}"),
     }
 }
@@ -206,7 +210,7 @@ fn why_not(error: &Error, hosts: &str) -> String {
 pub struct Find {
     filter: Document,
     sort: Document,
-    fields: Document,
+    pub(crate) fields: Document,
 }
 
 impl Find {

@@ -23,6 +23,10 @@ pub enum ConnectionMode {
     ConfirmDestructive,
 }
 
+/// What every write is refused with on a `ReadOnly` connection.
+pub const READ_ONLY_MSG: &str =
+    "This connection is read-only (production safeguard). Change the connection mode in its settings to modify data.";
+
 /// OIDC settings that cannot live in the URI. `ALLOWED_HOSTS` is one:
 /// `ClientOptions::parse` rejects it as a URI option, so it is applied to the
 /// credential after parsing. A struct rather than a bare `Vec<String>` so
