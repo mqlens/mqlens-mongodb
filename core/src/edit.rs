@@ -188,8 +188,7 @@ impl Connection {
     ) -> Result<u64, String> {
         let writable = self.writable_at_once(database, collection, confirmed)?;
         let update = read_update(update)?;
-        let updated =
-            writable.update_many(query.filter.clone(), update).await.map_err(|e| refusal("update", e))?;
+        let updated = writable.update_many(query.filter.clone(), update).await.map_err(|e| refusal("update", e))?;
         Ok(updated.modified_count)
     }
 

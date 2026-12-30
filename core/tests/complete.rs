@@ -156,7 +156,9 @@ fn long_names_are_not_kept() {
 fn an_id_typed_as_text_is_looked_up_as_an_id() {
     let id = "6b357bf098d6068bdb33e000";
     let mut fields = fields();
+    fields.learn(&doc! { "owner": { "id": null } });
     fields.learn(&doc! { "owner": { "id": ObjectId::new() }, "code": "x" });
+    fields.learn(&doc! { "owner": { "id": null } });
     let with = |text: &str| ids_in_filter(&text.replace("ID", id), &fields).map(|text| text.replace(id, "ID"));
     let some = |text: &str| Some(text.to_string());
     assert_eq!(with("_id: 'ID'"), some("_id: ObjectId(\"ID\")"));

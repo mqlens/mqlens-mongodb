@@ -821,6 +821,13 @@ async fn many_documents_can_be_changed_and_deleted(cx: &mut TestAppContext) {
         look(cx, window, |window| window.find("apply-many").disabled()),
         Some(true)
     );
+    // Nor from the keyboard.
+    press(cx, window, "ctrl-enter");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(look(cx, window, |window| window
+        .try_find("many-error")
+        .is_none()));
     fill(cx, window, "confirm-name", "people").await;
     click(cx, window, "apply-many").await;
     wait_for_label(
@@ -834,6 +841,13 @@ async fn many_documents_can_be_changed_and_deleted(cx: &mut TestAppContext) {
 
     // Leaving asks first.
     click(cx, window, "insert").await;
+    assert_eq!(
+        look(cx, window, |window| {
+            let asked = window.find_by_label("Discard your changes?");
+            asked.description().unwrap().to_string()
+        }),
+        "What you typed is not saved."
+    );
     click(cx, window, "cancel").await;
     click(cx, window, "apply-many").await;
     wait_for_label(cx, window, "many-done", "3 documents changed.").await;

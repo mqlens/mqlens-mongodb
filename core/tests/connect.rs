@@ -190,8 +190,7 @@ async fn a_real_server_can_be_browsed() {
     db.drop().await.unwrap();
 
     assert!(databases.contains(&name));
-    let mut found: Vec<_> =
-        collections.iter().map(|c| (c.name.as_str(), c.collection_type.as_str())).collect();
+    let mut found: Vec<_> = collections.iter().map(|c| (c.name.as_str(), c.collection_type.as_str())).collect();
     found.sort();
     assert_eq!(
         found,
@@ -352,7 +351,8 @@ async fn one_document_can_be_changed_added_and_deleted() {
     let opened = connection.open_document(&name, "items", &everything, &doc! { "_id": 4 }).await.unwrap();
     assert!(opened.cannot_edit.is_some());
     assert!(connection.save_document(&name, "items", &opened, "{ _id: 4 }").await.is_err());
-    let found: mongodb::bson::RawDocumentBuf = db.collection("items").find_one(doc! { "_id": 4 }).await.unwrap().unwrap();
+    let found: mongodb::bson::RawDocumentBuf =
+        db.collection("items").find_one(doc! { "_id": 4 }).await.unwrap().unwrap();
     assert_eq!(found, raw(&odd));
 
     // A row that does not carry the stored _id does not say which document it is.
@@ -426,7 +426,16 @@ async fn many_documents_can_be_changed_and_deleted() {
     assert_eq!(connection.count_exactly(&name, "many", &even).await, Ok(5));
 
     // What is not an update would replace whole documents.
-    for not_one in ["", "{}", "{ n: 1 }", "{ $set: { n: 1 }, n: 1 }", "[]", "[{ n: 1 }]", "[{ $set: { n: 1 }, $unset: 'n' }]", "[1]"] {
+    for not_one in [
+        "",
+        "{}",
+        "{ n: 1 }",
+        "{ $set: { n: 1 }, n: 1 }",
+        "[]",
+        "[{ n: 1 }]",
+        "[{ $set: { n: 1 }, $unset: 'n' }]",
+        "[1]",
+    ] {
         let refused = connection.update_many(&name, "many", &even, not_one, false).await.unwrap_err();
         assert!(refused.starts_with("An update needs operators"), "{not_one}: {refused}");
     }
@@ -436,7 +445,8 @@ async fn many_documents_can_be_changed_and_deleted() {
     let changed = connection.update_many(&name, "many", &even, "$set: { n: 4 }", false).await;
     // One had it already.
     assert_eq!(changed, Ok(4));
-    let staged = connection.update_many(&name, "many", &even, "[{ $set: { n: { $add: ['$n', '$_id'] } } }]", false).await;
+    let staged =
+        connection.update_many(&name, "many", &even, "[{ $set: { n: { $add: ['$n', '$_id'] } } }]", false).await;
     assert_eq!(staged, Ok(4));
     assert_eq!(many.find_one(doc! { "_id": 8 }).await.unwrap(), Some(doc! { "_id": 8, "even": true, "n": 12 }));
     assert_eq!(many.find_one(doc! { "_id": 9 }).await.unwrap(), Some(doc! { "_id": 9, "even": false, "n": 9 }));
@@ -445,7 +455,8 @@ async fn many_documents_can_be_changed_and_deleted() {
     let careful = open("confirm_destructive").await;
     let reader = open("read_only").await;
     assert_eq!([&connection, &careful, &reader].map(|c| c.asks_for_name()), [false, true, false]);
-    let safeguard = "This operation modifies production data on a safeguarded connection. Confirm by typing the collection name.";
+    let safeguard =
+        "This operation modifies production data on a safeguarded connection. Confirm by typing the collection name.";
     assert_eq!(careful.update_many(&name, "many", &even, "$set: { n: 0 }", false).await, Err(safeguard.into()));
     assert_eq!(careful.delete_many(&name, "many", &even, false).await, Err(safeguard.into()));
     for confirmed in [false, true] {
