@@ -1015,3 +1015,142 @@ async fn indexes_can_be_added_hidden_and_dropped(cx: &mut TestAppContext) {
     }
     runtime.block_on(async { db.drop().await.unwrap() });
 }
+
+#[gpui_kit::test]
+async fn pipelines_can_be_run_and_looked_into(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_pipeline_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let db = mongodb::Client::with_uri_str(&uri)
+            .await
+            .unwrap()
+            .database(&name);
+        let people = (0..5).map(|i| doc! { "_id": i, "a": i % 2 });
+        db.collection("people").insert_many(people).await.unwrap();
+        db
+    });
+    let made = || {
+        let made = db.collection::<Document>("made");
+        runtime.block_on(async { made.count_documents(doc! {}).await.unwrap() })
+    };
+    let window = open(cx, &[&uri, &uri, &uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    let database = format!("0/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/people")).await;
+    click(cx, window, "show-pipeline").await;
+
+    write_in(cx, window, "pipeline", "[ 5 ]");
+    click(cx, window, "run-pipeline").await;
+    let why = "Stage 1 must be an object";
+    wait_for_label(cx, window, "pipeline-error", why).await;
+    let text = "[ { $match: { a: 0 } }, { $group: { _id: '$a', n: { $sum: 1 } } } ]";
+    write_in(cx, window, "pipeline", text);
+    press(cx, window, "secondary-enter");
+    wait_for_label(cx, window, "pipeline-summary", "1 result").await;
+    assert!(label(cx, window, "pipeline-error").is_none());
+    assert_eq!(first_row(cx, window), "0, 3");
+    // A result is no document of the collection, even with the id of one.
+    click_row(cx, window, "0, 3").await;
+    std::thread::sleep(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert!(look(cx, window, |window| window
+        .try_find("document")
+        .is_none()));
+
+    // What goes into a stage, and what comes out.
+    assert_eq!(
+        label(cx, window, ("stage", 1usize)).unwrap(),
+        "Look at stage 2, $group"
+    );
+    click(cx, window, ("stage", 1usize)).await;
+    wait_for_label(cx, window, "stage-in", "In, 3 documents").await;
+    wait_for_label(cx, window, "stage-out", "Out, 1 document").await;
+    write_in(cx, window, "pipeline", "[ { $match: { a: 1 } } ]");
+    wait_for_label(cx, window, "stage-stale", "The pipeline has changed").await;
+    // The pipeline is still there after a look at the documents.
+    click(cx, window, "show-documents").await;
+    wait_for_summary(cx, window, "Showing 1 to 5 of 5").await;
+    click(cx, window, "show-pipeline").await;
+    assert!(label(cx, window, ("stage", 0usize)).is_some());
+
+    // A write says where it goes, and waits.
+    write_in(cx, window, "pipeline", "[ { $out: 'made' } ]");
+    click(cx, window, ("stage", 0usize)).await;
+    wait_for_label(
+        cx,
+        window,
+        "stage-out",
+        "This stage writes, so it has no preview.",
+    )
+    .await;
+    click(cx, window, "run-pipeline").await;
+    let what = format!("This replaces everything in {name}.made with the results.");
+    wait_for_label(cx, window, "write-target", what.leak()).await;
+    assert_eq!(made(), 0);
+    assert!(look(cx, window, |window| window
+        .try_find("confirm-target")
+        .is_none()));
+    click(cx, window, "write-pipeline").await;
+    wait_for_label(
+        cx,
+        window,
+        "pipeline-summary",
+        "The results were written to",
+    )
+    .await;
+    assert_eq!(made(), 5);
+
+    // Not at all on a read-only connection.
+    click(cx, window, "show-connections").await;
+    click(cx, window, "ok").await;
+    click(cx, window, ("connect", 1usize)).await;
+    let database = format!("1/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/people")).await;
+    click(cx, window, "show-pipeline").await;
+    write_in(
+        cx,
+        window,
+        "pipeline",
+        "[ { $match: { a: 1 } }, { $out: 'made' } ]",
+    );
+    click(cx, window, "run-pipeline").await;
+    wait_for_label(cx, window, "pipeline-error", "This connection is read-only").await;
+    assert_eq!(made(), 5);
+
+    // The name is asked for where the connection wants that, from the keyboard too.
+    click(cx, window, "show-connections").await;
+    click(cx, window, "ok").await;
+    click(cx, window, ("connect", 2usize)).await;
+    let database = format!("2/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/people")).await;
+    click(cx, window, "show-pipeline").await;
+    write_in(
+        cx,
+        window,
+        "pipeline",
+        "[ { $match: { a: 1 } }, { $out: 'made' } ]",
+    );
+    click(cx, window, "run-pipeline").await;
+    fill(cx, window, "confirm-target", "people").await;
+    press(cx, window, "enter");
+    std::thread::sleep(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(made(), 5);
+    fill(cx, window, "confirm-target", "made").await;
+    press(cx, window, "enter");
+    wait_for_label(
+        cx,
+        window,
+        "pipeline-summary",
+        "The results were written to",
+    )
+    .await;
+    assert_eq!(made(), 2);
+    runtime.block_on(async { db.drop().await.unwrap() });
+}

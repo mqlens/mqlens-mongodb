@@ -13,6 +13,8 @@ mod engine;
 mod highlight;
 mod indexes;
 mod many;
+mod pipeline;
+mod results;
 mod theme;
 mod workspace;
 #[cfg(test)]

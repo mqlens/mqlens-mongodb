@@ -2,24 +2,24 @@
 
 use crate::completion::{Completion, Known};
 use crate::document::{DocumentEvent, DocumentView, Place, unless_unsaved};
-use crate::document_tree::{DocumentTree, OpenDocument};
-use crate::documents::Documents;
+use crate::document_tree::OpenDocument;
 use crate::engine;
 use crate::highlight;
 use crate::indexes::IndexesView;
 use crate::many::{ManyEvent, ManyView};
+use crate::pipeline::PipelineView;
+use crate::results::Results;
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{
         Editor, EditorState, Enter, IndentInline, Input, InputEvent, InputState, OutdentInline,
     },
     menu::{DropdownMenu as _, PopupMenuItem},
-    table::{DataTable, TableEvent, TableState},
     v_flex,
 };
 use gpui_kit::prelude::*;
@@ -30,15 +30,8 @@ use gpui_kit::{
 use mqlens_core::complete::{Place as Kind, ids_in_filter};
 use mqlens_core::connect::Find;
 use mqlens_core::edit::Opened;
-use mqlens_core::query_text::{Document, leaves_out_g, to_text};
+use mqlens_core::query_text::leaves_out_g;
 use std::rc::Rc;
-
-#[derive(Clone, Copy, PartialEq)]
-enum ShownAs {
-    Table,
-    Tree,
-    Json,
-}
 
 pub struct CollectionView {
     place: Place,
@@ -57,16 +50,21 @@ pub struct CollectionView {
     error: Option<SharedString>,
     /// How many documents the query finds, once known.
     count: Option<u64>,
-    shown_as: ShownAs,
+    results: Entity<Results>,
     running: Option<Task<()>>,
     beside: Option<Beside>,
     /// On show instead of the documents.
     indexes: Option<Entity<IndexesView>>,
+    /// Kept, with what is typed in it, once opened.
+    pipeline: Option<Entity<PipelineView>>,
+    /// Whether the pipeline is on show instead of the documents.
+    aggregating: bool,
     /// What a change to many documents did, or what running left out.
     done: Option<SharedString>,
     _opening: Task<()>,
     _counting: Task<()>,
     _enter: ([Subscription; 3], Subscription),
+    _results: [Subscription; 2],
 }
 
 /// What is open beside the results.
@@ -80,12 +78,6 @@ struct Page {
     start: u64,
     skip: u64,
     more: bool,
-    table: Entity<TableState<Documents>>,
-    documents: Rc<[Document]>,
-    _select: Subscription,
-    tree: Option<(Entity<DocumentTree>, Subscription)>,
-    /// Written when first looked at.
-    json: Option<Entity<EditorState>>,
 }
 
 impl CollectionView {
@@ -128,6 +120,14 @@ impl CollectionView {
                 }
             })
         });
+        let results = cx.new(|_| Results::new(format!("Documents in {place}")));
+        let watched = [
+            cx.observe(&results, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&results, window, |this, _, event, window, cx| {
+                let OpenDocument(row) = event;
+                this.open_row(*row, window, cx);
+            }),
+        ];
         let mut this = Self {
             place,
             filter,
@@ -141,14 +141,17 @@ impl CollectionView {
             page: None,
             error: None,
             count: None,
-            shown_as: ShownAs::Table,
+            results,
             running: None,
             beside: None,
             indexes: None,
+            pipeline: None,
+            aggregating: false,
             done: None,
             _opening: Task::ready(()),
             _counting: Task::ready(()),
             _enter: (enter, skipped),
+            _results: watched,
         };
         this.run(window, cx);
         this
@@ -228,32 +231,17 @@ impl CollectionView {
                 this.running = None;
                 this.page = None;
                 match read {
-                    Ok(mut page) => {
-                        let documents: Rc<[_]> = std::mem::take(&mut page.documents).into();
-                        for document in documents.iter() {
+                    Ok(page) => {
+                        for document in &page.documents {
                             this.known.borrow_mut().learn(document);
                         }
-                        let more = page.more;
-                        let table = cx.new(|cx| {
-                            TableState::new(Documents::new(page), window, cx).sortable(false)
-                        });
-                        let select =
-                            cx.subscribe_in(&table, window, |this, _, event, window, cx| {
-                                if let TableEvent::SelectRow(row) = event {
-                                    this.open_row(*row, window, cx);
-                                }
-                            });
                         this.page = Some(Page {
                             start,
                             skip,
-                            more,
-                            documents,
-                            table,
-                            _select: select,
-                            tree: None,
-                            json: None,
+                            more: page.more,
                         });
-                        this.fill_view(window, cx);
+                        this.results
+                            .update(cx, |results, cx| results.show(page, skip, window, cx));
                     }
                     Err(error) => this.error = Some(error.into()),
                 }
@@ -264,34 +252,14 @@ impl CollectionView {
         cx.notify();
     }
 
-    /// Makes what the chosen view shows, if this page has not been shown so yet.
-    fn fill_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = &mut self.page else { return };
-        match self.shown_as {
-            ShownAs::Tree if page.tree.is_none() => {
-                let (documents, skip) = (page.documents.clone(), page.skip);
-                let tree = cx.new(|cx| DocumentTree::new(documents, skip, cx));
-                let open = cx.subscribe_in(&tree, window, |this, _, event, window, cx| {
-                    let OpenDocument(row) = event;
-                    this.open_row(*row, window, cx);
-                });
-                page.tree = Some((tree, open));
-            }
-            ShownAs::Json if page.json.is_none() => {
-                let texts: Vec<String> = page.documents.iter().map(to_text).collect();
-                page.json = Some(cx.new(|cx| {
-                    let mut json = EditorState::new(window, cx)
-                        .soft_wrap(false)
-                        .default_value(texts.join("\n"));
-                    json.set_highlighter_factory(highlight::factory(), cx);
-                    json
-                }));
-            }
-            _ => {}
-        }
+    pub fn is_unsaved(&self, cx: &App) -> bool {
+        let pipeline = self.pipeline.as_ref();
+        self.is_beside_unsaved(cx)
+            || pipeline.is_some_and(|pipeline| pipeline.read(cx).is_changed(cx))
     }
 
-    pub fn is_unsaved(&self, cx: &App) -> bool {
+    /// Whether going elsewhere in this collection would lose something.
+    fn is_beside_unsaved(&self, cx: &App) -> bool {
         let indexes = self.indexes.as_ref();
         if indexes.is_some_and(|indexes| indexes.read(cx).is_changed(cx)) {
             return true;
@@ -303,8 +271,23 @@ impl CollectionView {
         }
     }
 
+    fn show_pipeline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pipeline.is_none() {
+            let place = self.place.clone();
+            let pipeline = cx.new(|cx| PipelineView::new(place, window, cx));
+            cx.subscribe(&pipeline, |this, _, _, cx| {
+                this.aggregating = false;
+                cx.notify();
+            })
+            .detach();
+            self.pipeline = Some(pipeline);
+        }
+        self.aggregating = true;
+        cx.notify();
+    }
+
     fn show_indexes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let unsaved = self.is_unsaved(cx);
+        let unsaved = self.is_beside_unsaved(cx);
         unless_unsaved(self, unsaved, window, cx, |this, window, cx| {
             let place = this.place.clone();
             let indexes = cx.new(|cx| IndexesView::new(place, window, cx));
@@ -321,9 +304,9 @@ impl CollectionView {
     }
 
     fn open_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let unsaved = self.is_unsaved(cx);
+        let unsaved = self.is_beside_unsaved(cx);
         unless_unsaved(self, unsaved, window, cx, move |this, window, cx| {
-            let Some(row) = this.page.as_ref().and_then(|page| page.documents.get(row)) else {
+            let Some(row) = this.results.read(cx).documents().get(row) else {
                 return;
             };
             let (place, query, row) = (this.place.clone(), this.query.clone(), row.clone());
@@ -354,7 +337,7 @@ impl CollectionView {
     }
 
     fn insert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let unsaved = self.is_unsaved(cx);
+        let unsaved = self.is_beside_unsaved(cx);
         unless_unsaved(self, unsaved, window, cx, |this, window, cx| {
             this.show_document(None, window, cx)
         });
@@ -386,7 +369,7 @@ impl CollectionView {
     }
 
     fn change_many(&mut self, deletes: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let unsaved = self.is_unsaved(cx);
+        let unsaved = self.is_beside_unsaved(cx);
         unless_unsaved(self, unsaved, window, cx, move |this, window, cx| {
             // The query that ran, not what has been typed since.
             let (place, query, known) =
@@ -410,12 +393,12 @@ impl CollectionView {
         });
     }
 
-    fn summary(&self) -> SharedString {
+    fn summary(&self, cx: &App) -> SharedString {
         let Some(page) = &self.page else {
             let reading = self.running.is_some();
             return if reading { "Reading documents" } else { "" }.into();
         };
-        let shown = page.documents.len() as u64;
+        let shown = self.results.read(cx).documents().len() as u64;
         if shown == 0 {
             if page.skip > 0 {
                 return format!("Nothing after the first {}", page.skip).into();
@@ -566,33 +549,6 @@ impl CollectionView {
             }))
     }
 
-    fn render_views(&self, cx: &Context<Self>) -> impl IntoElement {
-        let view = |id: &'static str, name: &'static str, icon, shown_as: ShownAs| {
-            Button::new(id)
-                .ghost()
-                .small()
-                .icon(icon)
-                .label(name)
-                .selected(self.shown_as == shown_as)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.shown_as = shown_as;
-                    this.fill_view(window, cx);
-                    cx.notify();
-                }))
-        };
-        h_flex()
-            .flex_none()
-            .gap(px(4.))
-            .child(view(
-                "view-table",
-                "Table",
-                IconName::Table2,
-                ShownAs::Table,
-            ))
-            .child(view("view-tree", "Tree", IconName::ListTree, ShownAs::Tree))
-            .child(view("view-json", "JSON", IconName::Braces, ShownAs::Json))
-    }
-
     fn render_writes(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if self.place.connection.is_read_only() {
             let text = "Writes are blocked";
@@ -646,32 +602,8 @@ impl CollectionView {
         })
     }
 
-    fn render_page(&self, page: &Page, cx: &App) -> AnyElement {
-        let body = match (self.shown_as, &page.json, &page.tree) {
-            (ShownAs::Tree, _, Some((tree, _))) => tree.clone().into_any_element(),
-            (ShownAs::Json, Some(json), _) => Editor::new(json)
-                .readonly(true)
-                .bordered(false)
-                .aria_label("Documents as JSON")
-                .font_family(cx.theme().mono_font_family.clone())
-                .h(gpui_kit::relative(1.))
-                .into_any_element(),
-            _ => DataTable::new(&page.table)
-                .bordered(false)
-                .into_any_element(),
-        };
-        div()
-            .id("documents")
-            .role(Role::Group)
-            .aria_label(format!("Documents in {}", self.place))
-            .test_support()
-            .size_full()
-            .child(body)
-            .into_any_element()
-    }
-
     fn render_footer(&self, cx: &Context<Self>) -> impl IntoElement {
-        let summary = self.summary();
+        let summary = self.summary(cx);
         let size = self.size as u64;
         let page = self.page.as_ref();
         let (start, skip) = page.map_or((0, 0), |page| (page.start, page.skip));
@@ -754,8 +686,11 @@ impl Render for CollectionView {
         if let Some(indexes) = &self.indexes {
             return indexes.clone().into_any_element();
         }
+        if let Some(pipeline) = self.pipeline.as_ref().filter(|_| self.aggregating) {
+            return pipeline.clone().into_any_element();
+        }
         let name = self.place.to_string();
-        let page = self.page.as_ref().map(|page| self.render_page(page, cx));
+        let page = self.page.as_ref().map(|_| self.results.clone());
         let results = panel(cx)
             .flex_1()
             .min_w_0()
@@ -764,7 +699,17 @@ impl Render for CollectionView {
                     h_flex()
                         .flex_none()
                         .gap(px(12.))
-                        .child(self.render_views(cx))
+                        .child(Results::render_views(&self.results, cx))
+                        .child(
+                            Button::new("show-pipeline")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Workflow)
+                                .label("Aggregate")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.show_pipeline(window, cx)
+                                })),
+                        )
                         .when(!self.place.is_view, |this| {
                             this.child(
                                 Button::new("show-indexes")
