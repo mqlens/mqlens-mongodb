@@ -22,5 +22,6 @@ pub mod ssh_tunnel;
 pub mod store;
 pub mod summary;
 pub mod sync;
+pub mod tree;
 pub mod uri;
 pub mod vault;

@@ -253,7 +253,7 @@ impl Page {
     }
 }
 
-fn cell(value: &Bson) -> String {
+pub(crate) fn cell(value: &Bson) -> String {
     let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
     match value {
         Bson::String(text) => text.chars().take(CELL_CHARS).collect(),
