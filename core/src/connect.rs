@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How many documents a collection opens with.
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longer text is cut: a grid cell is one line, and a document can hold 16 MB.
 const CELL_CHARS: usize = 200;
 
@@ -113,7 +113,7 @@ impl Connection {
         size: usize,
     ) -> Result<Page, String> {
         let failed = |e| refusal("read", e);
-        let found: Vec<RawDocumentBuf> = self
+        let found = self
             .client
             .database(database)
             .collection(collection)
@@ -125,20 +125,8 @@ impl Connection {
             .limit(size as i64 + 1)
             .max_time(READ_TIMEOUT)
             .await
-            .map_err(failed)?
-            .try_collect()
-            .await
             .map_err(failed)?;
-        // Read as raw documents: the driver's own reading takes a stored
-        // `{ "$numberLong": "7" }` for a number.
-        let mut documents = found
-            .iter()
-            .map(|raw| Document::try_from(raw.as_ref()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Failed to read documents: {e}"))?;
-        let more = documents.len() > size;
-        documents.truncate(size);
-        Ok(Page::new(documents, more))
+        first_of(found, size, failed).await
     }
 
     /// How many documents `query` finds in all. Without a filter the server
@@ -152,6 +140,25 @@ impl Connection {
         };
         count.map_err(|e| refusal("count", e))
     }
+}
+
+/// The first `size` documents of `found`, which holds one more if there are others.
+pub(crate) async fn first_of(
+    found: mongodb::Cursor<RawDocumentBuf>,
+    size: usize,
+    failed: impl Fn(Error) -> String,
+) -> Result<Page, String> {
+    let found: Vec<RawDocumentBuf> = found.try_collect().await.map_err(failed)?;
+    // Read as raw documents: the driver's own reading takes a stored
+    // `{ "$numberLong": "7" }` for a number.
+    let mut documents = found
+        .iter()
+        .map(|raw| Document::try_from(raw.as_ref()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Failed to read documents: {e}"))?;
+    let more = documents.len() > size;
+    documents.truncate(size);
+    Ok(Page::new(documents, more))
 }
 
 /// Why the server would not `act` on documents, without the raw reply that the
@@ -253,7 +260,7 @@ pub struct Page {
 }
 
 impl Page {
-    fn new(documents: Vec<Document>, more: bool) -> Self {
+    pub(crate) fn new(documents: Vec<Document>, more: bool) -> Self {
         let mut columns: Vec<String> = Vec::new();
         for field in documents.iter().flat_map(Document::keys) {
             if !columns.contains(field) {

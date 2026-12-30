@@ -18,6 +18,7 @@ pub mod indexes;
 pub mod oidc;
 pub mod oidc_cache;
 pub mod oidc_login;
+pub mod pipeline;
 pub mod profiles;
 pub mod query_text;
 pub mod ssh_tunnel;
