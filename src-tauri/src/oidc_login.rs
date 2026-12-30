@@ -3,6 +3,7 @@
 //! browser openers the connect and test paths hand the flow.
 
 use crate::connections::OidcProfileConfig;
+pub use mqlens_core::uri::uri_requests_oidc;
 use crate::oidc::{attach_human_callback, BrowserOpener, OidcError, OidcSession, Presented};
 use mongodb::options::{AuthMechanism, ClientOptions};
 use crate::state::{AppState, LockExt};
@@ -376,36 +377,6 @@ pub fn system_browser_opener() -> BrowserOpener {
 /// profiles before this is ever reached; this is the second line.
 pub fn no_browser_opener() -> BrowserOpener {
     Arc::new(|_url: &str| Err(OidcError::BrowserLaunchFailed))
-}
-
-/// Whether a connection string asks for `MONGODB-OIDC`, decided from the
-/// string alone — no `ClientOptions::parse`, which can perform SRV and TXT
-/// lookups.
-///
-/// It reads the exact string the driver is given — the URI after
-/// `normalize_mongodb_uri_options`, which turns `;` into `&` and puts any
-/// `#…` back after the query — and tokenises it the way driver 3.9.0's
-/// `ConnectionString::parse` does: the query starts at the first `?`, options
-/// split on `&` only, with no fragment handling (so `#&authMechanism=…` is
-/// still an option), keys compared lowercased, values percent-decoded. Two
-/// deliberate supersets, since a guard should err towards refusing: the key
-/// is trimmed, and the value is trimmed and compared case-insensitively where
-/// the driver wants an exact `MONGODB-OIDC`.
-///
-/// The URI is the only place the mechanism can come from: an SRV TXT record
-/// may carry only `authSource`, `replicaSet` and `loadBalanced`.
-pub fn uri_requests_oidc(uri: &str) -> bool {
-    let normalized = crate::connections::normalize_mongodb_uri_options(uri);
-    let Some((_, query)) = normalized.split_once('?') else {
-        return false;
-    };
-    query.split('&').any(|pair| {
-        let Some((key, value)) = pair.split_once('=') else {
-            return false;
-        };
-        let value = percent_encoding::percent_decode_str(value).decode_utf8_lossy();
-        key.trim().to_lowercase() == "authmechanism" && value.trim().eq_ignore_ascii_case("MONGODB-OIDC")
-    })
 }
 
 #[cfg(test)]

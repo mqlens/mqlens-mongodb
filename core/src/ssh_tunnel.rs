@@ -1,4 +1,4 @@
-pub use mqlens_core::profiles::{SshAuth, SshConfig};
+pub use crate::profiles::{SshAuth, SshConfig};
 
 /// Validate that a connection URI can be used with the SSH tunnel gateway.
 /// The single-target tunnel cannot route to multiple replica-set nodes or preserve
@@ -107,13 +107,13 @@ use tokio::net::{TcpListener, TcpStream};
 
 /// An ssh-agent connection over whatever transport the platform uses
 /// (unix socket, Windows named pipe).
-pub(crate) type BoxedAgentClient = AgentClient<Box<dyn AgentStream + Send + Unpin>>;
+pub type BoxedAgentClient = AgentClient<Box<dyn AgentStream + Send + Unpin>>;
 
 /// Connect to the system ssh-agent. `sock` is the value of `SSH_AUTH_SOCK`
 /// (passed explicitly so tests don't depend on the ambient environment).
 /// Errors are user-readable and actionable.
 #[cfg(unix)]
-pub(crate) async fn connect_agent_at(sock: Option<String>) -> Result<BoxedAgentClient, String> {
+pub async fn connect_agent_at(sock: Option<String>) -> Result<BoxedAgentClient, String> {
     let sock = match sock.filter(|s| !s.is_empty()) {
         Some(s) => s,
         None => {
@@ -137,7 +137,7 @@ pub(crate) async fn connect_agent_at(sock: Option<String>) -> Result<BoxedAgentC
 /// Windows: the OpenSSH agent service listens on a well-known named pipe;
 /// `SSH_AUTH_SOCK`, when set, may point at an alternative pipe.
 #[cfg(windows)]
-pub(crate) async fn connect_agent_at(sock: Option<String>) -> Result<BoxedAgentClient, String> {
+pub async fn connect_agent_at(sock: Option<String>) -> Result<BoxedAgentClient, String> {
     let pipe = sock
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| r"\\.\pipe\openssh-ssh-agent".to_string());
@@ -153,7 +153,7 @@ pub(crate) async fn connect_agent_at(sock: Option<String>) -> Result<BoxedAgentC
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) async fn connect_agent_at(_sock: Option<String>) -> Result<BoxedAgentClient, String> {
+pub async fn connect_agent_at(_sock: Option<String>) -> Result<BoxedAgentClient, String> {
     Err("ssh-agent is not supported on this platform yet".to_string())
 }
 

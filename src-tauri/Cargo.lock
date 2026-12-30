@@ -3669,10 +3669,18 @@ dependencies = [
  "argon2",
  "base64 0.23.1",
  "dirs",
+ "futures",
+ "mongodb",
+ "percent-encoding",
  "rand 0.10.5",
+ "russh",
+ "rustls-native-certs",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
  "uuid",
+ "webpki-root-certs",
 ]
 
 [[package]]
@@ -6349,7 +6357,6 @@ dependencies = [
  "russh",
  "rust_xlsxwriter",
  "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2",
@@ -6373,7 +6380,6 @@ dependencies = [
  "tonic-prost",
  "tower",
  "uuid",
- "webpki-root-certs",
  "zeroize",
  "zip",
 ]

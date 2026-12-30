@@ -3,8 +3,12 @@
 //! either one's UI toolkit, so code moves here once it takes plain paths and
 //! values instead of an app handle.
 
+pub mod browse;
+pub mod driver_client;
 pub mod durable;
 pub mod profiles;
+pub mod ssh_tunnel;
 pub mod store;
 pub mod summary;
+pub mod uri;
 pub mod vault;

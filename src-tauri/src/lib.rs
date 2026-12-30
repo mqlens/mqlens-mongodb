@@ -19,7 +19,7 @@ pub mod change_streams;
 pub mod chats;
 pub mod connections;
 pub mod discover;
-mod driver_client;
+use mqlens_core::driver_client;
 mod db;
 pub use mqlens_core::durable;
 pub mod mcp;
@@ -29,7 +29,8 @@ pub mod monitoring;
 pub mod path_env;
 pub mod queries;
 pub(crate) mod server;
-pub mod ssh_tunnel;
+pub use mqlens_core::ssh_tunnel;
+pub use mqlens_core::{browse::CollectionInfo, driver_client::apply_main_timeouts};
 mod namespace_guard;
 mod state;
 pub mod toolsetup;
@@ -90,22 +91,6 @@ pub use window::target_window_size;
 mod tests;
 #[cfg(test)]
 mod integration_tests;
-
-/// Connect + server-selection timeout for the main (non-test) connection path.
-const MAIN_CONNECT_TIMEOUT_SECS: u64 = 10;
-
-/// Apply the main-path connect/server-selection timeouts to client options,
-/// filling in the 10s default only where the URI did not already specify one
-/// (so user-supplied `connectTimeoutMS`/`serverSelectionTimeoutMS` win).
-pub fn apply_main_timeouts(opts: &mut mongodb::options::ClientOptions) {
-    if opts.connect_timeout.is_none() {
-        opts.connect_timeout = Some(std::time::Duration::from_secs(MAIN_CONNECT_TIMEOUT_SECS));
-    }
-    if opts.server_selection_timeout.is_none() {
-        opts.server_selection_timeout =
-            Some(std::time::Duration::from_secs(MAIN_CONNECT_TIMEOUT_SECS));
-    }
-}
 
 /// Sample this app's CPU% and resident memory — the main process plus descendant
 /// processes (WebView/renderer helpers). CPU is a delta since the previous sample.
@@ -358,14 +343,6 @@ pub fn detect_local_agents_impl() -> Vec<AgentDetection> {
 #[tauri::command]
 async fn detect_local_agents() -> Result<Vec<AgentDetection>, String> {
     Ok(detect_local_agents_impl())
-}
-
-#[derive(Serialize, Clone)]
-pub struct CollectionInfo {
-    pub name: String,
-    // "collection" | "view" | "timeseries" — lets the UI separate views/buckets/system.
-    #[serde(rename = "type")]
-    pub collection_type: String,
 }
 
 #[derive(Serialize, Clone, Default)]

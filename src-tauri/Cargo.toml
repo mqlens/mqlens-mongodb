@@ -51,11 +51,6 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # sees `authMechanism` exactly as the driver would (#430). Already locked
 # transitively (via mongodb and url), so this adds no crate.
 percent-encoding = "2"
-# The roots a MongoDB TLS connection trusts: the OS store plus Mozilla's set as
-# whole certificates (see driver_client.rs). Both already locked, via reqwest
-# and rustls-platform-verifier.
-rustls-native-certs = "0.8"
-webpki-root-certs = "1"
 argon2 = "0.6"
 aes-gcm = "0.11"
 rand = "0.10"

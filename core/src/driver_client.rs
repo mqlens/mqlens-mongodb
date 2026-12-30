@@ -32,6 +32,22 @@ pub fn new_client(mut options: ClientOptions) -> mongodb::error::Result<mongodb:
     client
 }
 
+/// Connect + server-selection timeout for the main (non-test) connection path.
+const MAIN_CONNECT_TIMEOUT_SECS: u64 = 10;
+
+/// Apply the main-path connect/server-selection timeouts to client options,
+/// filling in the 10s default only where the URI did not already specify one
+/// (so user-supplied `connectTimeoutMS`/`serverSelectionTimeoutMS` win).
+pub fn apply_main_timeouts(opts: &mut ClientOptions) {
+    if opts.connect_timeout.is_none() {
+        opts.connect_timeout = Some(std::time::Duration::from_secs(MAIN_CONNECT_TIMEOUT_SECS));
+    }
+    if opts.server_selection_timeout.is_none() {
+        opts.server_selection_timeout =
+            Some(std::time::Duration::from_secs(MAIN_CONNECT_TIMEOUT_SECS));
+    }
+}
+
 fn write_root_bundle() -> std::io::Result<tempfile::NamedTempFile> {
     let native = rustls_native_certs::load_native_certs();
     let mut pem = String::new();
