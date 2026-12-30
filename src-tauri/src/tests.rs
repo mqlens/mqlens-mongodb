@@ -537,11 +537,8 @@ mod tests {
         // place. A behavioural test could not see the difference, which is why
         // the first version of it passed.
         let src = include_str!("connections.rs");
-        for writer in [
-            "pub fn save_settings_encrypted",
-            "pub(crate) fn save_encrypted_profiles",
-            "pub fn write_vault_meta",
-        ] {
+        // The profile and vault writers have the same guard in mqlens-core.
+        for writer in ["pub fn save_settings_encrypted"] {
             let start = src.find(writer).unwrap_or_else(|| panic!("{writer} not found"));
             let body = &src[start..start + src[start..].find("\n}").unwrap()];
             assert!(

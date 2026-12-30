@@ -1073,7 +1073,7 @@ async fn run_flow_inner(
     choice: TokenChoice,
 ) -> Result<(IdpServerResponse, Presented), OidcError> {
     let idp = ctx.idp_info.ok_or(OidcError::DiscoveryFailed)?;
-    let metadata = crate::oidc_cache::Metadata::from(&idp);
+    let metadata = crate::oidc_cache::metadata_of(&idp);
     let cache = session.cache.lock().ok().and_then(|c| c.clone());
     let saved = match &cache { Some(c) => c.load_async(&metadata).await, None => None };
     let endpoints = discover(&idp.issuer, &http).await?;

@@ -3662,6 +3662,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mqlens-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "argon2",
+ "base64 0.23.1",
+ "dirs",
+ "rand 0.10.5",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "muda"
 version = "0.22.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6323,6 +6337,7 @@ dependencies = [
  "http-body",
  "jsonwebtoken",
  "mongodb",
+ "mqlens-core",
  "muda",
  "percent-encoding",
  "prost",

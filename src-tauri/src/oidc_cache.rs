@@ -3,53 +3,19 @@
 //! Access/ID tokens never cross this persistence boundary.
 use crate::connections::{ConnectionProfile, OidcProfileConfig};
 use mongodb::options::oidc::IdpServerInfo;
-use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct Metadata {
-    issuer: String,
-    client_id: Option<String>,
-    scopes: Option<Vec<String>>,
-}
-impl From<&IdpServerInfo> for Metadata {
-    fn from(idp: &IdpServerInfo) -> Self {
-        Self {
-            issuer: idp.issuer.clone(),
-            client_id: idp.client_id.clone(),
-            scopes: idp.request_scopes.clone(),
-        }
+pub(crate) use mqlens_core::profiles::{Metadata, RefreshToken, Slot};
+
+pub(crate) fn metadata_of(idp: &IdpServerInfo) -> Metadata {
+    Metadata {
+        issuer: idp.issuer.clone(),
+        client_id: idp.client_id.clone(),
+        scopes: idp.request_scopes.clone(),
     }
-}
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct RefreshToken {
-    metadata: Metadata,
-    token: String,
-}
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct Slot {
-    version: u8,
-    generation: String,
-    token: Option<RefreshToken>,
-}
-impl Default for Slot {
-    fn default() -> Self {
-        Self {
-            version: 1,
-            generation: uuid::Uuid::new_v4().to_string(),
-            token: None,
-        }
-    }
-}
-#[derive(Default, Serialize, Deserialize)]
-pub(crate) struct EncryptedProfiles {
-    pub profiles: Vec<ConnectionProfile>,
-    #[serde(default)]
-    pub oidc: HashMap<String, Slot>,
 }
 
 /// No Debug/Serialize: a cache handle and its tokens never reach IPC or logs.
@@ -266,7 +232,7 @@ pub(crate) mod tests {
         }
     }
     fn metadata(issuer: &str, client: &str) -> Metadata {
-        Metadata::from(
+        metadata_of(
             &IdpServerInfo::builder()
                 .issuer(issuer.to_string())
                 .client_id(Some(client.to_string()))

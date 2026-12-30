@@ -21,7 +21,7 @@ pub mod connections;
 pub mod discover;
 mod driver_client;
 mod db;
-pub mod durable;
+pub use mqlens_core::durable;
 pub mod mcp;
 pub mod mcp_tools;
 pub(crate) mod mock_db;
@@ -34,7 +34,7 @@ mod namespace_guard;
 mod state;
 pub mod toolsetup;
 pub mod updater;
-mod vault;
+use mqlens_core::vault;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod app_menu;
 mod window;

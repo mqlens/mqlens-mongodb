@@ -5,67 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tauri::Manager;
 
-/// Per-connection production safeguard (#188): `Normal` allows every write,
-/// `ReadOnly` blocks all writes at the command layer, `ConfirmDestructive`
-/// requires an explicit typed-name confirmation for destructive ops (drop,
-/// delete_many, update_many, rename). `#[default] Normal` + `serde(default)`
-/// on the field below is the same additive pattern as `mcp_enabled` — old
-/// profiles/connections.json entries without the field read as `Normal`.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ConnectionMode {
-    #[default]
-    Normal,
-    ReadOnly,
-    ConfirmDestructive,
-}
-
-/// OIDC settings that cannot live in the URI. `ALLOWED_HOSTS` is one:
-/// `ClientOptions::parse` rejects it as a URI option, so it is applied to the
-/// credential after parsing. A struct rather than a bare `Vec<String>` so
-/// settings can be added without a migration.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct OidcProfileConfig {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allowed_hosts: Vec<String>,
-    /// Hand MongoDB the IdP's ID token instead of its access token (T21) —
-    /// for an IdP whose access tokens MongoDB refuses, such as cidaas's RFC
-    /// 9068 `typ: "at+jwt"` ones. mongosh's `--oidcIdTokenAsAccessToken`.
-    /// Old profiles without the key read as off, and off is never written,
-    /// the same additive pattern as `allowed_hosts`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub use_id_token: bool,
-    /// Opt in to saving refresh tokens in the encrypted vault (#439).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub remember_login: bool,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct ConnectionProfile {
-    pub id: String,
-    pub name: String,
-    pub uri: String,
-    // Optional color tag for quick visual identification in the sidebar (#34).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color_tag: Option<String>,
-    // Optional SSH tunnel config. `#[serde(default)]` keeps older 3-field
-    // connections.json files readable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ssh: Option<crate::ssh_tunnel::SshConfig>,
-    /// Expose this profile to MCP agents (Settings → MCP / #98). Old files
-    /// without the field deserialize as false — never opted in by surprise.
-    #[serde(default)]
-    pub mcp_enabled: bool,
-    /// Read-only / confirm-destructive production safeguard (#188). Old
-    /// profiles without the field deserialize as `ConnectionMode::Normal` —
-    /// same additive pattern as `mcp_enabled`.
-    #[serde(default)]
-    pub connection_mode: ConnectionMode,
-    /// Human OIDC settings (#430). Old profiles without the field read as
-    /// `None` — the same additive pattern as `mcp_enabled`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oidc: Option<OidcProfileConfig>,
-}
+pub use mqlens_core::profiles::{
+    build_vault_meta, key_matches_meta, load_profiles_encrypted, read_vault_meta,
+    save_profiles_encrypted, unlock_key, write_vault_meta, ConnectionMode, ConnectionProfile,
+    OidcProfileConfig, VaultMeta, VaultStatus,
+};
+pub(crate) use mqlens_core::profiles::{load_encrypted_profiles, save_encrypted_profiles};
 
 fn default_anthropic_model() -> String {
     "claude-opus-4-8".to_string()
@@ -605,81 +550,6 @@ pub fn normalize_mongodb_uri_options(uri: &str) -> String {
     format!("{}{}{}", prefix, normalized_query, fragment)
 }
 
-/// Lock/setup state reported to the frontend.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum VaultStatus {
-    Uninitialized,
-    Locked,
-    Unlocked,
-}
-
-/// Unencrypted vault metadata stored at vault.json.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct VaultMeta {
-    pub version: u32,
-    pub kdf_alg: String,
-    pub kdf_m_kib: u32,
-    pub kdf_t: u32,
-    pub kdf_p: u32,
-    /// base64 of the 16-byte salt.
-    pub salt: String,
-    /// base64 of nonce||ct+tag of VERIFIER_PLAINTEXT under the derived key.
-    pub verifier: String,
-}
-
-impl VaultMeta {
-    pub fn kdf_params(&self) -> crate::vault::KdfParams {
-        crate::vault::KdfParams { m_kib: self.kdf_m_kib, t: self.kdf_t, p: self.kdf_p }
-    }
-    pub fn salt_bytes(&self) -> Result<Vec<u8>, String> {
-        base64::engine::general_purpose::STANDARD
-            .decode(&self.salt)
-            .map_err(|e| format!("bad salt encoding: {e}"))
-    }
-}
-
-/// Build vault metadata for a fresh password: new salt + params, plus a verifier.
-pub fn build_vault_meta(password: &str, params: crate::vault::KdfParams) -> Result<VaultMeta, String> {
-    let salt = crate::vault::new_salt();
-    let key = crate::vault::derive_key(password, &salt, params)?;
-    let verifier_blob = crate::vault::encrypt(&key, crate::vault::VERIFIER_PLAINTEXT)?;
-    Ok(VaultMeta {
-        version: 1,
-        kdf_alg: "argon2id".to_string(),
-        kdf_m_kib: params.m_kib,
-        kdf_t: params.t,
-        kdf_p: params.p,
-        salt: base64::engine::general_purpose::STANDARD.encode(salt),
-        verifier: base64::engine::general_purpose::STANDARD.encode(verifier_blob),
-    })
-}
-
-/// Derive the key for a password against existing metadata, verifying the password.
-/// Returns the key on success; Err if the password is wrong.
-pub fn unlock_key(meta: &VaultMeta, password: &str) -> Result<[u8; 32], String> {
-    let salt = meta.salt_bytes()?;
-    let key = crate::vault::derive_key(password, &salt, meta.kdf_params())?;
-    let verifier_blob = base64::engine::general_purpose::STANDARD
-        .decode(&meta.verifier)
-        .map_err(|e| format!("bad verifier encoding: {e}"))?;
-    let plain = crate::vault::decrypt(&key, &verifier_blob)
-        .map_err(|_| "incorrect master password".to_string())?;
-    if plain != crate::vault::VERIFIER_PLAINTEXT {
-        return Err("incorrect master password".to_string());
-    }
-    Ok(key)
-}
-
-/// True if `key` decrypts this vault's verifier to the known plaintext — i.e. it is the
-/// key the stored master password would derive. Used to validate a biometric-restored key.
-pub fn key_matches_meta(meta: &VaultMeta, key: &[u8; 32]) -> bool {
-    let Ok(blob) = base64::engine::general_purpose::STANDARD.decode(&meta.verifier) else {
-        return false;
-    };
-    matches!(crate::vault::decrypt(key, &blob), Ok(plain) if plain == crate::vault::VERIFIER_PLAINTEXT)
-}
-
 pub fn get_vault_meta_path(app_handle: &tauri::AppHandle) -> PathBuf {
     config_dir_file(app_handle, "vault.json")
 }
@@ -717,64 +587,6 @@ fn config_dir_file(app_handle: &tauri::AppHandle, name: &str) -> PathBuf {
         }
         Err(_) => PathBuf::from(name),
     }
-}
-
-pub fn read_vault_meta(path: &Path) -> Result<Option<VaultMeta>, String> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let content = fs::read_to_string(path).map_err(|e| format!("read vault.json: {e}"))?;
-    let meta: VaultMeta =
-        serde_json::from_str(&content).map_err(|e| format!("parse vault.json: {e}"))?;
-    Ok(Some(meta))
-}
-
-pub fn write_vault_meta(path: &Path, meta: &VaultMeta) -> Result<(), String> {
-    let content =
-        serde_json::to_string_pretty(meta).map_err(|e| format!("serialize vault.json: {e}"))?;
-    // The most consequential of the three: this file holds the KDF parameters
-    // and the unlock verifier, so a truncated write leaves a vault no password
-    // can open. Written on unlock-password changes, which is exactly when a
-    // second instance may also be writing.
-    crate::durable::write_atomic(path, content.as_bytes())
-}
-
-pub fn save_profiles_encrypted(
-    path: &Path,
-    key: &[u8; 32],
-    profiles: &[ConnectionProfile],
-) -> Result<(), String> {
-    let mut data = load_encrypted_profiles(path, key)?;
-    // Profile edits, opt-out, deletion and duplication cannot carry tokens over.
-    data.oidc.retain(|id, _| profiles.iter().any(|p| p.id == *id
-        && p.oidc.as_ref().is_some_and(|c| c.remember_login)
-        && data.profiles.iter().any(|old| old.id == *id && old.uri == p.uri && old.oidc == p.oidc && old.ssh == p.ssh)));
-    data.profiles = profiles.to_vec();
-    save_encrypted_profiles(path, key, &data)
-}
-
-pub(crate) fn save_encrypted_profiles(path: &Path, key: &[u8; 32], data: &crate::oidc_cache::EncryptedProfiles) -> Result<(), String> {
-    let json = if data.oidc.is_empty() { serde_json::to_vec(&data.profiles) } else { serde_json::to_vec(data) }
-        .map_err(|_| "serialize encrypted connections".to_string())?;
-    let blob = crate::vault::encrypt(key, &json)?;
-    crate::durable::write_atomic(path, &blob)
-}
-
-pub(crate) fn load_encrypted_profiles(path: &Path, key: &[u8; 32]) -> Result<crate::oidc_cache::EncryptedProfiles, String> {
-    if !path.exists() { return Ok(Default::default()); }
-    let blob = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    if blob.is_empty() { return Ok(Default::default()); }
-    let json = crate::vault::decrypt(key, &blob)?;
-    // Existing vaults hold a bare profile array; only the encrypted envelope changes.
-    if json.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[') {
-        let profiles = serde_json::from_slice(&json).map_err(|_| "invalid encrypted connections data".to_string())?;
-        return Ok(crate::oidc_cache::EncryptedProfiles { profiles, ..Default::default() });
-    }
-    serde_json::from_slice(&json).map_err(|_| "invalid encrypted connections data".to_string())
-}
-
-pub fn load_profiles_encrypted(path: &Path, key: &[u8; 32]) -> Result<Vec<ConnectionProfile>, String> {
-    Ok(load_encrypted_profiles(path, key)?.profiles)
 }
 
 pub fn save_settings_encrypted(

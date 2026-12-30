@@ -1,37 +1,4 @@
-use serde::{Deserialize, Serialize};
-
-fn default_ssh_port() -> u16 {
-    22
-}
-
-/// SSH authentication method. Frontend-shaped, internally tagged:
-///   {"type":"password","password":"..."}
-///   {"type":"key","path":"...","passphrase":"..."}
-///   {"type":"agent"}
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub enum SshAuth {
-    Password {
-        password: String,
-    },
-    Key {
-        path: String,
-        #[serde(default)]
-        passphrase: Option<String>,
-    },
-    /// Delegate signing to the system ssh-agent; no key material is stored.
-    Agent,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct SshConfig {
-    pub enabled: bool,
-    pub host: String,
-    #[serde(default = "default_ssh_port")]
-    pub port: u16,
-    pub user: String,
-    pub auth: SshAuth,
-}
+pub use mqlens_core::profiles::{SshAuth, SshConfig};
 
 /// Validate that a connection URI can be used with the SSH tunnel gateway.
 /// The single-target tunnel cannot route to multiple replica-set nodes or preserve

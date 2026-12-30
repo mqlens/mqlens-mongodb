@@ -1,0 +1,22 @@
+[package]
+name = "mqlens-core"
+version = "0.1.0"
+description = "The MQLens engine both desktop apps share. No UI toolkit in here."
+license = "Apache-2.0"
+repository = "https://github.com/mqlens/mqlens-mongodb"
+edition = "2021"
+publish = false
+
+# Versions match src-tauri/Cargo.toml, so the shipping app links one copy.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+argon2 = "0.6"
+aes-gcm = "0.11"
+rand = "0.10"
+base64 = "0.23"
+dirs = "7"
+
+[dev-dependencies]
+tempfile = "3.27.0"
