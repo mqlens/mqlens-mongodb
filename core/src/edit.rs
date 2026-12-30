@@ -6,6 +6,9 @@ use crate::query_text::{parse, to_text};
 use mongodb::bson::{doc, Bson, Document, RawDocumentBuf};
 use mongodb::Collection;
 
+/// Saving sends the old document along with the new, and the server takes 16 MB.
+const MAX_EDITED: usize = 8_000_000;
+
 /// A document as it was when it was opened, in full.
 #[derive(Debug)]
 pub struct Opened {
@@ -49,11 +52,13 @@ impl Connection {
         query: &Find,
         row: &Document,
     ) -> Result<Opened, String> {
-        // `{ _id: "$name" }` puts another value in its place.
-        let stored_id = matches!(
-            query.fields.get("_id"),
-            None | Some(Bson::Boolean(_) | Bson::Int32(_) | Bson::Int64(_) | Bson::Double(_))
-        );
+        // `{ _id: "$name" }` puts another value in its place, `{ "_id.a": 1 }` a part.
+        let whole = !query.fields.keys().any(|name| name.starts_with("_id."));
+        let stored_id = whole
+            && matches!(
+                query.fields.get("_id"),
+                None | Some(Bson::Boolean(_) | Bson::Int32(_) | Bson::Int64(_) | Bson::Double(_))
+            );
         let id = row.get("_id").filter(|_| stored_id).cloned().ok_or(
             "These results do not include the documents' own _id, so MQLens cannot tell which document this is. Add _id to the fields.",
         )?;
@@ -67,11 +72,16 @@ impl Connection {
         let raw = found.ok_or("This document was deleted.")?;
         let document = Document::try_from(raw.as_ref()).map_err(|e| format!("Failed to read documents: {e}"))?;
         let text = to_text(&document);
+        let size = raw.as_bytes().len();
         // Compared as stored, since that also tells number types apart.
         let same = parse(&text).ok().and_then(|read| RawDocumentBuf::from_document(&read).ok()) == Some(raw);
-        let cannot_edit = (!same).then(|| {
-            "This document holds something that text would change, such as a field named like a type ($date, $oid), so it cannot be edited here.".into()
-        });
+        let cannot_edit = if size > MAX_EDITED {
+            Some("This document is larger than 8 MB, so it cannot be edited here.".into())
+        } else if !same {
+            Some("This document holds something that text would change, such as a field named like a type ($date, $oid), so it cannot be edited here.".into())
+        } else {
+            None
+        };
         Ok(Opened { id, document, text, cannot_edit })
     }
 
@@ -93,7 +103,8 @@ impl Connection {
         }
         let edited = RawDocumentBuf::from_document(&edited).map_err(|e| e.to_string())?;
         // ponytail: the comparison follows the collection's collation, so on a
-        // case-insensitive collection a change of case only goes unnoticed.
+        // case-insensitive collection a change of case only goes unnoticed, as
+        // does 1 becoming 1.0 anywhere.
         let unchanged = doc! {
             "_id": { "$eq": opened.id.clone() },
             "$expr": { "$eq": ["$$ROOT", { "$literal": opened.document.clone() }] },
@@ -102,10 +113,8 @@ impl Connection {
         if saved.matched_count > 0 {
             return Ok(());
         }
-        let still_there = writable
-            .find_one(doc! { "_id": { "$eq": opened.id.clone() } })
-            .await
-            .map_err(|e| refusal("read", e))?;
+        let still_there =
+            writable.find_one(doc! { "_id": { "$eq": opened.id.clone() } }).await.map_err(|e| refusal("read", e))?;
         Err(if still_there.is_some() {
             "Not saved. This document was changed by someone else since you opened it. Open it again to see the current version."
         } else {

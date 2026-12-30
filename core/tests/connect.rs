@@ -354,17 +354,31 @@ async fn one_document_can_be_changed_added_and_deleted() {
     assert_eq!(found, raw(&odd));
 
     // A row that does not carry the stored _id does not say which document it is.
-    let renamed = Find::read("", "", "{ _id: '$name' }").unwrap();
-    assert!(connection.open_document(&name, "items", &renamed, &doc! { "_id": 3 }).await.is_err());
+    for fields in ["{ _id: '$name' }", "{ '_id.a': 1 }"] {
+        let part = Find::read("", "", fields).unwrap();
+        assert!(connection.open_document(&name, "items", &part, &doc! { "_id": 3 }).await.is_err(), "{fields}");
+    }
     assert!(connection.open_document(&name, "items", &everything, &doc! { "a": 3 }).await.is_err());
 
     connection.insert_document(&name, "items", "{ _id: 5, at: ISODate('2026-12-30') }").await.unwrap();
     assert!(stored(5).await.unwrap().get_datetime("at").is_ok());
     connection.insert_document(&name, "items", "{ _id: { a: 1 } }").await.unwrap();
+    connection.insert_document(&name, "items", "{ named: 'by the driver' }").await.unwrap();
+    assert!(items.find_one(doc! { "named": "by the driver" }).await.unwrap().unwrap().get_object_id("_id").is_ok());
+
+    // Saving sends the old document along with the new, which has to fit.
+    for (id, size, fits) in [(7, 7_900_000, true), (8, 8_100_000, false)] {
+        items.insert_one(doc! { "_id": id, "a": "x".repeat(size) }).await.unwrap();
+        let large = connection.open_document(&name, "items", &everything, &doc! { "_id": id }).await.unwrap();
+        assert_eq!(large.cannot_edit.is_none(), fits, "{size}");
+        let edited = large.text.replacen("xxx", "yyy", 1);
+        assert_eq!(connection.save_document(&name, "items", &large, &edited).await.is_ok(), fits);
+        assert_eq!(stored(id).await.unwrap().get_str("a").unwrap().starts_with("yyyx"), fits);
+    }
     let nested = connection.open_document(&name, "items", &everything, &doc! { "_id": { "a": 1 } }).await.unwrap();
     assert_eq!(nested.id_text(), "_id: { a: 1 }");
     let twice = connection.insert_document(&name, "items", "{ _id: 5 }").await.unwrap_err();
-    assert!(twice.contains("duplicate key") && !twice.contains("RawDocumentBuf"), "{twice}");
+    assert!(twice.starts_with("The server refused this: E11000 duplicate key"), "{twice}");
     connection.delete_document(&name, "items", &three).await.unwrap();
     assert_eq!(stored(3).await, None);
 
