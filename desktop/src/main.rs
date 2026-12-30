@@ -5,6 +5,7 @@ mod app;
 #[cfg(test)]
 mod app_tests;
 mod collection;
+mod completion;
 mod document;
 mod document_tree;
 mod documents;

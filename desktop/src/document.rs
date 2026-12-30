@@ -1,5 +1,6 @@
 //! One document beside the results, to read, change, add or delete.
 
+use crate::completion::{Completion, Known};
 use crate::engine;
 use crate::highlight;
 use crate::workspace::{alert, bar, panel, title};
@@ -17,6 +18,7 @@ use gpui_kit::{
     App, Context, EventEmitter, IntoElement, SharedString, Subscription, Task, Window, div, px,
 };
 use gpui_kit::{Entity, relative};
+use mqlens_core::complete;
 use mqlens_core::connect::Connection;
 use mqlens_core::edit::Opened;
 use std::fmt;
@@ -62,6 +64,7 @@ impl DocumentView {
     pub fn new(
         place: Place,
         opened: Option<Opened>,
+        known: Known,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -75,7 +78,11 @@ impl DocumentView {
                 .default_value(before.clone())
         });
         editor.update(cx, |editor, cx| {
-            editor.set_highlighter_factory(highlight::factory(), cx)
+            editor.set_highlighter_factory(highlight::factory(), cx);
+            editor.lsp_mut().completion_provider = Some(Rc::new(Completion {
+                place: complete::Place::Document,
+                known,
+            }));
         });
         let enter = cx.subscribe_in(&editor, window, |this, _, event, _, cx| {
             if matches!(

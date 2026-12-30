@@ -5747,7 +5747,9 @@ dependencies = [
 name = "mqlens-desktop"
 version = "1.5.0-dev.0"
 dependencies = [
+ "anyhow",
  "gpui-kit",
+ "lsp-types",
  "mongodb",
  "mqlens-core",
  "serde_json",

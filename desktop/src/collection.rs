@@ -1,5 +1,6 @@
 //! One collection: a query, and a page of the documents it finds.
 
+use crate::completion::{Completion, Known};
 use crate::document::{DocumentEvent, DocumentView, Place, unless_unsaved};
 use crate::document_tree::{DocumentTree, OpenDocument};
 use crate::documents::Documents;
@@ -12,7 +13,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Editor, EditorState, Input, InputEvent, InputState},
+    input::{Editor, EditorState, Enter, IndentInline, InputEvent, OutdentInline},
     table::{DataTable, TableEvent, TableState},
     v_flex,
 };
@@ -21,6 +22,7 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, Role, SharedString, Subscription, Task, Window,
     div, px,
 };
+use mqlens_core::complete::Place as Kind;
 use mqlens_core::connect::{Find, PAGE_SIZE};
 use mqlens_core::edit::Opened;
 use mqlens_core::query_text::{Document, to_text};
@@ -35,9 +37,10 @@ enum ShownAs {
 
 pub struct CollectionView {
     place: Place,
-    filter: Entity<InputState>,
-    sort: Entity<InputState>,
-    fields: Entity<InputState>,
+    filter: Entity<EditorState>,
+    sort: Entity<EditorState>,
+    fields: Entity<EditorState>,
+    known: Known,
     /// The query the pages belong to, which may not be what is typed now.
     query: Find,
     page: Option<Page>,
@@ -66,12 +69,27 @@ struct Page {
 
 impl CollectionView {
     pub fn new(place: Place, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut input = |placeholder: &'static str| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+        let known = Known::default();
+        let mut input = |place, placeholder: &'static str| {
+            cx.new(|cx| {
+                let mut input = EditorState::new(window, cx)
+                    .line_number(false)
+                    .folding(false)
+                    .indent_guides(false)
+                    .soft_wrap(false)
+                    .submit_on_enter(true)
+                    .placeholder(placeholder);
+                input.set_highlighter_factory(highlight::factory(), cx);
+                input.lsp_mut().completion_provider = Some(Rc::new(Completion {
+                    place,
+                    known: known.clone(),
+                }));
+                input
+            })
         };
-        let filter = input("{ field: value }");
-        let sort = input("{ field: -1 }");
-        let fields = input("{ field: 1 }");
+        let filter = input(Kind::Filter, "{ field: value }");
+        let sort = input(Kind::Sort, "{ field: -1 }");
+        let fields = input(Kind::Shown, "{ field: 1 }");
         let enter = [&filter, &sort, &fields].map(|input| {
             cx.subscribe_in(input, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
@@ -84,6 +102,7 @@ impl CollectionView {
             filter,
             sort,
             fields,
+            known,
             query: Find::default(),
             page: None,
             error: None,
@@ -101,7 +120,7 @@ impl CollectionView {
 
     /// Runs what is typed, from its first page.
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = |input: &Entity<InputState>| input.read(cx).value();
+        let typed = |input: &Entity<EditorState>| input.read(cx).value();
         match Find::read(
             &typed(&self.filter),
             &typed(&self.sort),
@@ -163,7 +182,10 @@ impl CollectionView {
                 this.page = None;
                 match read {
                     Ok(mut page) => {
-                        let documents = std::mem::take(&mut page.documents).into();
+                        let documents: Rc<[_]> = std::mem::take(&mut page.documents).into();
+                        for document in documents.iter() {
+                            this.known.borrow_mut().learn(document);
+                        }
                         let more = page.more;
                         let table = cx.new(|cx| {
                             TableState::new(Documents::new(page), window, cx).sortable(false)
@@ -272,8 +294,8 @@ impl CollectionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let place = self.place.clone();
-        let document = cx.new(|cx| DocumentView::new(place, opened, window, cx));
+        let (place, known) = (self.place.clone(), self.known.clone());
+        let document = cx.new(|cx| DocumentView::new(place, opened, known, window, cx));
         cx.subscribe_in(&document, window, |this, _, event, window, cx| {
             this.document = None;
             if matches!(event, DocumentEvent::Written) {
@@ -324,7 +346,7 @@ impl CollectionView {
 
     fn render_query(&self, cx: &Context<Self>) -> impl IntoElement {
         let mono = &cx.theme().mono_font_family;
-        let input = |id: &'static str, name: &'static str, state: &Entity<InputState>| {
+        let input = |id: &'static str, name: &'static str, state: &Entity<EditorState>| {
             h_flex()
                 .flex_1()
                 .min_w_0()
@@ -337,10 +359,53 @@ impl CollectionView {
                         .child(name),
                 )
                 .child(
-                    Input::new(state)
+                    // An editor, for the suggestions, but one line high.
+                    div()
                         .id(id)
-                        .aria_label(name)
-                        .font_family(mono.clone()),
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .capture_action({
+                            let state = state.clone();
+                            move |_: &IndentInline, window, cx| {
+                                if !state.read(cx).completion_menu_state().open {
+                                    cx.stop_propagation();
+                                    window.focus_next(cx);
+                                }
+                            }
+                        })
+                        .capture_action(|_: &OutdentInline, window, cx| {
+                            cx.stop_propagation();
+                            window.focus_prev(cx);
+                        })
+                        .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+                            if enter.shift {
+                                cx.stop_propagation();
+                                this.run(window, cx);
+                            }
+                        }))
+                        .child(
+                            Editor::new(state)
+                                .on_paste({
+                                    let state = state.clone();
+                                    move |pasted, window, cx| {
+                                        let Some(text) = pasted.text() else {
+                                            return false;
+                                        };
+                                        let line =
+                                            text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+                                        state.update(cx, |state, cx| {
+                                            state.replace(line, window, cx)
+                                        });
+                                        true
+                                    }
+                                })
+                                .aria_label(name)
+                                .font_family(mono.clone())
+                                .small()
+                                .text_size(px(12.5))
+                                .h(px(28.)),
+                        ),
                 )
         };
         v_flex()

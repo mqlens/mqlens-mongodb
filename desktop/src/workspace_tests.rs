@@ -1,4 +1,5 @@
 use crate::workspace::Workspace;
+use gpui_kit::ClipboardItem;
 use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, ElementId, Role, TestAppContext, VisualTestContext, Window,
@@ -292,6 +293,16 @@ async fn fill(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str
     .unwrap();
 }
 
+async fn take_offered(cx: &mut TestAppContext, window: AnyWindowHandle, first: &'static str) {
+    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+        let offered = window.find_all_by_role(Role::MenuItem);
+        offered.first().and_then(|item| item.label()) == Some(first)
+    })
+    .await;
+    press(cx, window, "enter");
+    cx.run_until_parked();
+}
+
 fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
     cx.update_window(window, |_, window, cx| window.press(key, cx))
         .unwrap();
@@ -306,6 +317,14 @@ async fn wait_for_json(cx: &mut TestAppContext, window: AnyWindowHandle, text: &
         window
             .try_find_by_label("Documents as JSON")
             .is_some_and(|json| json.value() == Some(text))
+    })
+    .await;
+}
+
+async fn wait_for_first_row(cx: &mut TestAppContext, window: AnyWindowHandle, text: &'static str) {
+    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+        let rows = window.find_all_by_role(Role::Row);
+        rows.first().and_then(|row| row.label()) == Some(text)
     })
     .await;
 }
@@ -369,6 +388,58 @@ async fn documents_can_be_searched_and_paged_through(cx: &mut TestAppContext) {
     click(cx, window, "next-page").await;
     wait_for_summary(cx, window, "Showing 51 to 65 of 65").await;
     assert_eq!(first_row(cx, window), "28, n28");
+
+    // Names and values are offered while typing. Enter takes one, then runs.
+    let typed = |cx: &mut TestAppContext, text: &str| {
+        cx.update_window(window, |_, window, cx| window.input(text, cx))
+            .unwrap();
+    };
+    let filter = |cx: &mut TestAppContext| {
+        look(cx, window, |window| {
+            window.find_by_label("Filter").value().unwrap().to_string()
+        })
+    };
+    fill(cx, window, "filter", "na").await;
+    take_offered(cx, window, "name").await;
+    assert_eq!(filter(cx), "name: ");
+    typed(cx, "$i");
+    take_offered(cx, window, "$in").await;
+    assert_eq!(filter(cx), "name: { $in: [] }");
+    typed(cx, "'n1', 'n2'");
+    press(cx, window, "enter");
+    wait_for_summary(cx, window, "Showing 1 to 2 of 2").await;
+
+    // The boxes stay one line high: Tab moves on, and pasted lines join up.
+    fill(cx, window, "filter", "{ even: true }").await;
+    // Past the Run button.
+    press(cx, window, "tab");
+    press(cx, window, "tab");
+    press(cx, window, "ctrl-a");
+    typed(cx, "{ _id: 1 }");
+    cx.run_until_parked();
+    let sort = look(cx, window, |window| {
+        window.find_by_label("Sort").value().unwrap().to_string()
+    });
+    assert_eq!(
+        (filter(cx), sort),
+        ("{ even: true }".into(), "{ _id: 1 }".into())
+    );
+    press(cx, window, "shift-tab");
+    press(cx, window, "shift-tab");
+    press(cx, window, "ctrl-a");
+    cx.write_to_clipboard(ClipboardItem::new_string("{\r\n  even: true\n}".into()));
+    press(cx, window, "ctrl-v");
+    cx.run_until_parked();
+    assert_eq!(filter(cx), "{   even: true }");
+    press(cx, window, "shift-enter");
+    wait_for_summary(cx, window, "Showing 1 to 50 of 65").await;
+    assert_eq!(filter(cx), "{   even: true }");
+    wait_for_first_row(cx, window, "0, n0").await;
+    fill(cx, window, "sort", "_id: -1").await;
+    press(cx, window, "enter");
+    wait_for_first_row(cx, window, "128, n128").await;
+    click(cx, window, "next-page").await;
+    wait_for_summary(cx, window, "Showing 51 to 65 of 65").await;
 
     // A mistake leaves the results alone.
     fill(cx, window, "filter", "{ even: }").await;
