@@ -31,13 +31,18 @@ pub fn parse_list(text: &str) -> Result<Vec<Bson>, String> {
 }
 
 fn read<T>(text: &str, part: impl FnOnce(&mut Reader) -> Read<T>) -> Result<T, String> {
-    let mut reader = Reader { text: text.chars().collect(), at: 0, depth: 0 };
+    let mut reader = Reader { text: text.chars().collect(), at: 0, depth: 0, left_out_g: false };
     part(&mut reader).map_err(|error| {
         let before = &reader.text[..error.at.min(reader.text.len())];
         let line = before.iter().filter(|c| **c == '\n').count() + 1;
         let column = before.iter().rev().take_while(|c| **c != '\n').count() + 1;
         format!("Line {line}, column {column}: {}", error.what)
     })
+}
+
+/// Whether reading `text` leaves out a pattern's `g`, which MongoDB does not have.
+pub fn leaves_out_g(text: &str) -> bool {
+    read(text, |reader| reader.query().map(|_| reader.left_out_g)) == Ok(true)
 }
 
 /// Reads a filter. An id on its own finds the document that has it.
@@ -66,6 +71,7 @@ struct Reader {
     text: Vec<char>,
     at: usize,
     depth: usize,
+    left_out_g: bool,
 }
 
 fn in_name(c: char) -> bool {
@@ -435,9 +441,10 @@ impl Reader {
         self.regex(start, pattern, &flags)
     }
 
-    fn regex(&self, start: usize, pattern: String, flags: &str) -> Read<Bson> {
+    fn regex(&mut self, start: usize, pattern: String, flags: &str) -> Read<Bson> {
         // `g` is about repeating a match, so it changes nothing here. The
         // others JavaScript has would find more than was asked for.
+        self.left_out_g |= flags.contains('g');
         let options: String = flags.chars().filter(|flag| *flag != 'g').collect();
         match options.chars().find(|flag| !"imxlsu".contains(*flag)) {
             Some(flag) => self.fail(start, format!("MongoDB has no pattern flag {flag}.")),

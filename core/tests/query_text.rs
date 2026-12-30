@@ -4,7 +4,7 @@
 use mongodb::bson::{
     doc, oid::ObjectId, spec::BinarySubtype, Binary, Bson, DateTime, Decimal128, Document, Regex, Timestamp,
 };
-use mqlens_core::query_text::{parse, parse_filter, to_text};
+use mqlens_core::query_text::{leaves_out_g, parse, parse_filter, to_text};
 use std::str::FromStr;
 
 const ID: &str = "507f1f77bcf86cd799439011";
@@ -98,6 +98,10 @@ fn patterns_are_read() {
     reads("a: /test/gi", doc! { "a": regex("test", "i") });
     // Would match more than was asked.
     assert!(parse("a: /test/y").unwrap_err().contains("flag y"));
+    assert!(leaves_out_g("a: [{ b: /test/gi }]"));
+    assert!(leaves_out_g("a: RegExp('test', 'g')"));
+    assert!(!leaves_out_g("a: /g/i, g: '/a/g'"));
+    assert!(!leaves_out_g("a: /test/g, b: "), "it does not run");
 }
 
 #[test]
