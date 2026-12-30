@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How many documents a collection opens with.
-pub const PAGE_SIZE: usize = 50;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longer text is cut: a grid cell is one line, and a document can hold 16 MB.
 const CELL_CHARS: usize = 200;
@@ -105,7 +104,14 @@ impl Connection {
     }
 
     /// One page of what `query` finds, after the first `skip` documents.
-    pub async fn find(&self, database: &str, collection: &str, query: &Find, skip: u64) -> Result<Page, String> {
+    pub async fn find(
+        &self,
+        database: &str,
+        collection: &str,
+        query: &Find,
+        skip: u64,
+        size: usize,
+    ) -> Result<Page, String> {
         let failed = |e| refusal("read", e);
         let found: Vec<RawDocumentBuf> = self
             .client
@@ -116,7 +122,7 @@ impl Connection {
             .projection(query.fields.clone())
             .skip(skip)
             // One more tells whether there is a next page.
-            .limit(PAGE_SIZE as i64 + 1)
+            .limit(size as i64 + 1)
             .max_time(READ_TIMEOUT)
             .await
             .map_err(failed)?
@@ -130,8 +136,8 @@ impl Connection {
             .map(|raw| Document::try_from(raw.as_ref()))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("Failed to read documents: {e}"))?;
-        let more = documents.len() > PAGE_SIZE;
-        documents.truncate(PAGE_SIZE);
+        let more = documents.len() > size;
+        documents.truncate(size);
         Ok(Page::new(documents, more))
     }
 
