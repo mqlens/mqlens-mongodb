@@ -9,6 +9,7 @@ compile_error!("the test-support feature must never be in a release build");
 
 pub mod browse;
 pub mod connect;
+pub mod connection_test;
 pub mod driver_client;
 pub mod durable;
 pub mod oidc;
