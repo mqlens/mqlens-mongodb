@@ -1,5 +1,6 @@
 //! Shared application state and a poison-safe mutex helper.
 
+pub use mqlens_core::sync::LockExt;
 use crate::{mcp, ssh_tunnel, workspace, IndexInfo, MongoshSession, TaskInfo};
 use mongodb::Client;
 use serde::Serialize;
@@ -68,16 +69,6 @@ pub struct ConnectionEntry {
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionsChangedPayload {
     pub connections: Vec<ConnectionEntry>,
-}
-
-/// Lock a std mutex, mapping a poisoned lock to an error instead of panicking.
-pub trait LockExt<T> {
-    fn lock_safe(&self) -> Result<std::sync::MutexGuard<'_, T>, String>;
-}
-impl<T> LockExt<T> for std::sync::Mutex<T> {
-    fn lock_safe(&self) -> Result<std::sync::MutexGuard<'_, T>, String> {
-        self.lock().map_err(|_| "internal state lock poisoned".to_string())
-    }
 }
 
 /// One in-flight local-agent run, and the conversation that started it.

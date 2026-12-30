@@ -18,8 +18,10 @@
 //! stays on throughout.
 
 use super::mock_idp::MockIdp;
-use super::tests::{simulating_opener_with, test_session};
+use super::test_support::{simulating_opener_with, test_session};
 use super::*;
+use mongodb::options::ClientOptions;
+use std::sync::Arc;
 use mongodb::bson::{doc, Bson};
 
 const ISSUER_HOST: &str = "host.docker.internal";
@@ -125,7 +127,7 @@ async fn the_driver_authenticates_a_real_server_through_our_oidc_callback() {
 // of a login (the Authenticate row, cancel by login id, the registry) matches
 // what really happened against a real server.
 
-use super::tests::recording_opener;
+use super::test_support::recording_opener;
 use crate::connections::{run_connection_test_with_oidc, PhaseUpdate, TestPhase};
 use crate::oidc_login::HumanLogin;
 use crate::state::AppState;
@@ -680,7 +682,7 @@ async fn an_id_token_with_another_nonce_is_refused_and_never_authenticates() {
 async fn a_saved_oidc_login_survives_a_native_client_restart_without_opening_the_browser() {
     let Some((uri, idp)) = fixture() else { return };
     let _shared = FAILPOINT_LOCK.read().await;
-    let mut vault = crate::oidc_cache::tests::Fixture::new();
+    let mut vault = crate::oidc_cache::test_support::Fixture::new();
     let config = crate::connections::OidcProfileConfig { remember_login: true, ..Default::default() };
     vault.retarget(&uri, config.clone());
     let http = idp_client(idp);

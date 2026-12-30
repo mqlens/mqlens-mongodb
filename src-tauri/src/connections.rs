@@ -9,7 +9,7 @@ pub use mqlens_core::profiles::{
     save_profiles_encrypted, unlock_key, write_vault_meta, ConnectionMode, ConnectionProfile,
     OidcProfileConfig, VaultMeta, VaultStatus,
 };
-pub(crate) use mqlens_core::profiles::{load_encrypted_profiles, save_encrypted_profiles};
+pub use mqlens_core::profiles::lock_vault_for_write;
 pub use mqlens_core::uri::normalize_mongodb_uri_options;
 
 fn default_anthropic_model() -> String {
@@ -604,25 +604,6 @@ pub fn lock_settings_for_write(settings_path: &Path) -> Result<fs::File, String>
     let mut name = settings_path.file_name().unwrap_or_default().to_os_string();
     name.push(".lock");
     let lock_path = settings_path.with_file_name(name);
-    if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-    }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(|e| format!("open {}: {e}", lock_path.display()))?;
-    file.lock().map_err(|e| format!("lock {}: {e}", lock_path.display()))?;
-    Ok(file)
-}
-
-/// Cross-process lock for vault lifecycle changes and every vault-backed
-/// writer. Unlike the per-file locks, this serializes reset/initialization
-/// with all files that share vault.json as their key authority.
-pub fn lock_vault_for_write(meta_path: &Path) -> Result<fs::File, String> {
-    let lock_path = meta_path.with_file_name("vault-operation.lock");
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }

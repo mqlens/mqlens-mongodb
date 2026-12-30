@@ -1,16 +1,16 @@
 //! Versioned refresh-token state, kept inside connections.enc only (#439).
 //! Like @mongodb-js/oidc-plugin, match all server IdP metadata before reuse.
 //! Access/ID tokens never cross this persistence boundary.
-use crate::connections::{ConnectionProfile, OidcProfileConfig};
+use crate::profiles::{ConnectionProfile, OidcProfileConfig};
 use mongodb::options::oidc::IdpServerInfo;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
-pub(crate) use mqlens_core::profiles::{Metadata, RefreshToken, Slot};
+pub use crate::profiles::{Metadata, RefreshToken, Slot};
 
-pub(crate) fn metadata_of(idp: &IdpServerInfo) -> Metadata {
+pub fn metadata_of(idp: &IdpServerInfo) -> Metadata {
     Metadata {
         issuer: idp.issuer.clone(),
         client_id: idp.client_id.clone(),
@@ -37,15 +37,15 @@ impl TokenCache {
         config: Option<&OidcProfileConfig>,
         ssh: Option<&crate::ssh_tunnel::SshConfig>,
     ) -> Result<Option<Arc<Self>>, String> {
-        let _lock = crate::connections::lock_vault_for_write(&meta_path)?;
+        let _lock = crate::profiles::lock_vault_for_write(&meta_path)?;
         let vault_key = checked_key(&key, &meta_path)?;
-        let mut data = crate::connections::load_encrypted_profiles(&path, &vault_key)?;
+        let mut data = crate::profiles::load_encrypted_profiles(&path, &vault_key)?;
         let Some(profile) = data
             .profiles
             .iter()
             .find(|p| {
                 p.id == id
-                    && p.uri == crate::connections::normalize_mongodb_uri_options(uri)
+                    && p.uri == crate::uri::normalize_mongodb_uri_options(uri)
                     && p.oidc.as_ref() == config
                     && p.ssh.as_ref() == ssh
                     && p.oidc.as_ref().is_some_and(|c| c.remember_login)
@@ -60,7 +60,7 @@ impl TokenCache {
             *slot = Slot::default();
         }
         let generation = slot.generation.clone();
-        crate::connections::save_encrypted_profiles(&path, &vault_key, &data)?;
+        crate::profiles::save_encrypted_profiles(&path, &vault_key, &data)?;
         Ok(Some(Arc::new(Self {
             path,
             meta_path,
@@ -70,15 +70,15 @@ impl TokenCache {
         })))
     }
 
-    pub(crate) async fn load_async(self: &Arc<Self>, metadata: &Metadata) -> Option<String> {
+    pub async fn load_async(self: &Arc<Self>, metadata: &Metadata) -> Option<String> {
         let (cache, metadata) = (self.clone(), metadata.clone());
-        crate::server::session::blocking(move || cache.load(&metadata))
+        blocking(move || cache.load(&metadata))
             .await
             .ok()
             .flatten()
     }
 
-    pub(crate) async fn replace_async(
+    pub async fn replace_async(
         self: &Arc<Self>,
         metadata: &Metadata,
         expected: Option<&str>,
@@ -86,16 +86,16 @@ impl TokenCache {
     ) {
         let (cache, metadata) = (self.clone(), metadata.clone());
         let (expected, token) = (expected.map(str::to_string), token.map(str::to_string));
-        let _ = crate::server::session::blocking(move || {
+        let _ = blocking(move || {
             cache.replace(&metadata, expected.as_deref(), token.as_deref())
         })
         .await;
     }
 
     fn update<T>(&self, action: impl FnOnce(&mut Slot) -> T) -> Result<Option<T>, String> {
-        let _lock = crate::connections::lock_vault_for_write(&self.meta_path)?;
+        let _lock = crate::profiles::lock_vault_for_write(&self.meta_path)?;
         let key = checked_key(&self.key, &self.meta_path)?;
-        let mut data = crate::connections::load_encrypted_profiles(&self.path, &key)?;
+        let mut data = crate::profiles::load_encrypted_profiles(&self.path, &key)?;
         if !data.profiles.iter().any(|p| {
             p.id == self.profile.id
                 && p.uri == self.profile.uri
@@ -111,11 +111,11 @@ impl TokenCache {
             return Ok(None);
         }
         let result = action(slot);
-        crate::connections::save_encrypted_profiles(&self.path, &key, &data)?;
+        crate::profiles::save_encrypted_profiles(&self.path, &key, &data)?;
         Ok(Some(result))
     }
 
-    pub(crate) fn load(&self, metadata: &Metadata) -> Result<Option<String>, String> {
+    pub fn load(&self, metadata: &Metadata) -> Result<Option<String>, String> {
         self.update(|slot| {
             if slot.token.as_ref().is_some_and(|t| &t.metadata != metadata) {
                 slot.token = None;
@@ -125,7 +125,7 @@ impl TokenCache {
         .map(|v| v.flatten())
     }
 
-    pub(crate) fn replace(
+    pub fn replace(
         &self,
         metadata: &Metadata,
         expected: Option<&str>,
@@ -144,44 +144,53 @@ impl TokenCache {
     }
 }
 
+/// Runs file and lock work off the async executor.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("reading the saved login failed: {e}"))?
+}
+
 fn checked_key(
     key: &Mutex<Option<[u8; 32]>>,
     meta_path: &std::path::Path,
 ) -> Result<[u8; 32], String> {
-    use crate::state::LockExt;
+    use crate::sync::LockExt;
     let key = key
         .lock_safe()?
         .ok_or_else(|| "vault is locked".to_string())?;
-    let meta = crate::connections::read_vault_meta(meta_path)?
+    let meta = crate::profiles::read_vault_meta(meta_path)?
         .ok_or_else(|| "vault is not initialized".to_string())?;
-    if !crate::connections::key_matches_meta(&meta, &key) {
+    if !crate::profiles::key_matches_meta(&meta, &key) {
         return Err("vault key changed; unlock again".to_string());
     }
     Ok(key)
 }
 
-pub(crate) fn forget(path: &std::path::Path, key: &[u8; 32], id: &str) -> Result<(), String> {
-    let mut data = crate::connections::load_encrypted_profiles(path, key)?;
+pub fn forget(path: &std::path::Path, key: &[u8; 32], id: &str) -> Result<(), String> {
+    let mut data = crate::profiles::load_encrypted_profiles(path, key)?;
     if let Some(slot) = data.oidc.get_mut(id) {
         *slot = Slot::default();
     }
-    crate::connections::save_encrypted_profiles(path, key, &data)
+    crate::profiles::save_encrypted_profiles(path, key, &data)
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
     use super::*;
-    use crate::connections::*;
+    use crate::profiles::*;
 
-    pub(crate) struct Fixture {
+    pub struct Fixture {
         _dir: tempfile::TempDir,
-        path: PathBuf,
-        meta: PathBuf,
-        key: Arc<Mutex<Option<[u8; 32]>>>,
-        profile: ConnectionProfile,
+        pub path: PathBuf,
+        pub meta: PathBuf,
+        pub key: Arc<Mutex<Option<[u8; 32]>>>,
+        pub profile: ConnectionProfile,
     }
     impl Fixture {
-        pub(crate) fn new() -> Self {
+        pub fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("connections.enc");
             let meta = dir.path().join("vault.json");
@@ -209,7 +218,7 @@ pub(crate) mod tests {
                 profile,
             }
         }
-        pub(crate) fn cache(&self) -> Arc<TokenCache> {
+        pub fn cache(&self) -> Arc<TokenCache> {
             TokenCache::open(
                 self.path.clone(),
                 self.meta.clone(),
@@ -222,15 +231,23 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap()
         }
-        fn key(&self) -> [u8; 32] {
+        pub fn key(&self) -> [u8; 32] {
             self.key.lock().unwrap().unwrap()
         }
-        pub(crate) fn retarget(&mut self, uri: &str, config: OidcProfileConfig) {
+        pub fn retarget(&mut self, uri: &str, config: OidcProfileConfig) {
             self.profile.uri = uri.to_string();
             self.profile.oidc = Some(config);
             save_profiles_encrypted(&self.path, &self.key(), &[self.profile.clone()]).unwrap();
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::Fixture;
+    use super::*;
+    use crate::profiles::*;
+
     fn metadata(issuer: &str, client: &str) -> Metadata {
         metadata_of(
             &IdpServerInfo::builder()

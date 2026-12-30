@@ -4,7 +4,6 @@
 //! Building it does no I/O; the connection is opened by the first call and
 //! re-established by tonic when it drops.
 
-use std::net::IpAddr;
 use std::time::Duration;
 use tonic::codegen::http::Uri;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
@@ -71,7 +70,7 @@ pub(crate) fn normalize_url(input: &str, allow_insecure_http: bool) -> Result<St
     let scheme = scheme.to_ascii_lowercase();
     match scheme.as_str() {
         "https" => {}
-        "http" if allow_insecure_http || is_loopback_host(host) => {}
+        "http" if allow_insecure_http || mqlens_core::uri::is_loopback_host(host) => {}
         "http" => {
             return Err(
                 "MQLens Server URL must use https:// unless the server runs on this computer"
@@ -84,15 +83,6 @@ pub(crate) fn normalize_url(input: &str, allow_insecure_http: bool) -> Result<St
         "{scheme}://{}",
         authority.as_str().to_ascii_lowercase()
     ))
-}
-
-pub(crate) fn is_loopback_host(host: &str) -> bool {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<IpAddr>()
-            .map(|ip| ip.is_loopback())
-            .unwrap_or(false)
 }
 
 /// An extra CA certificate as the user pasted it: trimmed, `None` when blank,

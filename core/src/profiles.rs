@@ -272,6 +272,25 @@ pub fn load_profiles_encrypted(path: &Path, key: &[u8; 32]) -> Result<Vec<Connec
     Ok(load_encrypted_profiles(path, key)?.profiles)
 }
 
+/// Cross-process lock for vault lifecycle changes and every vault-backed
+/// writer. Unlike the per-file locks, this serializes reset/initialization
+/// with all files that share vault.json as their key authority.
+pub fn lock_vault_for_write(meta_path: &Path) -> Result<fs::File, String> {
+    let lock_path = meta_path.with_file_name("vault-operation.lock");
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("open {}: {e}", lock_path.display()))?;
+    file.lock().map_err(|e| format!("lock {}: {e}", lock_path.display()))?;
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     /// An interrupted write cannot be reproduced in-process, so the guard reads

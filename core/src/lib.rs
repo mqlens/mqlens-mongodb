@@ -3,13 +3,21 @@
 //! either one's UI toolkit, so code moves here once it takes plain paths and
 //! values instead of an app handle.
 
+// `test-support` accepts a plain-HTTP identity provider on this computer.
+#[cfg(all(feature = "test-support", not(debug_assertions)))]
+compile_error!("the test-support feature must never be in a release build");
+
 pub mod browse;
 pub mod connect;
 pub mod driver_client;
 pub mod durable;
+pub mod oidc;
+pub mod oidc_cache;
+pub mod oidc_login;
 pub mod profiles;
 pub mod ssh_tunnel;
 pub mod store;
 pub mod summary;
+pub mod sync;
 pub mod uri;
 pub mod vault;
