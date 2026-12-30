@@ -1069,6 +1069,10 @@ async fn pipelines_can_be_run_and_looked_into(cx: &mut TestAppContext) {
     click(cx, window, ("stage", 1usize)).await;
     wait_for_label(cx, window, "stage-in", "In, 3 documents").await;
     wait_for_label(cx, window, "stage-out", "Out, 1 document").await;
+    let more = "[ { $set: { b: { $range: [0, 9] } } }, { $unwind: '$b' } ]";
+    write_in(cx, window, "pipeline", more);
+    click(cx, window, ("stage", 1usize)).await;
+    wait_for_label(cx, window, "stage-out", "Out, the first 20 documents").await;
     write_in(cx, window, "pipeline", "[ { $match: { a: 1 } } ]");
     wait_for_label(cx, window, "stage-stale", "The pipeline has changed").await;
     // The pipeline is still there after a look at the documents.

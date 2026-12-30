@@ -60,7 +60,7 @@ struct Look {
     _reading: Task<()>,
 }
 
-type Side = Result<(usize, Entity<EditorState>), SharedString>;
+type Side = Result<(SharedString, Entity<EditorState>), SharedString>;
 
 /// To go back to the documents.
 pub struct Closed;
@@ -244,8 +244,13 @@ impl PipelineView {
                     return;
                 };
                 let mut side = |page: Result<Page, String>| -> Side {
-                    let documents = page?.documents;
-                    Ok((documents.len(), json(&documents, window, cx)))
+                    let page = page?;
+                    let count = match page.documents.len() {
+                        1 => "1 document".into(),
+                        count if page.more => format!("the first {count} documents"),
+                        count => format!("{count} documents"),
+                    };
+                    Ok((count.into(), json(&page.documents, window, cx)))
                 };
                 look.sides = Some(match read {
                     Ok((before, after)) => [side(before), side(after)],
@@ -429,8 +434,7 @@ impl PipelineView {
         let side = |id: &'static str, name: &str, side: Option<&Side>| {
             let said: SharedString = match side {
                 None => format!("{name}, reading documents").into(),
-                Some(Ok((1, _))) => format!("{name}, 1 document").into(),
-                Some(Ok((count, _))) => format!("{name}, {count} documents").into(),
+                Some(Ok((count, _))) => format!("{name}, {count}").into(),
                 Some(Err(error)) => error.clone(),
             };
             let text = side.and_then(|side| side.as_ref().ok());
@@ -450,7 +454,7 @@ impl PipelineView {
                         .text_color(muted)
                         .child(said),
                 )
-                .children(text.filter(|(count, _)| *count > 0).map(|(_, text)| {
+                .children(text.map(|(_, text)| {
                     div().flex_1().min_h_0().child(
                         Editor::new(text)
                             .readonly(true)
@@ -470,13 +474,6 @@ impl PipelineView {
         panel(cx)
             .size_full()
             .child(head(format!("Stage {}, {name}", stage + 1)))
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .child("At most 20 documents on each side."),
-            )
             .when(stale, |this| {
                 this.child(
                     div()
