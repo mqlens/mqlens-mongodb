@@ -576,6 +576,16 @@ async fn documents_can_be_searched_and_paged_through(cx: &mut TestAppContext) {
     )
     .await;
 
+    // A flag that is left out is mentioned, until the next search.
+    fill(cx, window, "filter", "even: /yes/g").await;
+    press(cx, window, "enter");
+    let left_out = "MongoDB has no pattern flag g, so it was left out.";
+    wait_for_label(cx, window, "many-done", left_out).await;
+    fill(cx, window, "filter", "even: /yes/").await;
+    press(cx, window, "enter");
+    wait_for_summary(cx, window, "No documents match").await;
+    assert!(label(cx, window, "many-done").is_none());
+
     // An id pasted as text finds its document, and shows as what was looked up.
     let ids = format!("0/{name}/Collections/ids");
     click(cx, window, ids).await;

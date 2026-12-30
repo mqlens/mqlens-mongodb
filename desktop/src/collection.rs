@@ -29,7 +29,7 @@ use gpui_kit::{
 use mqlens_core::complete::{Place as Kind, ids_in_filter};
 use mqlens_core::connect::Find;
 use mqlens_core::edit::Opened;
-use mqlens_core::query_text::{Document, to_text};
+use mqlens_core::query_text::{Document, leaves_out_g, to_text};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,7 +59,7 @@ pub struct CollectionView {
     shown_as: ShownAs,
     running: Option<Task<()>>,
     beside: Option<Beside>,
-    /// What a change to many documents did.
+    /// What a change to many documents did, or what running left out.
     done: Option<SharedString>,
     _opening: Task<()>,
     _counting: Task<()>,
@@ -165,7 +165,8 @@ impl CollectionView {
         ) {
             Ok(query) => {
                 self.query = query;
-                self.done = None;
+                self.done = leaves_out_g(&typed(&self.filter))
+                    .then(|| "MongoDB has no pattern flag g, so it was left out.".into());
                 self.start = self.skip.read(cx).value().parse().unwrap_or(0);
                 self.start_count(cx);
                 self.read(self.start, window, cx);
