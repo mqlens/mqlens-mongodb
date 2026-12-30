@@ -1,5 +1,5 @@
 use mongodb::bson::{doc, oid::ObjectId, DateTime};
-use mqlens_core::complete::{suggest, Fields, Place};
+use mqlens_core::complete::{ids_in_filter, suggest, Fields, Place};
 
 fn fields() -> Fields {
     let mut fields = Fields::default();
@@ -82,7 +82,8 @@ fn nothing_gets_in_the_way() {
         "",
         "{ |",
         "{ paid: |",
-        "{ paid: true|", "{ paid|: 1 }",
+        "{ paid: true|",
+        "{ paid|: 1 }",
         "{ a: 'pa|",
         "{ zip: 1|",
         "ISODate(\"2|",
@@ -126,7 +127,9 @@ fn a_name_cannot_end_the_text_it_is_in() {
     let name = "pay\"'\\\n$1}: 1, x";
     let mut fields = Fields::default();
     fields.learn(&doc! { name: 1 });
-    for (before, after) in [("{ pay", ""), ("{ \"pay", ""), ("{ \"pay", "\": 1 }"), ("{ 'pay", ""), ("{ 'pay", "': 1 }")] {
+    for (before, after) in
+        [("{ pay", ""), ("{ \"pay", ""), ("{ \"pay", "\": 1 }"), ("{ 'pay", ""), ("{ 'pay", "': 1 }")]
+    {
         let found = suggest(Place::Filter, before, after, &fields);
         let insert = &found.items[0].insert;
         // As the editor reads a snippet.
@@ -147,4 +150,35 @@ fn long_names_are_not_kept() {
     fields.learn(&doc! { "pa".repeat(1000): { "below": 1 }, "part": 1 });
     let found = suggest(Place::Filter, "pa", "", &fields);
     assert_eq!(found.items.iter().map(|item| &item.label).collect::<Vec<_>>(), ["part"]);
+}
+
+#[test]
+fn an_id_typed_as_text_is_looked_up_as_an_id() {
+    let id = "6b357bf098d6068bdb33e000";
+    let mut fields = fields();
+    fields.learn(&doc! { "owner": { "id": ObjectId::new() }, "code": "x" });
+    let with = |text: &str| ids_in_filter(&text.replace("ID", id), &fields).map(|text| text.replace(id, "ID"));
+    let some = |text: &str| Some(text.to_string());
+    assert_eq!(with("_id: 'ID'"), some("_id: ObjectId(\"ID\")"));
+    assert_eq!(with("{ 'owner.id':  \"ID\" }"), some("{ 'owner.id':  ObjectId(\"ID\") }"));
+    assert_eq!(with("{ owner: { id: 'ID' } }"), some("{ owner: { id: ObjectId(\"ID\") } }"));
+    assert_eq!(
+        with("{ $or: [{ _id: { $in: ['ID', 1] } }, { _id: { $not: { $eq: 'ID' } } }] }"),
+        some("{ $or: [{ _id: { $in: [ObjectId(\"ID\"), 1] } }, { _id: { $not: { $eq: ObjectId(\"ID\") } } }] }")
+    );
+    // Text elsewhere stays text, though the same letters are an id beside it.
+    assert_eq!(with("{ code: 'ID', _id: 'ID' }"), some("{ code: \"ID\", _id: ObjectId(\"ID\") }"));
+    for as_it_is in [
+        "",
+        "ID",
+        "{ code: 'ID' }",
+        "_id: ObjectId('ID')",
+        "_id: { $regex: 'ID' }",
+        "_id: 'short'",
+        "_id: 'ID",
+        "unknown: 'ID'",
+        "{ a:  NaN }",
+    ] {
+        assert_eq!(with(as_it_is), None, "{as_it_is}");
+    }
 }

@@ -233,11 +233,7 @@ impl Find {
 impl Find {
     /// The filter as one line of text, unless it is empty and so finds everything.
     pub fn filter_text(&self) -> Option<String> {
-        (!self.filter.is_empty()).then(|| {
-            // A line break in a value is written `\\n`.
-            let text = query_text::to_text(&self.filter);
-            text.lines().map(str::trim).collect::<Vec<_>>().join(" ")
-        })
+        (!self.filter.is_empty()).then(|| query_text::one_line(&self.filter))
     }
 }
 

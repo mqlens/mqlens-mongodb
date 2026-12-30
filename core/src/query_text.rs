@@ -706,6 +706,11 @@ pub(crate) fn quoted(text: &str) -> String {
     serde_json::Value::from(text).to_string()
 }
 
+pub(crate) fn one_line(document: &Document) -> String {
+    // A line break in a value is written `\n`.
+    to_text(document).lines().map(str::trim).collect::<Vec<_>>().join(" ")
+}
+
 pub(crate) fn name_text(name: &str) -> String {
     let plain = name.chars().all(in_name) && !name.is_empty();
     if plain {

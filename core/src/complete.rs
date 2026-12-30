@@ -1,8 +1,8 @@
 //! What to offer while a query or a document is typed.
 
-use crate::query_text::{name_text, quoted};
+use crate::query_text::{name_text, one_line, parse, quoted};
 use crate::tree::kind;
-use mongodb::bson::{Bson, Document};
+use mongodb::bson::{oid::ObjectId, Bson, Document};
 use std::collections::BTreeMap;
 
 /// What the text is for.
@@ -328,4 +328,63 @@ impl Spot<'_> {
 
 fn escape(text: &str) -> String {
     text.replace('\\', "\\\\").replace('$', "\\$").replace('}', "\\}")
+}
+
+/// The filter with ids in place of text that is compared with an ObjectId and
+/// looks like one, since as text it can match nothing. Nothing if there is none.
+pub fn ids_in_filter(text: &str, fields: &Fields) -> Option<String> {
+    let typed = parse(text).ok()?;
+    let filter = with_ids(&typed, "", fields);
+    let meant = one_line(&filter);
+    if meant == one_line(&typed) {
+        return None;
+    }
+    // Keeps the way it was typed, unless the same text is also meant as text.
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(['"', '\'']) {
+        let quote = if rest[at..].starts_with('"') { '"' } else { '\'' };
+        let Some(end) = closing(&rest[at..], quote).map(|end| at + end) else { break };
+        let id = &rest[at + 1..end];
+        let is_id = as_id(id).is_some() && !rest[..at].trim_end().ends_with("ObjectId(");
+        kept += &rest[..at];
+        kept += &if is_id { format!("ObjectId(\"{id}\")") } else { rest[at..=end].to_string() };
+        rest = &rest[end + 1..];
+    }
+    kept += rest;
+    let same = parse(&kept).is_ok_and(|kept| one_line(&kept) == meant);
+    Some(if same { kept } else { meant })
+}
+
+fn as_id(text: &str) -> Option<ObjectId> {
+    ObjectId::parse_str(text).ok()
+}
+
+fn with_ids(filter: &Document, path: &str, fields: &Fields) -> Document {
+    let convert = |value: &Bson, path: &str| match value {
+        Bson::String(text) if fields.0.get(path) == Some(&"ObjectId") => as_id(text).map(Bson::ObjectId),
+        _ => None,
+    };
+    let each = |values: &[Bson], change: &dyn Fn(&Bson) -> Option<Bson>| {
+        Bson::Array(values.iter().map(|value| change(value).unwrap_or_else(|| value.clone())).collect())
+    };
+    let mut out = Document::new();
+    for (name, value) in filter {
+        let below = |path: &str| value.as_document().map(|inner| with_ids(inner, path, fields).into());
+        let changed = match (name.as_str(), value) {
+            ("$and" | "$or" | "$nor", Bson::Array(all)) => {
+                Some(each(all, &|one| one.as_document().map(|one| with_ids(one, path, fields).into())))
+            }
+            ("$in" | "$nin", Bson::Array(all)) => Some(each(all, &|one| convert(one, path))),
+            ("$eq" | "$ne" | "$gt" | "$gte" | "$lt" | "$lte", _) => convert(value, path),
+            ("$not" | "$elemMatch", _) => below(path),
+            (name, _) if name.starts_with('$') => None,
+            (name, _) => {
+                let path = if path.is_empty() { name.to_string() } else { format!("{path}.{name}") };
+                below(&path).or_else(|| convert(value, &path))
+            }
+        };
+        out.insert(name, changed.unwrap_or_else(|| value.clone()));
+    }
+    out
 }
