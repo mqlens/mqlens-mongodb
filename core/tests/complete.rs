@@ -98,6 +98,28 @@ fn nothing_gets_in_the_way() {
     assert_eq!(labels(Filter, r#"{ a: "}\"{", pa|"#), ["paid"]);
 }
 
+#[test]
+fn an_update_is_offered_its_operators() {
+    use Place::Update;
+    assert_eq!(at(Update, "{ $se|").0, ["$set", "$setOnInsert"]);
+    assert_eq!(at(Update, "{ $se|").1, r"{ \$set: { $1 }");
+    assert_eq!(labels(Update, "{ $set: { pa|"), ["paid"]);
+    assert_eq!(labels(Update, "{ $set: { address.c|"), ["address.city"]);
+    assert_eq!(labels(Update, "{ $set: { paid: t|"), ["true", "Timestamp"]);
+    assert_eq!(labels(Update, "[{ $uns|"), ["$unset"]);
+    assert_eq!(labels(Update, "{ pa|"), [""; 0]);
+}
+
+/// Tab moves on to the next box, so there is one place to type at.
+#[test]
+fn nothing_offered_has_a_second_place_to_type() {
+    for (text, place) in [("{ zip: { $m", Place::Filter), ("{ zip: Ti", Place::Filter)] {
+        let found = suggest(place, text, "", &fields());
+        assert!(!found.items.is_empty());
+        assert!(found.items.iter().all(|item| !item.insert.contains("$2")));
+    }
+}
+
 /// A name is written by whoever wrote the document, and must stay one.
 #[test]
 fn a_name_cannot_end_the_text_it_is_in() {

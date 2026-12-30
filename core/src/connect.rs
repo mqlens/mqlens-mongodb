@@ -214,7 +214,7 @@ fn why_not(error: &Error, hosts: &str) -> String {
 /// What to look for in a collection.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Find {
-    filter: Document,
+    pub(crate) filter: Document,
     sort: Document,
     pub(crate) fields: Document,
 }
@@ -226,6 +226,17 @@ impl Find {
             filter: query_text::parse_filter(filter).map_err(|e| format!("Filter. {e}"))?,
             sort: query_text::parse(sort).map_err(|e| format!("Sort. {e}"))?,
             fields: query_text::parse(fields).map_err(|e| format!("Fields. {e}"))?,
+        })
+    }
+}
+
+impl Find {
+    /// The filter as one line of text, unless it is empty and so finds everything.
+    pub fn filter_text(&self) -> Option<String> {
+        (!self.filter.is_empty()).then(|| {
+            // A line break in a value is written `\\n`.
+            let text = query_text::to_text(&self.filter);
+            text.lines().map(str::trim).collect::<Vec<_>>().join(" ")
         })
     }
 }

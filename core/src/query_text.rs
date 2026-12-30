@@ -15,8 +15,24 @@ const EXACT: f64 = 9_007_199_254_740_992.0;
 
 /// Reads an object. Its outer braces may be left out: `total: 5`.
 pub fn parse(text: &str) -> Result<Document, String> {
+    read(text, Reader::query)
+}
+
+/// Reads a list, such as the stages of a pipeline.
+pub fn parse_list(text: &str) -> Result<Vec<Bson>, String> {
+    read(text, |reader| {
+        let list = reader.value()?;
+        reader.end("nothing can follow the closing ].")?;
+        match list {
+            Bson::Array(list) => Ok(list),
+            _ => reader.fail(0, "a list in [ ] belongs here."),
+        }
+    })
+}
+
+fn read<T>(text: &str, part: impl FnOnce(&mut Reader) -> Read<T>) -> Result<T, String> {
     let mut reader = Reader { text: text.chars().collect(), at: 0, depth: 0 };
-    reader.query().map_err(|error| {
+    part(&mut reader).map_err(|error| {
         let before = &reader.text[..error.at.min(reader.text.len())];
         let line = before.iter().filter(|c| **c == '\n').count() + 1;
         let column = before.iter().rev().take_while(|c| **c != '\n').count() + 1;
@@ -105,14 +121,18 @@ impl Reader {
         self.space()?;
         let braces = self.take('{');
         let document = self.fields(braces)?;
+        self.end(if braces { "nothing can follow the closing }." } else { "a comma is missing here." })?;
+        Ok(document)
+    }
+
+    fn end(&mut self, otherwise: &str) -> Read<()> {
         self.space()?;
         while self.take(';') {
             self.space()?;
         }
         match self.peek() {
-            None => Ok(document),
-            Some(_) if braces => self.fail(self.at, "nothing can follow the closing }."),
-            Some(_) => self.fail(self.at, "a comma is missing here."),
+            None => Ok(()),
+            Some(_) => self.fail(self.at, otherwise),
         }
     }
 

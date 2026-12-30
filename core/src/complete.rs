@@ -13,6 +13,7 @@ pub enum Place {
     /// The fields a query shows.
     Shown,
     Document,
+    Update,
 }
 
 /// The fields documents were seen to have, by dotted path, with their types.
@@ -90,10 +91,26 @@ const OPERATORS: [(&str, &str); 15] = [
     ("$elemMatch", "{ $1 }"),
     ("$size", ""),
     ("$all", "[$1]"),
-    ("$mod", "[$1, $2]"),
+    ("$mod", "[$1]"),
 ];
 const NOT: (&str, &str) = ("$not", "{ $1 }");
 const LOGIC: [(&str, &str); 3] = [("$and", "[{ $1 }]"), ("$or", "[{ $1 }]"), ("$nor", "[{ $1 }]")];
+
+const UPDATES: [&str; 13] = [
+    "$set",
+    "$unset",
+    "$inc",
+    "$push",
+    "$pull",
+    "$addToSet",
+    "$rename",
+    "$mul",
+    "$min",
+    "$max",
+    "$pop",
+    "$currentDate",
+    "$setOnInsert",
+];
 
 /// Ways to write a value, with the type of field each is for.
 const VALUES: [(&str, &str, &str); 11] = [
@@ -104,7 +121,7 @@ const VALUES: [(&str, &str, &str); 11] = [
     ("NumberDecimal", "NumberDecimal(\"$1\")", "Decimal128"),
     ("UUID", "UUID(\"$1\")", "Binary"),
     ("BinData", "BinData(0, \"$1\")", "Binary"),
-    ("Timestamp", "Timestamp($1, $2)", "Timestamp"),
+    ("Timestamp", "Timestamp($1)", "Timestamp"),
     ("true", "true", "Boolean"),
     ("false", "false", "Boolean"),
     ("null", "null", "Null"),
@@ -135,6 +152,8 @@ struct Spot<'a> {
     value: bool,
     /// The names above, without operators, and the field a value is for.
     path: String,
+    /// Whether this is somewhere in an operator.
+    operated: bool,
     /// How many objects this is in below the outermost one.
     nested: bool,
 }
@@ -205,12 +224,14 @@ fn read(text: &str) -> Option<Spot<'_>> {
     if top.bracket == '(' {
         return None;
     }
+    let operated = open.iter().any(|open| open.name.starts_with('$'));
     let names = open.iter().filter(|open| open.bracket == '{' && open.value).map(|open| open.name);
     Some(Spot {
         word: word.0,
         quote: word.1,
         value: top.bracket == '[' || top.value,
         path: names.filter(|name| !name.starts_with('$')).collect::<Vec<_>>().join("."),
+        operated,
         nested: open.len() > 1 + usize::from(braces),
     })
 }
@@ -255,6 +276,15 @@ impl Spot<'_> {
             None => escape(&name_text(name)),
         };
 
+        if place == Place::Update && !self.operated {
+            let updates = UPDATES.iter().filter(|name| self.begins(name));
+            let updates = updates.map(|name| Item {
+                label: name.to_string(),
+                insert: written(name) + &end("{ $1 }"),
+                detail: "",
+            });
+            return updates.collect();
+        }
         let parent = if self.path.is_empty() { String::new() } else { format!("{}.", self.path) };
         let below = fields.0.range(parent.clone()..).take_while(|(path, _)| path.starts_with(&parent));
         let mut items: Vec<Item> = below

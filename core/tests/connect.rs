@@ -399,3 +399,66 @@ async fn one_document_can_be_changed_added_and_deleted() {
     assert_eq!(stored(6).await, None);
     db.drop().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_documents_can_be_changed_and_deleted() {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_core_many_{}", std::process::id());
+    let db = mongodb::Client::with_uri_str(&uri).await.unwrap().database(&name);
+    let many = db.collection::<mongodb::bson::Document>("many");
+    many.insert_many((0..10).map(|n| doc! { "_id": n, "even": n % 2 == 0, "n": n })).await.unwrap();
+    let open = |mode: &str| {
+        let profile = profile(serde_json::json!({ "uri": uri, "connection_mode": mode }));
+        async move { Connection::open(&profile, no_browser_opener()).await.unwrap() }
+    };
+    let connection = open("normal").await;
+    let even = Find::read("even: true", "", "").unwrap();
+    let all = Find::default();
+
+    assert_eq!(all.filter_text(), None);
+    let lines = Find::read("a: 'x\\n  y', b: { c: [1, 2] }", "", "").unwrap();
+    assert_eq!(lines.filter_text().unwrap(), r#"{ a: "x\n  y", b: { c: [1, 2] } }"#);
+
+    // Not an estimate, so a filter that is empty is counted too.
+    assert_eq!(connection.count_exactly(&name, "many", &all).await, Ok(10));
+    assert_eq!(connection.count_exactly(&name, "many", &even).await, Ok(5));
+
+    // What is not an update would replace whole documents.
+    for not_one in ["", "{}", "{ n: 1 }", "{ $set: { n: 1 }, n: 1 }", "[]", "[{ n: 1 }]", "[{ $set: { n: 1 }, $unset: 'n' }]", "[1]"] {
+        let refused = connection.update_many(&name, "many", &even, not_one, false).await.unwrap_err();
+        assert!(refused.starts_with("An update needs operators"), "{not_one}: {refused}");
+    }
+    let typo = connection.update_many(&name, "many", &even, "{ $set: { n: } }", false).await;
+    assert_eq!(typo, Err("Line 1, column 14: a value is missing here.".into()));
+
+    let changed = connection.update_many(&name, "many", &even, "$set: { n: 4 }", false).await;
+    // One had it already.
+    assert_eq!(changed, Ok(4));
+    let staged = connection.update_many(&name, "many", &even, "[{ $set: { n: { $add: ['$n', '$_id'] } } }]", false).await;
+    assert_eq!(staged, Ok(4));
+    assert_eq!(many.find_one(doc! { "_id": 8 }).await.unwrap(), Some(doc! { "_id": 8, "even": true, "n": 12 }));
+    assert_eq!(many.find_one(doc! { "_id": 9 }).await.unwrap(), Some(doc! { "_id": 9, "even": false, "n": 9 }));
+
+    // The third kind of connection wants to be asked twice, and a reader never writes.
+    let careful = open("confirm_destructive").await;
+    let reader = open("read_only").await;
+    assert_eq!([&connection, &careful, &reader].map(|c| c.asks_for_name()), [false, true, false]);
+    let safeguard = "This operation modifies production data on a safeguarded connection. Confirm by typing the collection name.";
+    assert_eq!(careful.update_many(&name, "many", &even, "$set: { n: 0 }", false).await, Err(safeguard.into()));
+    assert_eq!(careful.delete_many(&name, "many", &even, false).await, Err(safeguard.into()));
+    for confirmed in [false, true] {
+        let refused = reader.update_many(&name, "many", &even, "$set: { n: 0 }", confirmed).await.unwrap_err();
+        assert!(refused.starts_with("This connection is read-only"), "{refused}");
+        let refused = reader.delete_many(&name, "many", &even, confirmed).await.unwrap_err();
+        assert!(refused.starts_with("This connection is read-only"), "{refused}");
+    }
+    assert_eq!(many.count_documents(doc! { "n": 0 }).await.unwrap(), 0);
+    assert_eq!(careful.update_many(&name, "many", &even, "$set: { n: 0 }", true).await, Ok(5));
+
+    assert_eq!(connection.delete_many(&name, "many", &even, false).await, Ok(5));
+    assert_eq!(many.count_documents(doc! {}).await.unwrap(), 5);
+    assert_eq!(careful.delete_many(&name, "many", &all, true).await, Ok(5));
+    db.drop().await.unwrap();
+}

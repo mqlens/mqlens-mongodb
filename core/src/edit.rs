@@ -1,10 +1,31 @@
 //! Changing one document at a time.
 
 use crate::connect::{refusal, Connection, Find};
-use crate::profiles::{ConnectionMode, READ_ONLY_MSG};
-use crate::query_text::{parse, to_text};
+use crate::profiles::{ConnectionMode, CONFIRM_MSG, READ_ONLY_MSG};
+use crate::query_text::{parse, parse_list, to_text};
 use mongodb::bson::{doc, Bson, Document, RawDocumentBuf};
+use mongodb::options::UpdateModifications;
 use mongodb::Collection;
+
+/// Reads `{ $set: { … } }`, or a list of such stages. Anything else would
+/// replace whole documents.
+pub fn read_update(text: &str) -> Result<UpdateModifications, String> {
+    let is_update = |update: &Document| !update.is_empty() && update.keys().all(|name| name.starts_with('$'));
+    let what = "An update needs operators, as in { $set: { field: value } }.";
+    if !text.trim_start().starts_with('[') {
+        let update = parse(text)?;
+        return if is_update(&update) { Ok(update.into()) } else { Err(what.into()) };
+    }
+    let stages: Option<Vec<Document>> = parse_list(text)?
+        .into_iter()
+        .map(|stage| match stage {
+            Bson::Document(stage) if stage.len() == 1 && is_update(&stage) => Some(stage),
+            _ => None,
+        })
+        .collect();
+    let stages = stages.filter(|stages| !stages.is_empty());
+    Ok(stages.ok_or(format!("{what} In a list, each stage has one."))?.into())
+}
 
 /// Saving sends the old document along with the new, and the server takes 16 MB.
 const MAX_EDITED: usize = 8_000_000;
@@ -35,7 +56,7 @@ impl Connection {
 
     /// The collection to write to. Every write asks here.
     //
-    // The third mode, a typed confirmation, is for changes to many documents.
+    // The third mode, a typed confirmation, is for `writable_at_once`.
     fn writable(&self, database: &str, collection: &str) -> Result<Collection<RawDocumentBuf>, String> {
         if self.is_read_only() {
             return Err(READ_ONLY_MSG.into());
@@ -128,6 +149,61 @@ impl Connection {
         let document = RawDocumentBuf::from_document(&parse(text)?).map_err(|e| e.to_string())?;
         writable.insert_one(document).await.map_err(|e| refusal("insert", e))?;
         Ok(())
+    }
+
+    /// Whether a change to many documents has to be confirmed by typing the
+    /// name of the collection.
+    pub fn asks_for_name(&self) -> bool {
+        self.mode == ConnectionMode::ConfirmDestructive
+    }
+
+    fn writable_at_once(
+        &self,
+        database: &str,
+        collection: &str,
+        confirmed: bool,
+    ) -> Result<Collection<RawDocumentBuf>, String> {
+        let writable = self.writable(database, collection)?;
+        if self.asks_for_name() && !confirmed {
+            return Err(CONFIRM_MSG.into());
+        }
+        Ok(writable)
+    }
+
+    /// How many documents a change to all that `query` finds is about.
+    pub async fn count_exactly(&self, database: &str, collection: &str, query: &Find) -> Result<u64, String> {
+        let collection = self.client.database(database).collection::<Document>(collection);
+        collection.count_documents(query.filter.clone()).await.map_err(|e| refusal("count", e))
+    }
+
+    /// Changes every document that `query` finds, whatever page is shown.
+    /// Tells how many are different now.
+    pub async fn update_many(
+        &self,
+        database: &str,
+        collection: &str,
+        query: &Find,
+        update: &str,
+        confirmed: bool,
+    ) -> Result<u64, String> {
+        let writable = self.writable_at_once(database, collection, confirmed)?;
+        let update = read_update(update)?;
+        let updated =
+            writable.update_many(query.filter.clone(), update).await.map_err(|e| refusal("update", e))?;
+        Ok(updated.modified_count)
+    }
+
+    /// Deletes every document that `query` finds, and tells how many.
+    pub async fn delete_many(
+        &self,
+        database: &str,
+        collection: &str,
+        query: &Find,
+        confirmed: bool,
+    ) -> Result<u64, String> {
+        let writable = self.writable_at_once(database, collection, confirmed)?;
+        let gone = writable.delete_many(query.filter.clone()).await.map_err(|e| refusal("delete", e))?;
+        Ok(gone.deleted_count)
     }
 
     pub async fn delete_document(&self, database: &str, collection: &str, opened: &Opened) -> Result<(), String> {

@@ -102,11 +102,7 @@ impl WriteOp {
     }
 }
 
-pub use mqlens_core::profiles::READ_ONLY_MSG;
-
-/// Exact rejection string for an unconfirmed destructive op on a `ConfirmDestructive` connection.
-pub const CONFIRM_MSG: &str =
-    "This operation modifies production data on a safeguarded connection. Confirm by typing the collection name.";
+pub use mqlens_core::profiles::{CONFIRM_MSG, READ_ONLY_MSG};
 
 /// The live mode of `connection_id`'s connection — `Normal` (fail-open) if
 /// there's no `connection_meta` entry, same default `guard_writable` uses.
