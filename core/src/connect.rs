@@ -72,7 +72,10 @@ impl Connection {
 
         let mut options = ClientOptions::parse(normalize_mongodb_uri_options(&uri))
             .await
-            .map_err(|e| format!("Failed to parse connection URI: {e}"))?;
+            .map_err(|e| {
+                let said = format!("Failed to parse connection URI: {e}");
+                explain(&summarize(profile).hosts, &said).unwrap_or(said)
+            })?;
         options.app_name = Some("MQLens-Engine".to_string());
         apply_main_timeouts(&mut options);
         attach_human_login(&mut options, HumanLogin::interactive(Some(&oidc), None, browser), session)?;
@@ -130,10 +133,18 @@ pub(crate) fn in_words(error: String) -> String {
 /// The driver names the host it tried, which may then be part of a password.
 pub(crate) const UNREADABLE_HOSTS: &str = "The server could not be reached. If the password has special characters, they must be percent-encoded in the address.";
 
-/// The driver reports an untrusted certificate as no server at all.
-pub(crate) fn untrusted(hosts: &str, said: &str) -> Option<String> {
-    let untrusted = said.contains("invalid peer certificate");
-    untrusted.then(|| format!("The certificate of {hosts} is not trusted.\n{said}"))
+/// What went wrong, where the driver's own words do not make it plain.
+pub(crate) fn explain(hosts: &str, said: &str) -> Option<String> {
+    let what = if said.contains("invalid peer certificate") {
+        format!("The certificate of {hosts} is not trusted.")
+    } else if said.contains("None of the available servers suitable") {
+        format!("{hosts} answered, but has no primary server.")
+    } else if said.contains("DNS error: no records found") {
+        format!("No servers are listed in DNS for {hosts}.")
+    } else {
+        return None;
+    };
+    Some(format!("{what}\n{said}"))
 }
 
 /// Why a server could not be used: what happened, then what the driver said.
@@ -142,8 +153,8 @@ fn why_not(error: &Error, hosts: &str) -> String {
         return UNREADABLE_HOSTS.into();
     }
     let said = error.kind.to_string();
-    if let Some(untrusted) = untrusted(hosts, &said) {
-        return untrusted;
+    if let Some(explained) = explain(hosts, &said) {
+        return explained;
     }
     let what = match *error.kind {
         ErrorKind::ServerSelection { .. } => format!("No server answered at {hosts}."),
@@ -195,5 +206,28 @@ fn cell(value: &Bson) -> String {
         Bson::Null => "null".into(),
         Bson::Binary(binary) => format!("Binary, {}", count(binary.bytes.len(), "byte")),
         other => other.clone().into_relaxed_extjson().to_string().chars().take(CELL_CHARS).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::explain;
+
+    /// The driver's words, as real servers and a real lookup made it say them.
+    #[test]
+    fn what_the_driver_says_is_explained() {
+        for (said, what) in [
+            (
+                "Server selection timeout: None of the available servers suitable for criteria ReadPreference(Primary). Topology: { Type: ReplicaSetNoPrimary }",
+                "db.example.net answered, but has no primary server.",
+            ),
+            (
+                "Kind: An error occurred during DNS resolution: DNS error: no records found for Query { name: Name(\"_mongodb._tcp.db.example.net.\") }",
+                "No servers are listed in DNS for db.example.net.",
+            ),
+        ] {
+            assert_eq!(explain("db.example.net", said), Some(format!("{what}\n{said}")));
+        }
+        assert_eq!(explain("db.example.net", "SCRAM failure: Authentication failed."), None);
     }
 }
