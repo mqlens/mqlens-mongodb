@@ -5,18 +5,19 @@ use crate::driver_client::{apply_main_timeouts, new_client};
 use crate::oidc::{BrowserOpener, OidcSession};
 use crate::oidc_login::{attach_human_login, check_real_host_before_tunnel, HumanLogin, LoginReport};
 use crate::profiles::ConnectionProfile;
+use crate::query_text;
 use crate::ssh_tunnel::{self, SshTunnel};
 use crate::summary::summarize;
 use crate::uri::{normalize_mongodb_uri_options, uri_requests_oidc};
 use futures::TryStreamExt as _;
-use mongodb::bson::{doc, Bson, Document};
+use mongodb::bson::{doc, Bson, Document, RawDocumentBuf};
 use mongodb::error::{Error, ErrorKind};
 use mongodb::options::ClientOptions;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How many documents a collection opens with.
-pub const PAGE_SIZE: i64 = 50;
+pub const PAGE_SIZE: usize = 50;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longer text is cut: a grid cell is one line, and a document can hold 16 MB.
 const CELL_CHARS: usize = 200;
@@ -102,20 +103,56 @@ impl Connection {
         browse::list_collections(&self.client.database(database)).await
     }
 
-    pub async fn first_documents(&self, database: &str, collection: &str) -> Result<Page, String> {
-        let documents: Vec<Document> = self
+    /// One page of what `query` finds, after the first `skip` documents.
+    pub async fn find(&self, database: &str, collection: &str, query: &Find, skip: u64) -> Result<Page, String> {
+        let failed = |e| refusal("read", e);
+        let found: Vec<RawDocumentBuf> = self
             .client
             .database(database)
             .collection(collection)
-            .find(doc! {})
-            .limit(PAGE_SIZE)
+            .find(query.filter.clone())
+            .sort(query.sort.clone())
+            .projection(query.fields.clone())
+            .skip(skip)
+            // One more tells whether there is a next page.
+            .limit(PAGE_SIZE as i64 + 1)
             .max_time(READ_TIMEOUT)
             .await
-            .map_err(|e| format!("Failed to read documents: {e}"))?
+            .map_err(failed)?
             .try_collect()
             .await
+            .map_err(failed)?;
+        // Read as raw documents: the driver's own reading takes a stored
+        // `{ "$numberLong": "7" }` for a number.
+        let mut documents = found
+            .iter()
+            .map(|raw| Document::try_from(raw.as_ref()))
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("Failed to read documents: {e}"))?;
-        Ok(Page::new(&documents))
+        let more = documents.len() > PAGE_SIZE;
+        documents.truncate(PAGE_SIZE);
+        Ok(Page::new(documents, more))
+    }
+
+    /// How many documents `query` finds in all. Without a filter the server
+    /// answers from what it keeps, which can be slightly off after a crash.
+    pub async fn count(&self, database: &str, collection: &str, query: &Find) -> Result<u64, String> {
+        let collection = self.client.database(database).collection::<Document>(collection);
+        let count = if query.filter.is_empty() {
+            collection.estimated_document_count().max_time(READ_TIMEOUT).await
+        } else {
+            collection.count_documents(query.filter.clone()).max_time(READ_TIMEOUT).await
+        };
+        count.map_err(|e| refusal("count", e))
+    }
+}
+
+/// Why the server would not `act` on documents, without the raw reply that the
+/// driver adds to its words.
+fn refusal(act: &str, error: Error) -> String {
+    match error.kind.as_ref() {
+        ErrorKind::Command(command) => format!("The server refused this: {}", command.message),
+        _ => format!("Failed to {act} documents: {error}"),
     }
 }
 
@@ -164,16 +201,38 @@ fn why_not(error: &Error, hosts: &str) -> String {
     format!("{what}\n{said}")
 }
 
+/// What to look for in a collection.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Find {
+    filter: Document,
+    sort: Document,
+    fields: Document,
+}
+
+impl Find {
+    /// Reads what was typed. An empty part asks for nothing.
+    pub fn read(filter: &str, sort: &str, fields: &str) -> Result<Self, String> {
+        Ok(Self {
+            filter: query_text::parse_filter(filter).map_err(|e| format!("Filter. {e}"))?,
+            sort: query_text::parse(sort).map_err(|e| format!("Sort. {e}"))?,
+            fields: query_text::parse(fields).map_err(|e| format!("Fields. {e}"))?,
+        })
+    }
+}
+
 /// Documents as a grid shows them.
 #[derive(Debug, PartialEq)]
 pub struct Page {
     /// Top-level fields, in the order first seen.
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    pub documents: Vec<Document>,
+    /// Whether a next page has documents.
+    pub more: bool,
 }
 
 impl Page {
-    fn new(documents: &[Document]) -> Self {
+    fn new(documents: Vec<Document>, more: bool) -> Self {
         let mut columns: Vec<String> = Vec::new();
         for field in documents.iter().flat_map(Document::keys) {
             if !columns.contains(field) {
@@ -186,7 +245,7 @@ impl Page {
                 columns.iter().map(|field| document.get(field).map(cell).unwrap_or_default()).collect()
             })
             .collect();
-        Self { columns, rows }
+        Self { columns, rows, documents, more }
     }
 }
 

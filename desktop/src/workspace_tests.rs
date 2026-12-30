@@ -276,3 +276,143 @@ async fn a_server_can_be_browsed_to_its_documents(cx: &mut TestAppContext) {
 
     runtime.block_on(async { db.drop().await }).unwrap();
 }
+
+/// Replaces what an input holds.
+async fn fill(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str, text: &str) {
+    click(cx, window, id).await;
+    cx.update_window(window, |_, window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+        window.input(text, cx);
+    })
+    .unwrap();
+}
+
+fn press(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
+    cx.update_window(window, |_, window, cx| window.press(key, cx))
+        .unwrap();
+}
+
+async fn wait_for_summary(cx: &mut TestAppContext, window: AnyWindowHandle, text: &'static str) {
+    wait_for_label(cx, window, "results-summary", text).await;
+}
+
+async fn wait_for_json(cx: &mut TestAppContext, window: AnyWindowHandle, text: &'static str) {
+    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+        window
+            .try_find_by_label("Documents as JSON")
+            .is_some_and(|json| json.value() == Some(text))
+    })
+    .await;
+}
+
+fn first_row(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
+    look(cx, window, |window| {
+        let rows = window.elements();
+        let mut rows = rows.iter().filter(|e| e.role() == Some(Role::Row));
+        rows.next().unwrap().label().unwrap().to_string()
+    })
+}
+
+#[gpui_kit::test]
+async fn documents_can_be_searched_and_paged_through(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_find_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let db = mongodb::Client::with_uri_str(&uri)
+            .await
+            .unwrap()
+            .database(&name);
+        let many = (0..130).map(|n| doc! { "_id": n, "even": n % 2 == 0, "name": format!("n{n}") });
+        db.collection("many").insert_many(many).await.unwrap();
+        db
+    });
+    let window = open(cx, &[&uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    let database = format!("0/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/many")).await;
+    wait_for_summary(cx, window, "Showing 1 to 50 of 130").await;
+
+    // Pages keep to the ends.
+    assert_eq!(
+        look(cx, window, |window| window.find("previous-page").disabled()),
+        Some(true)
+    );
+    click(cx, window, "next-page").await;
+    wait_for_summary(cx, window, "Showing 51 to 100 of 130").await;
+    assert_eq!(first_row(cx, window), "50, true, n50");
+    click(cx, window, "next-page").await;
+    wait_for_summary(cx, window, "Showing 101 to 130 of 130").await;
+    assert_eq!(
+        look(cx, window, |window| window.find("next-page").disabled()),
+        Some(true)
+    );
+
+    // Enter runs the query, from its first page.
+    fill(cx, window, "sort", "_id: -1").await;
+    fill(cx, window, "fields", "{ name: 1 }").await;
+    fill(cx, window, "filter", "{ even: true }").await;
+    press(cx, window, "enter");
+    wait_for_summary(cx, window, "Showing 1 to 50 of 65").await;
+    assert_eq!(first_row(cx, window), "128, n128");
+
+    // What is typed but not run changes nothing about the pages.
+    fill(cx, window, "filter", "{ even: false }").await;
+    click(cx, window, "next-page").await;
+    wait_for_summary(cx, window, "Showing 51 to 65 of 65").await;
+    assert_eq!(first_row(cx, window), "28, n28");
+
+    // A mistake leaves the results alone.
+    fill(cx, window, "filter", "{ even: }").await;
+    click(cx, window, "run").await;
+    wait_for(cx, window, "documents-error").await;
+    assert_eq!(
+        label(cx, window, "documents-error").unwrap(),
+        "Filter. Line 1, column 9: a value is missing here."
+    );
+    assert_eq!(first_row(cx, window), "28, n28");
+
+    // What the server refuses has no results.
+    fill(cx, window, "filter", "$nope: 1").await;
+    click(cx, window, "run").await;
+    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+        window.try_find("documents").is_none()
+    })
+    .await;
+    let error = label(cx, window, "documents-error").unwrap();
+    assert!(
+        error.contains("unknown top level operator: $nope"),
+        "{error}"
+    );
+
+    fill(cx, window, "filter", "_id: 500").await;
+    click(cx, window, "run").await;
+    wait_for_summary(cx, window, "No documents match").await;
+    assert!(look(cx, window, |window| window
+        .try_find("documents-error")
+        .is_none()));
+
+    // The same documents as text.
+    fill(cx, window, "filter", "_id: 7").await;
+    fill(cx, window, "fields", "").await;
+    click(cx, window, "run").await;
+    wait_for_summary(cx, window, "Showing 1 of 1").await;
+    click(cx, window, "view-json").await;
+    wait_for_json(
+        cx,
+        window,
+        "{\n  _id: 7,\n  even: false,\n  name: \"n7\"\n}",
+    )
+    .await;
+    fill(cx, window, "filter", "_id: 8").await;
+    click(cx, window, "run").await;
+    wait_for_json(cx, window, "{\n  _id: 8,\n  even: true,\n  name: \"n8\"\n}").await;
+    click(cx, window, "view-table").await;
+    assert_eq!(first_row(cx, window), "8, true, n8");
+
+    runtime.block_on(async { db.drop().await }).unwrap();
+}

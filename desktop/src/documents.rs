@@ -32,10 +32,6 @@ impl Documents {
                 .collect(),
         }
     }
-
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
 }
 
 impl TableDelegate for Documents {

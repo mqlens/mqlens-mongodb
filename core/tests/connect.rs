@@ -1,5 +1,5 @@
 use mongodb::bson::{doc, oid::ObjectId, DateTime};
-use mqlens_core::connect::{Connection, PAGE_SIZE};
+use mqlens_core::connect::{Connection, Find, PAGE_SIZE};
 use mqlens_core::connection_test::{test_saved, PhaseUpdate, TestPhase};
 use mqlens_core::oidc::mock_idp::MockIdp;
 use mqlens_core::oidc::test_support::{oidc_mongod, recording_opener, simulating_opener};
@@ -179,14 +179,14 @@ async fn a_real_server_can_be_browsed() {
         ])
         .await
         .unwrap();
-    db.collection("many").insert_many((0..PAGE_SIZE + 5).map(|n| doc! { "_id": n })).await.unwrap();
+    db.collection("many").insert_many((0..PAGE_SIZE as i32 + 5).map(|n| doc! { "_id": n })).await.unwrap();
     db.run_command(doc! { "create": "paid_orders", "viewOn": "orders", "pipeline": [] }).await.unwrap();
 
     let connection = Connection::open(&profile(serde_json::json!({ "uri": uri })), no_browser_opener()).await.unwrap();
     let databases = connection.databases().await.unwrap();
     let collections = connection.collections(&name).await.unwrap();
-    let page = connection.first_documents(&name, "orders").await.unwrap();
-    let many = connection.first_documents(&name, "many").await.unwrap();
+    let page = connection.find(&name, "orders", &Find::default(), 0).await.unwrap();
+    let many = connection.find(&name, "many", &Find::default(), 0).await.unwrap();
     db.drop().await.unwrap();
 
     assert!(databases.contains(&name));
@@ -201,7 +201,52 @@ async fn a_real_server_can_be_browsed() {
     assert_eq!(page.columns, ["_id", "total", "customer", "items", "paid", "at", "ship", "note"]);
     assert_eq!(page.rows[0], ["64b7f0c2a1b2c3d4e5f60718", "12.5", "Ada", "[ 3 items ]", "", "", "", ""]);
     assert_eq!(page.rows[1], ["2", "", "", "", "true", "1970-01-01T00:00:00Z", "{ 1 field }", "null"]);
-    assert_eq!(many.rows.len(), PAGE_SIZE as usize);
+    assert_eq!(many.rows.len(), PAGE_SIZE);
+    assert!(many.more && !page.more);
+}
+
+#[tokio::test]
+async fn documents_are_found_by_filter_sort_and_fields() {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else { return };
+    let name = format!("mqlens_core_{}", uuid::Uuid::new_v4().simple());
+    let db = mongodb::Client::with_uri_str(&uri).await.unwrap().database(&name);
+    db.collection("many")
+        .insert_many((0..130).map(|n| doc! { "_id": n, "even": n % 2 == 0, "name": format!("n{n}") }))
+        .await
+        .unwrap();
+    // A stored sub-document that only looks like a typed value.
+    let odd = doc! { "_id": 1, "price": { "$numberLong": "7", "currency": "EUR" } };
+    let raw = mongodb::bson::RawDocumentBuf::from_document(&odd).unwrap();
+    db.collection::<mongodb::bson::RawDocumentBuf>("odd").insert_one(raw).await.unwrap();
+
+    let connection = Connection::open(&profile(serde_json::json!({ "uri": uri })), no_browser_opener()).await.unwrap();
+    let query = Find::read("even: true", "_id: -1", "{ name: 1 }").unwrap();
+    let first = connection.find(&name, "many", &query, 0).await;
+    let last = connection.find(&name, "many", &query, PAGE_SIZE as u64).await;
+    let count = connection.count(&name, "many", &query).await;
+    let all = connection.count(&name, "many", &Find::default()).await;
+    let odd_page = connection.find(&name, "odd", &Find::default(), 0).await;
+    let refused = connection.find(&name, "many", &Find::read("$nope: 1", "", "").unwrap(), 0).await;
+    db.drop().await.unwrap();
+
+    let (first, last) = (first.unwrap(), last.unwrap());
+    assert_eq!(first.columns, ["_id", "name"]);
+    assert_eq!(first.documents[0], doc! { "_id": 128, "name": "n128" });
+    assert_eq!((first.rows.len(), first.more), (PAGE_SIZE, true));
+    assert_eq!((last.rows.len(), last.more), (15, false));
+    assert_eq!((count, all), (Ok(65), Ok(130)));
+    assert_eq!(odd_page.unwrap().documents, [odd]);
+    let refused = refused.unwrap_err();
+    assert!(refused.starts_with("The server refused this: unknown top level operator: $nope."), "{refused}");
+    assert!(!refused.contains("RawDocumentBuf"), "{refused}");
+}
+
+#[test]
+fn a_query_names_the_part_that_cannot_be_read() {
+    let error = |filter, sort, fields| Find::read(filter, sort, fields).unwrap_err();
+    assert_eq!(error("{ a: }", "", ""), "Filter. Line 1, column 6: a value is missing here.");
+    assert_eq!(error("", "{ a: }", ""), "Sort. Line 1, column 6: a value is missing here.");
+    assert_eq!(error("", "", "{ a: }"), "Fields. Line 1, column 6: a value is missing here.");
 }
 
 /// A window lets go of a connection on its own thread, outside tokio.

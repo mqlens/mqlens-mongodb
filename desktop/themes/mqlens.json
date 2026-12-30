@@ -43,6 +43,13 @@
         "title_bar.background": "#0F1B20",
         "title_bar.border": "#0F1B2000",
         "window.border": "#2A4149"
+      },
+      "highlight": {
+        "editor.background": "#16262C",
+        "editor.active_line.background": "#1D3037",
+        "editor.line_number": "#90A6AD",
+        "editor.active_line_number": "#E6EFF1",
+        "syntax": {}
       }
     }
   ]

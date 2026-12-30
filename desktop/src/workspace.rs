@@ -1,7 +1,7 @@
 //! What an unlocked vault opens to: the saved connections, and the databases and
 //! documents of those that are open.
 
-use crate::documents::Documents;
+use crate::collection::CollectionView;
 use crate::engine;
 use crate::theme::danger_text;
 use gpui_kit::TestSupportExt as _;
@@ -12,7 +12,6 @@ use gpui_kit::component::{
     h_flex,
     list::ListItem,
     spinner::Spinner,
-    table::{DataTable, TableState},
     tree::{TreeEvent, TreeItem, TreeState, tree},
     v_flex,
 };
@@ -22,7 +21,7 @@ use gpui_kit::{
     Subscription, Task, Window, div, px, rgb,
 };
 use mqlens_core::browse::CollectionInfo;
-use mqlens_core::connect::{Connection, PAGE_SIZE};
+use mqlens_core::connect::Connection;
 use mqlens_core::connection_test::{PhaseUpdate, TestPhase, test_saved};
 use mqlens_core::oidc::{BrowserOpener, OidcError};
 use mqlens_core::profiles::{ConnectionMode, ConnectionProfile};
@@ -142,8 +141,7 @@ enum Load<T> {
 
 struct Showing {
     node: SharedString,
-    title: SharedString,
-    documents: Load<Entity<TableState<Documents>>>,
+    view: Entity<CollectionView>,
 }
 
 /// What a tree row stands for, written as its id: "0/shop/Collections/orders".
@@ -461,7 +459,7 @@ impl Workspace {
         self.rebuild_tree(cx);
     }
 
-    /// Reads a collection's first documents, if `id` is a collection.
+    /// Opens a collection, if `id` is one.
     fn show(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let Node::Collection(ix, database, collection) = Node::parse(&id) else {
             return;
@@ -477,29 +475,8 @@ impl Workspace {
             return;
         };
         let connection = open.connection.clone();
-        let (database, collection) = (database.to_string(), collection.to_string());
-        let title = format!("{database}.{collection}").into();
-        let read =
-            engine::run(async move { connection.first_documents(&database, &collection).await });
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let read = read.await;
-            this.update_in(cx, |this, window, cx| {
-                if let Some(showing) = &mut this.showing {
-                    showing.documents = Load::from(read.map(|page| {
-                        cx.new(|cx| {
-                            TableState::new(Documents::new(page), window, cx).sortable(false)
-                        })
-                    }));
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
-        self.showing = Some(Showing {
-            node: id,
-            title,
-            documents: Load::Busy(task),
-        });
+        let view = cx.new(|cx| CollectionView::new(connection, database, collection, window, cx));
+        self.showing = Some(Showing { node: id, view });
         cx.notify();
     }
 
@@ -730,11 +707,11 @@ fn open_page(page: &str, cx: &App) {
     cx.open_url(page);
 }
 
-fn panel(cx: &App) -> gpui_kit::Div {
+pub fn panel(cx: &App) -> gpui_kit::Div {
     v_flex().h_full().rounded(px(12.)).bg(cx.theme().group_box)
 }
 
-fn bar(cx: &App) -> gpui_kit::Div {
+pub fn bar(cx: &App) -> gpui_kit::Div {
     h_flex()
         .h(px(52.))
         .flex_none()
@@ -744,7 +721,7 @@ fn bar(cx: &App) -> gpui_kit::Div {
         .border_color(cx.theme().border)
 }
 
-fn title(text: impl Into<SharedString>) -> impl IntoElement {
+pub fn title(text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .truncate()
         .text_size(px(17.))
@@ -752,7 +729,7 @@ fn title(text: impl Into<SharedString>) -> impl IntoElement {
         .child(text.into())
 }
 
-fn alert(id: impl Into<gpui_kit::ElementId>, error: &SharedString) -> impl IntoElement {
+pub fn alert(id: impl Into<gpui_kit::ElementId>, error: &SharedString) -> impl IntoElement {
     div()
         .id(id)
         .role(Role::Alert)
@@ -760,61 +737,6 @@ fn alert(id: impl Into<gpui_kit::ElementId>, error: &SharedString) -> impl IntoE
         .test_support()
         .text_color(danger_text())
         .child(error.clone())
-}
-
-fn render_documents(showing: &Showing, cx: &App) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    let message = |text: SharedString| {
-        div()
-            .p(px(16.))
-            .text_color(muted)
-            .child(text)
-            .into_any_element()
-    };
-    let (detail, body) = match &showing.documents {
-        Load::Busy(_) => ("".into(), message("Reading documents".into())),
-        Load::Failed(error) => (
-            "".into(),
-            div()
-                .p(px(16.))
-                .child(alert("documents-error", error))
-                .into_any_element(),
-        ),
-        Load::Ready(table) => {
-            let rows = table.read(cx).delegate().len();
-            let detail: SharedString = match rows {
-                1 => "1 document".into(),
-                _ if rows as i64 == PAGE_SIZE => format!("First {rows} documents").into(),
-                _ => format!("{rows} documents").into(),
-            };
-            let body = if rows == 0 {
-                message("This collection is empty.".into())
-            } else {
-                DataTable::new(table).bordered(false).into_any_element()
-            };
-            (
-                detail,
-                div()
-                    .id("documents")
-                    .role(Role::Group)
-                    .aria_label(format!("Documents in {}", showing.title))
-                    .test_support()
-                    .size_full()
-                    .child(body)
-                    .into_any_element(),
-            )
-        }
-    };
-    panel(cx)
-        .flex_1()
-        .min_w_0()
-        .child(
-            bar(cx)
-                .child(title(showing.title.clone()))
-                .child(div().flex_none().text_color(muted).child(detail)),
-        )
-        .child(div().flex_1().min_h_0().child(body))
-        .into_any_element()
 }
 
 fn render_sign_in(ix: usize, page: SharedString, cx: &App) -> impl IntoElement {
@@ -1000,7 +922,12 @@ impl Render for Workspace {
             .gap(px(8.))
             .when(any_open, |row| row.child(self.render_sidebar(cx)))
             .child(match &self.showing {
-                Some(showing) => render_documents(showing, cx),
+                Some(showing) => div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(showing.view.clone())
+                    .into_any_element(),
                 None => self.render_connections(cx),
             })
     }

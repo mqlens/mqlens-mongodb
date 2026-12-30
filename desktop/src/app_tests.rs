@@ -135,3 +135,9 @@ fn every_icon_the_window_draws_is_bundled() {
         );
     }
 }
+
+#[gpui_kit::test]
+fn the_bundled_theme_is_valid(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(crate::theme::apply);
+}
