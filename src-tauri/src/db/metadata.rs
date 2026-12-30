@@ -5,6 +5,8 @@ use crate::write_guard::{guard_writable, WriteOp};
 use crate::{mock_db, AppState, CollectionInfo, IndexInfo};
 use mongodb::bson::{doc, Bson, Document};
 pub use mqlens_core::browse::UNKNOWN_COLLECTION_TYPE;
+pub(crate) use mqlens_core::indexes::with_simple_collation;
+use mqlens_core::indexes::{check_ttl, check_ttl_seconds, create_indexes_command, is_set, list, ttl_seconds};
 
 pub async fn list_databases_impl(state: &AppState, id: &str) -> Result<Vec<String>, String> {
     let started = std::time::Instant::now();
@@ -167,36 +169,10 @@ async fn list_indexes_impl_inner(
         }
     };
 
-    // As a raw command: the driver's IndexModel drops what it does not know.
-    let mut cursor = client
-        .database(db)
-        .run_cursor_command(doc! { "listIndexes": collection })
+    let specs = list(&client.database(db), collection)
         .await
         .map_err(|e| format!("Failed to list indexes: {}", e))?;
-
-    let mut specs = Vec::new();
-    use futures::stream::StreamExt;
-    while let Some(result) = cursor.next().await {
-        specs.push(result.map_err(|e| format!("Index read error: {}", e))?);
-    }
-    with_simple_collation(&mut specs);
-
     Ok(specs.iter().map(index_info).collect())
-}
-
-/// MongoDB lists the simple collation as no collation at all, while an index
-/// created without one takes the collection's default, which `_id_` lists. On
-/// such a collection this says so: a rebuild would otherwise change the index,
-/// or fail on a type that takes no other collation.
-pub(crate) fn with_simple_collation(specs: &mut [Document]) {
-    let has_default = specs.iter().any(|spec| {
-        spec.get_str("name").is_ok_and(|name| name == "_id_") && spec.contains_key("collation")
-    });
-    if has_default {
-        for spec in specs.iter_mut().filter(|spec| !spec.contains_key("collation")) {
-            spec.insert("collation", doc! { "locale": "simple" });
-        }
-    }
 }
 
 /// Relaxed Extended JSON writes an Int64 as a bare number, which JavaScript
@@ -228,26 +204,6 @@ pub(crate) fn index_info(spec: &Document) -> IndexInfo {
     with_spec_details(info, spec)
 }
 
-/// Whether a flag is on. An index built long ago can hold it as a number.
-fn is_set(spec: &Document, field: &str) -> bool {
-    match spec.get(field) {
-        Some(Bson::Boolean(on)) => *on,
-        Some(Bson::Int32(n)) => *n != 0,
-        Some(Bson::Int64(n)) => *n != 0,
-        Some(Bson::Double(n)) => *n != 0.0,
-        _ => false,
-    }
-}
-
-fn ttl_seconds(spec: &Document) -> Option<i64> {
-    match spec.get("expireAfterSeconds") {
-        Some(Bson::Int32(n)) => Some(i64::from(*n)),
-        Some(Bson::Int64(n)) => Some(*n),
-        Some(Bson::Double(n)) => Some(*n as i64),
-        _ => None,
-    }
-}
-
 /// `info` with what the index document `spec` says beyond keys and flags: its
 /// TTL, whether it is hidden, its partial filter, and the document itself.
 pub(crate) fn with_spec_details(mut info: IndexInfo, spec: &Document) -> IndexInfo {
@@ -263,30 +219,6 @@ pub(crate) fn with_spec_details(mut info: IndexInfo, spec: &Document) -> IndexIn
         json.to_string()
     });
     info
-}
-
-pub(crate) const TTL_SINGLE_FIELD: &str = "A TTL index must have exactly one key field";
-pub(crate) const TTL_NOT_ID: &str = "A TTL index cannot be on _id";
-pub(crate) const TTL_RANGE: &str =
-    "Expire after seconds must be a whole number from 0 to 2147483647";
-
-fn check_ttl_seconds(seconds: i64) -> Result<(), String> {
-    if (0..=i64::from(i32::MAX)).contains(&seconds) {
-        Ok(())
-    } else {
-        Err(TTL_RANGE.to_string())
-    }
-}
-
-/// MongoDB's rules for a TTL index: one field, not `_id`, a 32-bit expiry.
-fn check_ttl(keys: &Document, seconds: i64) -> Result<(), String> {
-    if keys.len() != 1 {
-        return Err(TTL_SINGLE_FIELD.to_string());
-    }
-    if keys.contains_key("_id") {
-        return Err(TTL_NOT_ID.to_string());
-    }
-    check_ttl_seconds(seconds)
 }
 
 fn set_expiry_command(collection: &str, index_name: &str, seconds: i64) -> Document {
@@ -455,22 +387,6 @@ fn parse_index_spec(spec: &str) -> Result<Document, String> {
     } else {
         Err(SPEC_SHAPE.to_string())
     }
-}
-
-/// A number of voting members, or the name of a quorum.
-fn commit_quorum(value: &str) -> Bson {
-    match value.parse::<i32>() {
-        Ok(members) => Bson::Int32(members),
-        Err(_) => Bson::String(value.to_string()),
-    }
-}
-
-fn create_indexes_command(collection: &str, spec: Document, quorum: Option<&str>) -> Document {
-    let mut command = doc! { "createIndexes": collection, "indexes": [spec] };
-    if let Some(quorum) = quorum {
-        command.insert("commitQuorum", commit_quorum(quorum));
-    }
-    command
 }
 
 /// Creates an index from its whole document, every option in it.
@@ -736,6 +652,7 @@ async fn delete_index_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mqlens_core::indexes::{commit_quorum, TTL_NOT_ID, TTL_RANGE, TTL_SINGLE_FIELD};
 
     /// The reply a server like Azure Cosmos DB gives to `listCollections`: the
     /// name, and not much else.

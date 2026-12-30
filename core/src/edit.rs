@@ -57,7 +57,7 @@ impl Connection {
     /// The collection to write to. Every write asks here.
     //
     // The third mode, a typed confirmation, is for `writable_at_once`.
-    fn writable(&self, database: &str, collection: &str) -> Result<Collection<RawDocumentBuf>, String> {
+    pub(crate) fn writable(&self, database: &str, collection: &str) -> Result<Collection<RawDocumentBuf>, String> {
         if self.is_read_only() {
             return Err(READ_ONLY_MSG.into());
         }

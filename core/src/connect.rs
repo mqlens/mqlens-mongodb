@@ -157,12 +157,16 @@ impl Connection {
 /// Why the server would not `act` on documents, without the raw reply that the
 /// driver adds to its words.
 pub(crate) fn refusal(act: &str, error: Error) -> String {
+    refusal_of(act, "documents", error)
+}
+
+pub(crate) fn refusal_of(act: &str, what: &str, error: Error) -> String {
     match error.kind.as_ref() {
         ErrorKind::Command(CommandError { message, .. })
         | ErrorKind::Write(WriteFailure::WriteError(WriteError { message, .. })) => {
             format!("The server refused this: {message}")
         }
-        _ => format!("Failed to {act} documents: {error}"),
+        _ => format!("Failed to {act} {what}: {error}"),
     }
 }
 
