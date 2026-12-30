@@ -1,6 +1,8 @@
 use crate::workspace::Workspace;
 use gpui_kit::ClipboardItem;
-use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{
+    ElementSnapshot, TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _,
+};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, ElementId, Role, TestAppContext, VisualTestContext, Window,
     base::Root, px, size,
@@ -293,6 +295,27 @@ async fn fill(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str
     .unwrap();
 }
 
+/// Clicks an item of the open menu.
+async fn choose(cx: &mut TestAppContext, window: AnyWindowHandle, item: &'static str) {
+    let is_it =
+        move |e: &ElementSnapshot| e.role() == Some(Role::MenuItem) && e.label() == Some(item);
+    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+        window.elements().iter().any(is_it)
+    })
+    .await;
+    let at = look(cx, window, |window| {
+        window
+            .elements()
+            .iter()
+            .find(|e| is_it(e))
+            .unwrap()
+            .bounds()
+            .center()
+    });
+    VisualTestContext::from_window(window, cx).simulate_click(at, Default::default());
+    cx.run_until_parked();
+}
+
 async fn take_offered(cx: &mut TestAppContext, window: AnyWindowHandle, first: &'static str) {
     cx.wait_for(window, Duration::from_secs(3), move |window, _| {
         let offered = window.find_all_by_role(Role::MenuItem);
@@ -408,6 +431,34 @@ async fn documents_can_be_searched_and_paged_through(cx: &mut TestAppContext) {
     typed(cx, "'n1', 'n2'");
     press(cx, window, "enter");
     wait_for_summary(cx, window, "Showing 1 to 2 of 2").await;
+
+    // A page can be longer, and the first documents left out.
+    fill(cx, window, "filter", "").await;
+    fill(cx, window, "sort", "").await;
+    fill(cx, window, "skip", "12").await;
+    press(cx, window, "enter");
+    wait_for_summary(cx, window, "Showing 13 to 62 of 130").await;
+    let turns = |cx: &mut TestAppContext| {
+        look(cx, window, |window| {
+            ["previous-page", "next-page"].map(|id| window.find(id).disabled() != Some(true))
+        })
+    };
+    assert_eq!(turns(cx), [false, true]);
+    click(cx, window, "page-size").await;
+    choose(cx, window, "100 per page").await;
+    wait_for_summary(cx, window, "Showing 13 to 112 of 130").await;
+    click(cx, window, "next-page").await;
+    wait_for_summary(cx, window, "Showing 113 to 130 of 130").await;
+    assert_eq!(turns(cx), [true, false]);
+    click(cx, window, "previous-page").await;
+    wait_for_summary(cx, window, "Showing 13 to 112 of 130").await;
+    fill(cx, window, "skip", "x500").await;
+    press(cx, window, "enter");
+    wait_for_summary(cx, window, "Nothing after the first 500").await;
+    fill(cx, window, "skip", "").await;
+    fill(cx, window, "sort", "_id: -1").await;
+    click(cx, window, "page-size").await;
+    choose(cx, window, "50 per page").await;
 
     // The boxes stay one line high: Tab moves on, and pasted lines join up.
     fill(cx, window, "filter", "{ even: true }").await;

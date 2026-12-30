@@ -13,17 +13,20 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Editor, EditorState, Enter, IndentInline, InputEvent, OutdentInline},
+    input::{
+        Editor, EditorState, Enter, IndentInline, Input, InputEvent, InputState, OutdentInline,
+    },
+    menu::{DropdownMenu as _, PopupMenuItem},
     table::{DataTable, TableEvent, TableState},
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, IntoElement, Role, SharedString, Subscription, Task, Window,
-    div, px,
+    Anchor, AnyElement, App, Context, Entity, Focusable as _, IntoElement, Role, SharedString,
+    Subscription, Task, Window, div, px,
 };
 use mqlens_core::complete::Place as Kind;
-use mqlens_core::connect::{Find, PAGE_SIZE};
+use mqlens_core::connect::Find;
 use mqlens_core::edit::Opened;
 use mqlens_core::query_text::{Document, to_text};
 use std::rc::Rc;
@@ -40,7 +43,12 @@ pub struct CollectionView {
     filter: Entity<EditorState>,
     sort: Entity<EditorState>,
     fields: Entity<EditorState>,
+    skip: Entity<InputState>,
     known: Known,
+    /// How many documents a page has.
+    size: usize,
+    /// How many documents the first page leaves out.
+    start: u64,
     /// The query the pages belong to, which may not be what is typed now.
     query: Find,
     page: Option<Page>,
@@ -53,10 +61,12 @@ pub struct CollectionView {
     document: Option<Entity<DocumentView>>,
     _opening: Task<()>,
     _counting: Task<()>,
-    _enter: [Subscription; 3],
+    _enter: ([Subscription; 3], Subscription),
 }
 
 struct Page {
+    /// Where the first page began.
+    start: u64,
     skip: u64,
     more: bool,
     table: Entity<TableState<Documents>>,
@@ -90,6 +100,16 @@ impl CollectionView {
         let filter = input(Kind::Filter, "{ field: value }");
         let sort = input(Kind::Sort, "{ field: -1 }");
         let fields = input(Kind::Shown, "{ field: 1 }");
+        let skip = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("0")
+                .validate(|typed, _| typed.is_empty() || typed.parse::<u32>().is_ok())
+        });
+        let skipped = cx.subscribe_in(&skip, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.run(window, cx);
+            }
+        });
         let enter = [&filter, &sort, &fields].map(|input| {
             cx.subscribe_in(input, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
@@ -102,7 +122,10 @@ impl CollectionView {
             filter,
             sort,
             fields,
+            skip,
             known,
+            size: 50,
+            start: 0,
             query: Find::default(),
             page: None,
             error: None,
@@ -112,7 +135,7 @@ impl CollectionView {
             document: None,
             _opening: Task::ready(()),
             _counting: Task::ready(()),
-            _enter: enter,
+            _enter: (enter, skipped),
         };
         this.run(window, cx);
         this
@@ -128,8 +151,9 @@ impl CollectionView {
         ) {
             Ok(query) => {
                 self.query = query;
+                self.start = self.skip.read(cx).value().parse().unwrap_or(0);
                 self.start_count(cx);
-                self.read(0, window, cx);
+                self.read(self.start, window, cx);
             }
             Err(error) => {
                 self.error = Some(error.into());
@@ -164,7 +188,8 @@ impl CollectionView {
 
     fn read(&mut self, skip: u64, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.place.clone();
-        let query = self.query.clone();
+        let (query, size, start) = (self.query.clone(), self.size, self.start);
+        let skip = skip.max(start);
         let read = engine::run(async move {
             let Place {
                 connection,
@@ -172,7 +197,9 @@ impl CollectionView {
                 collection,
                 ..
             } = &place;
-            connection.find(database, collection, &query, skip).await
+            connection
+                .find(database, collection, &query, skip, size)
+                .await
         });
         self.error = None;
         self.running = Some(cx.spawn_in(window, async move |this, cx| {
@@ -197,6 +224,7 @@ impl CollectionView {
                                 }
                             });
                         this.page = Some(Page {
+                            start,
                             skip,
                             more,
                             documents,
@@ -319,6 +347,9 @@ impl CollectionView {
         };
         let shown = page.documents.len() as u64;
         if shown == 0 {
+            if page.skip > 0 {
+                return format!("Nothing after the first {}", page.skip).into();
+            }
             return if self.query == Find::default() {
                 "This collection is empty"
             } else {
@@ -344,7 +375,7 @@ impl CollectionView {
         }
     }
 
-    fn render_query(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_query(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let mono = &cx.theme().mono_font_family;
         let input = |id: &'static str, name: &'static str, state: &Entity<EditorState>| {
             h_flex()
@@ -400,6 +431,10 @@ impl CollectionView {
                                         true
                                     }
                                 })
+                                // An editor shows no focus of its own.
+                                .when(state.focus_handle(cx).is_focused(window), |editor| {
+                                    editor.border_color(cx.theme().ring)
+                                })
                                 .aria_label(name)
                                 .font_family(mono.clone())
                                 .small()
@@ -429,7 +464,22 @@ impl CollectionView {
                 h_flex()
                     .gap(px(20.))
                     .child(input("sort", "Sort", &self.sort))
-                    .child(input("fields", "Fields", &self.fields)),
+                    .child(input("fields", "Fields", &self.fields))
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap(px(10.))
+                            .child(div().text_color(cx.theme().muted_foreground).child("Skip"))
+                            .child(
+                                div().w(px(90.)).child(
+                                    Input::new(&self.skip)
+                                        .id("skip")
+                                        .aria_label("Skip")
+                                        .text_size(px(12.5))
+                                        .font_family(mono.clone()),
+                                ),
+                            ),
+                    ),
             )
             .children(
                 self.error
@@ -518,7 +568,9 @@ impl CollectionView {
 
     fn render_footer(&self, cx: &Context<Self>) -> impl IntoElement {
         let summary = self.summary();
-        let skip = self.page.as_ref().map_or(0, |page| page.skip);
+        let size = self.size as u64;
+        let page = self.page.as_ref();
+        let (start, skip) = page.map_or((0, 0), |page| (page.start, page.skip));
         let turn = |id: &'static str, name: &'static str, icon, to: Option<u64>| {
             Button::new(id)
                 .ghost()
@@ -533,7 +585,8 @@ impl CollectionView {
                     }
                 }))
         };
-        let size = PAGE_SIZE as u64;
+        let view = cx.weak_entity();
+        let per_page = |size| format!("{size} per page");
         let more = self.page.as_ref().is_some_and(|page| page.more);
         h_flex()
             .h(px(42.))
@@ -552,13 +605,37 @@ impl CollectionView {
                     .text_color(cx.theme().muted_foreground)
                     .child(summary),
             )
+            .child(
+                Button::new("page-size")
+                    .ghost()
+                    .small()
+                    .label(per_page(self.size))
+                    .dropdown_caret(true)
+                    .disabled(self.running.is_some())
+                    .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                        [25, 50, 100, 200].into_iter().fold(menu, |menu, choice| {
+                            let view = view.clone();
+                            menu.item(
+                                PopupMenuItem::new(per_page(choice))
+                                    .checked(choice as u64 == size)
+                                    .on_click(move |_, window, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.size = choice;
+                                            this.read(this.start, window, cx);
+                                        })
+                                        .ok();
+                                    }),
+                            )
+                        })
+                    }),
+            )
             .child(turn(
                 "previous-page",
                 "Previous page",
                 IconName::ChevronLeft,
-                skip.checked_sub(size),
+                (skip > start).then(|| skip.saturating_sub(size).max(start)),
             ))
-            .child(format!("Page {}", skip / size + 1))
+            .child(format!("Page {}", (skip - start) / size + 1))
             .child(turn(
                 "next-page",
                 "Next page",
@@ -569,7 +646,7 @@ impl CollectionView {
 }
 
 impl Render for CollectionView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.place.to_string();
         let page = self.page.as_ref().map(|page| self.render_page(page, cx));
         let results = panel(cx)
@@ -584,7 +661,7 @@ impl Render for CollectionView {
                         .children(self.render_writes(cx)),
                 ),
             )
-            .child(self.render_query(cx))
+            .child(self.render_query(window, cx))
             .child(div().flex_1().min_h_0().children(page))
             .child(self.render_footer(cx));
         h_flex().size_full().gap(px(8.)).child(results).children(
