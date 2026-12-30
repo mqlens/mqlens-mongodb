@@ -28,7 +28,9 @@ fn open(cx: &mut TestAppContext, uris: &[&str]) -> AnyWindowHandle {
             serde_json::from_value(json).unwrap()
         })
         .collect();
-    let window = cx.open_window(size(px(1200.), px(800.)), |window, cx| {
+    // Tall, since rows out of sight are not there to click, and tests that run
+    // at the same time add databases.
+    let window = cx.open_window(size(px(1200.), px(2000.)), |window, cx| {
         let workspace = cx.new(|cx| Workspace::new(profiles, window, cx));
         Root::new(workspace, window, cx)
     });
@@ -890,5 +892,126 @@ async fn many_documents_can_be_changed_and_deleted(cx: &mut TestAppContext) {
     click(cx, window, "apply-many").await;
     wait_for_summary(cx, window, "This collection is empty").await;
     assert_eq!(found(doc! {}), 0);
+    runtime.block_on(async { db.drop().await.unwrap() });
+}
+
+/// Clicks the table row whose label starts with `start`.
+async fn click_row(cx: &mut TestAppContext, window: AnyWindowHandle, start: &'static str) {
+    let is_it = move |e: &ElementSnapshot| {
+        e.role() == Some(Role::Row) && e.label().is_some_and(|label| label.starts_with(start))
+    };
+    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+        window.elements().iter().any(is_it)
+    })
+    .await;
+    let at = look(cx, window, |window| {
+        let rows = window.elements();
+        rows.iter().find(|e| is_it(e)).unwrap().bounds().center()
+    });
+    VisualTestContext::from_window(window, cx).simulate_click(at, Default::default());
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn indexes_can_be_added_hidden_and_dropped(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_indexes_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let db = mongodb::Client::with_uri_str(&uri)
+            .await
+            .unwrap()
+            .database(&name);
+        let people = db.collection("people");
+        people.insert_one(doc! { "_id": 1, "a": 1 }).await.unwrap();
+        db.create_collection("some")
+            .view_on("people".to_string())
+            .await
+            .unwrap();
+        db
+    });
+    let indexes = || {
+        let people = db.collection::<Document>("people");
+        runtime.block_on(async { people.list_index_names().await.unwrap() })
+    };
+    let window = open(cx, &[&uri, &uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    let database = format!("0/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/people")).await;
+    click(cx, window, "show-indexes").await;
+    wait_for_label(cx, window, "indexes-summary", "1 index, ").await;
+
+    // The one on _id stays as it is.
+    click_row(cx, window, "_id_").await;
+    wait_for_label(cx, window, "index-details", "_id_, _id ↑").await;
+    for id in ["hide-index", "drop-index"] {
+        assert!(look(cx, window, |window| window.try_find(id).is_none()));
+    }
+
+    click(cx, window, "add-index").await;
+    write_in(cx, window, "new-index", "{ name: 'mine' }");
+    click(cx, window, "create-index").await;
+    let why = "An index needs a key, as in { key: { field: 1 } }.";
+    wait_for_label(cx, window, "index-error", why).await;
+    // Leaving asks first.
+    click(cx, window, "show-documents").await;
+    click(cx, window, "cancel").await;
+    write_in(cx, window, "new-index", "{ key: { a: -1 }, unique: true }");
+    click(cx, window, "create-index").await;
+    // What was made is shown.
+    wait_for_label(cx, window, "index-details", "a_-1, a ↓").await;
+    // It keeps duplicates out, whether queries use it or not.
+    assert!(label(cx, window, "index-unused").is_none());
+    wait_for_label(cx, window, "indexes-summary", "2 indexes, ").await;
+    assert_eq!(indexes(), ["_id_", "a_-1"]);
+
+    click(cx, window, "hide-index").await;
+    wait_for_label(cx, window, "index-details", "a_-1, a ↓, Unique, Hidden").await;
+    assert_eq!(label(cx, window, "hide-index").unwrap(), "Show to queries");
+
+    // Dropping always asks for the name, from the keyboard too.
+    fill(cx, window, "confirm-index", "a_").await;
+    assert_eq!(
+        look(cx, window, |window| window.find("drop-index").disabled()),
+        Some(true)
+    );
+    press(cx, window, "enter");
+    std::thread::sleep(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(indexes().len(), 2);
+    fill(cx, window, "confirm-index", "a_-1").await;
+    click(cx, window, "drop-index").await;
+    wait_for_label(cx, window, "indexes-summary", "1 index, ").await;
+    assert_eq!(indexes(), ["_id_"]);
+    assert!(label(cx, window, "index-details").is_none());
+
+    click(cx, window, "show-documents").await;
+    wait_for_summary(cx, window, "Showing 1 of 1").await;
+
+    // A view has none, and on a read-only connection they can only be read.
+    click(cx, window, format!("{database}/Views")).await;
+    click(cx, window, format!("{database}/Views/some")).await;
+    wait_for_summary(cx, window, "Showing 1 of 1").await;
+    assert!(label(cx, window, "show-indexes").is_none());
+    runtime.block_on(async {
+        let people = db.collection::<Document>("people");
+        let index = mongodb::IndexModel::builder().keys(doc! { "a": 1 }).build();
+        people.create_index(index).await.unwrap()
+    });
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 1usize)).await;
+    let database = format!("1/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/people")).await;
+    click(cx, window, "show-indexes").await;
+    click_row(cx, window, "a_1").await;
+    wait_for_label(cx, window, "index-details", "a_1, a ↑").await;
+    wait_for_label(cx, window, "index-unused", "No query has used").await;
+    for id in ["add-index", "hide-index", "drop-index", "confirm-index"] {
+        assert!(look(cx, window, |window| window.try_find(id).is_none()));
+    }
     runtime.block_on(async { db.drop().await.unwrap() });
 }

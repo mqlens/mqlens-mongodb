@@ -33,6 +33,7 @@ pub struct Place {
     pub collection: String,
     /// Not so for a view, or a read-only connection.
     pub writable: bool,
+    pub is_view: bool,
 }
 
 impl fmt::Display for Place {

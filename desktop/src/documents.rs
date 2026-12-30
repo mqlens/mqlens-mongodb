@@ -34,6 +34,17 @@ impl Documents {
     }
 }
 
+impl Documents {
+    /// One width for each column.
+    pub fn widths(mut self, widths: &[f32]) -> Self {
+        let columns = self.columns.into_iter().zip(widths);
+        self.columns = columns
+            .map(|(column, width)| column.width(*width))
+            .collect();
+        self
+    }
+}
+
 impl TableDelegate for Documents {
     fn columns_count(&self, _: &App) -> usize {
         self.columns.len()

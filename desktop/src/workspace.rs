@@ -488,8 +488,10 @@ impl Workspace {
             let Some(open) = this.open_mut(ix) else {
                 return;
             };
+            let is_view = id.starts_with(&format!("{ix}/{database}/Views/"));
             let place = Place {
-                writable: !open.connection.is_read_only() && !id.contains("/Views/"),
+                writable: !open.connection.is_read_only() && !is_view,
+                is_view,
                 connection: open.connection.clone(),
                 database: database.into(),
                 collection: collection.into(),

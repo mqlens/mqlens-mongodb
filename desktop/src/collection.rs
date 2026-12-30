@@ -6,6 +6,7 @@ use crate::document_tree::{DocumentTree, OpenDocument};
 use crate::documents::Documents;
 use crate::engine;
 use crate::highlight;
+use crate::indexes::IndexesView;
 use crate::many::{ManyEvent, ManyView};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
@@ -59,6 +60,8 @@ pub struct CollectionView {
     shown_as: ShownAs,
     running: Option<Task<()>>,
     beside: Option<Beside>,
+    /// On show instead of the documents.
+    indexes: Option<Entity<IndexesView>>,
     /// What a change to many documents did, or what running left out.
     done: Option<SharedString>,
     _opening: Task<()>,
@@ -141,6 +144,7 @@ impl CollectionView {
             shown_as: ShownAs::Table,
             running: None,
             beside: None,
+            indexes: None,
             done: None,
             _opening: Task::ready(()),
             _counting: Task::ready(()),
@@ -288,11 +292,32 @@ impl CollectionView {
     }
 
     pub fn is_unsaved(&self, cx: &App) -> bool {
+        let indexes = self.indexes.as_ref();
+        if indexes.is_some_and(|indexes| indexes.read(cx).is_changed(cx)) {
+            return true;
+        }
         match &self.beside {
             Some(Beside::Document(document)) => document.read(cx).is_changed(cx),
             Some(Beside::Many(many)) => many.read(cx).is_changed(cx),
             None => false,
         }
+    }
+
+    fn show_indexes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = self.is_unsaved(cx);
+        unless_unsaved(self, unsaved, window, cx, |this, window, cx| {
+            let place = this.place.clone();
+            let indexes = cx.new(|cx| IndexesView::new(place, window, cx));
+            cx.subscribe(&indexes, |this, _, _, cx| {
+                this.indexes = None;
+                cx.notify();
+            })
+            .detach();
+            this._opening = Task::ready(());
+            this.beside = None;
+            this.indexes = Some(indexes);
+            cx.notify();
+        });
     }
 
     fn open_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -726,6 +751,9 @@ impl CollectionView {
 
 impl Render for CollectionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(indexes) = &self.indexes {
+            return indexes.clone().into_any_element();
+        }
         let name = self.place.to_string();
         let page = self.page.as_ref().map(|page| self.render_page(page, cx));
         let results = panel(cx)
@@ -737,6 +765,18 @@ impl Render for CollectionView {
                         .flex_none()
                         .gap(px(12.))
                         .child(self.render_views(cx))
+                        .when(!self.place.is_view, |this| {
+                            this.child(
+                                Button::new("show-indexes")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::KeyRound)
+                                    .label("Indexes")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_indexes(window, cx)
+                                    })),
+                            )
+                        })
                         .children(self.render_writes(cx)),
                 ),
             )
@@ -754,5 +794,6 @@ impl Render for CollectionView {
                 };
                 div().w(px(420.)).flex_none().h_full().child(beside)
             }))
+            .into_any_element()
     }
 }

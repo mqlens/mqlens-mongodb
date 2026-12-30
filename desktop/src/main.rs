@@ -11,6 +11,7 @@ mod document_tree;
 mod documents;
 mod engine;
 mod highlight;
+mod indexes;
 mod many;
 mod theme;
 mod workspace;
