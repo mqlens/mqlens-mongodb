@@ -49,7 +49,13 @@
         "editor.active_line.background": "#1D3037",
         "editor.line_number": "#90A6AD",
         "editor.active_line_number": "#E6EFF1",
-        "syntax": {}
+        "syntax": {
+          "property": { "color": "#9CC7F0" },
+          "string": { "color": "#8FD6A3" },
+          "number": { "color": "#F2A77B" },
+          "boolean": { "color": "#C9A6F5" },
+          "function": { "color": "#5BCDE4" }
+        }
       }
     }
   ]

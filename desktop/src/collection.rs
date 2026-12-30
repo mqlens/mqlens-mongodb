@@ -1,8 +1,10 @@
 //! One collection: a query, and a page of the documents it finds.
 
 use crate::document::{DocumentEvent, DocumentView, Place, unless_unsaved};
+use crate::document_tree::{DocumentTree, OpenDocument};
 use crate::documents::Documents;
 use crate::engine;
+use crate::highlight;
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -22,6 +24,14 @@ use gpui_kit::{
 use mqlens_core::connect::{Find, PAGE_SIZE};
 use mqlens_core::edit::Opened;
 use mqlens_core::query_text::{Document, to_text};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, PartialEq)]
+enum ShownAs {
+    Table,
+    Tree,
+    Json,
+}
 
 pub struct CollectionView {
     place: Place,
@@ -34,7 +44,7 @@ pub struct CollectionView {
     error: Option<SharedString>,
     /// How many documents the query finds, once known.
     count: Option<u64>,
-    as_json: bool,
+    shown_as: ShownAs,
     running: Option<Task<()>>,
     /// The document beside the results.
     document: Option<Entity<DocumentView>>,
@@ -47,8 +57,9 @@ struct Page {
     skip: u64,
     more: bool,
     table: Entity<TableState<Documents>>,
-    documents: Vec<Document>,
+    documents: Rc<[Document]>,
     _select: Subscription,
+    tree: Option<(Entity<DocumentTree>, Subscription)>,
     /// Written when first looked at.
     json: Option<Entity<EditorState>>,
 }
@@ -77,7 +88,7 @@ impl CollectionView {
             page: None,
             error: None,
             count: None,
-            as_json: false,
+            shown_as: ShownAs::Table,
             running: None,
             document: None,
             _opening: Task::ready(()),
@@ -152,7 +163,7 @@ impl CollectionView {
                 this.page = None;
                 match read {
                     Ok(mut page) => {
-                        let documents = std::mem::take(&mut page.documents);
+                        let documents = std::mem::take(&mut page.documents).into();
                         let more = page.more;
                         let table = cx.new(|cx| {
                             TableState::new(Documents::new(page), window, cx).sortable(false)
@@ -169,9 +180,10 @@ impl CollectionView {
                             documents,
                             table,
                             _select: select,
+                            tree: None,
                             json: None,
                         });
-                        this.write_json(window, cx);
+                        this.fill_view(window, cx);
                     }
                     Err(error) => this.error = Some(error.into()),
                 }
@@ -182,15 +194,30 @@ impl CollectionView {
         cx.notify();
     }
 
-    fn write_json(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Makes what the chosen view shows, if this page has not been shown so yet.
+    fn fill_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &mut self.page else { return };
-        if self.as_json && page.json.is_none() {
-            let texts: Vec<String> = page.documents.iter().map(to_text).collect();
-            page.json = Some(cx.new(|cx| {
-                EditorState::new(window, cx)
-                    .soft_wrap(false)
-                    .default_value(texts.join("\n"))
-            }));
+        match self.shown_as {
+            ShownAs::Tree if page.tree.is_none() => {
+                let (documents, skip) = (page.documents.clone(), page.skip);
+                let tree = cx.new(|cx| DocumentTree::new(documents, skip, cx));
+                let open = cx.subscribe_in(&tree, window, |this, _, event, window, cx| {
+                    let OpenDocument(row) = event;
+                    this.open_row(*row, window, cx);
+                });
+                page.tree = Some((tree, open));
+            }
+            ShownAs::Json if page.json.is_none() => {
+                let texts: Vec<String> = page.documents.iter().map(to_text).collect();
+                page.json = Some(cx.new(|cx| {
+                    let mut json = EditorState::new(window, cx)
+                        .soft_wrap(false)
+                        .default_value(texts.join("\n"));
+                    json.set_highlighter_factory(highlight::factory(), cx);
+                    json
+                }));
+            }
+            _ => {}
         }
     }
 
@@ -347,24 +374,30 @@ impl CollectionView {
     }
 
     fn render_views(&self, cx: &Context<Self>) -> impl IntoElement {
-        let view = |id: &'static str, name: &'static str, icon, as_json: bool| {
+        let view = |id: &'static str, name: &'static str, icon, shown_as: ShownAs| {
             Button::new(id)
                 .ghost()
                 .small()
                 .icon(icon)
                 .label(name)
-                .selected(self.as_json == as_json)
+                .selected(self.shown_as == shown_as)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.as_json = as_json;
-                    this.write_json(window, cx);
+                    this.shown_as = shown_as;
+                    this.fill_view(window, cx);
                     cx.notify();
                 }))
         };
         h_flex()
             .flex_none()
             .gap(px(4.))
-            .child(view("view-table", "Table", IconName::Table2, false))
-            .child(view("view-json", "JSON", IconName::Braces, true))
+            .child(view(
+                "view-table",
+                "Table",
+                IconName::Table2,
+                ShownAs::Table,
+            ))
+            .child(view("view-tree", "Tree", IconName::ListTree, ShownAs::Tree))
+            .child(view("view-json", "JSON", IconName::Braces, ShownAs::Json))
     }
 
     fn render_writes(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -395,8 +428,9 @@ impl CollectionView {
     }
 
     fn render_page(&self, page: &Page, cx: &App) -> AnyElement {
-        let body = match &page.json {
-            Some(json) if self.as_json => Editor::new(json)
+        let body = match (self.shown_as, &page.json, &page.tree) {
+            (ShownAs::Tree, _, Some((tree, _))) => tree.clone().into_any_element(),
+            (ShownAs::Json, Some(json), _) => Editor::new(json)
                 .readonly(true)
                 .bordered(false)
                 .aria_label("Documents as JSON")

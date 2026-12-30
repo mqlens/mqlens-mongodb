@@ -6,8 +6,10 @@ mod app;
 mod app_tests;
 mod collection;
 mod document;
+mod document_tree;
 mod documents;
 mod engine;
+mod highlight;
 mod theme;
 mod workspace;
 #[cfg(test)]

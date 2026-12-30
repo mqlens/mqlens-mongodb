@@ -418,6 +418,35 @@ async fn documents_can_be_searched_and_paged_through(cx: &mut TestAppContext) {
     click(cx, window, "view-table").await;
     assert_eq!(first_row(cx, window), "8, true, n8");
 
+    // And as a tree, which opens level by level.
+    fill(cx, window, "filter", "").await;
+    click(cx, window, "run").await;
+    wait_for_summary(cx, window, "Showing 1 to 50 of 130").await;
+    click(cx, window, "next-page").await;
+    wait_for_summary(cx, window, "Showing 51 to 100 of 130").await;
+    click(cx, window, "view-tree").await;
+    wait_for(cx, window, "tree/1").await;
+    let rows = tree(cx, window);
+    assert!(
+        rows.contains(&"52, _id: 78, 3 fields".to_string()),
+        "{rows:?}"
+    );
+    let closed =
+        |cx: &mut TestAppContext| look(cx, window, |window| window.try_find("tree/1/2").is_none());
+    assert!(closed(cx));
+    click(cx, window, "tree/1").await;
+    wait_for(cx, window, "tree/1/2").await;
+    assert!(tree(cx, window).contains(&"name, n78, String".to_string()));
+    click(cx, window, "tree/1").await;
+    assert!(closed(cx));
+    click(cx, window, ("open-document", 1usize)).await;
+    wait_for_document(
+        cx,
+        window,
+        Some("{\n  _id: 78,\n  even: true,\n  name: \"n78\"\n}"),
+    )
+    .await;
+
     runtime.block_on(async { db.drop().await }).unwrap();
 }
 

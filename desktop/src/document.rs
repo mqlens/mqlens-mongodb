@@ -1,6 +1,7 @@
 //! One document beside the results, to read, change, add or delete.
 
 use crate::engine;
+use crate::highlight;
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -72,6 +73,9 @@ impl DocumentView {
             EditorState::new(window, cx)
                 .soft_wrap(false)
                 .default_value(before.clone())
+        });
+        editor.update(cx, |editor, cx| {
+            editor.set_highlighter_factory(highlight::factory(), cx)
         });
         let enter = cx.subscribe_in(&editor, window, |this, _, event, _, cx| {
             if matches!(
