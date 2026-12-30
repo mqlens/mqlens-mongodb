@@ -28,9 +28,9 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
-  # The Rust backend.
+  # The Rust backend, the engine it shares with 1.5, and the 1.5 app.
   - package-ecosystem: cargo
-    directory: /src-tauri
+    directories: [/src-tauri, /core, /desktop]
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

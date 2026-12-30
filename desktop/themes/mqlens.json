@@ -1,0 +1,48 @@
+{
+  "name": "MQLens",
+  "author": "MQLens",
+  "url": "https://github.com/mqlens/mqlens-mongodb",
+  "themes": [
+    {
+      "name": "MQLens Dark",
+      "mode": "dark",
+      "radius": 8,
+      "font.size": 13,
+      "colors": {
+        "background": "#0F1B20",
+        "foreground": "#E6EFF1",
+        "border": "#2A4149",
+        "input.border": "#3B565F",
+        "muted.background": "#1D3037",
+        "muted.foreground": "#AFC1C6",
+        "accent.background": "#223941",
+        "accent.foreground": "#E6EFF1",
+        "primary.background": "#45C3DD",
+        "primary.hover.background": "#5BCDE4",
+        "primary.active.background": "#36B0CA",
+        "primary.foreground": "#06222A",
+        "secondary.background": "#1D3037",
+        "secondary.hover.background": "#223941",
+        "secondary.active.background": "#2A4149",
+        "secondary.foreground": "#E6EFF1",
+        "group_box.background": "#16262C",
+        "group_box.foreground": "#E6EFF1",
+        "list.background": "#16262C",
+        "list.hover.background": "#223941",
+        "popover.background": "#1D3037",
+        "popover.foreground": "#E6EFF1",
+        "danger.background": "#C9402F",
+        "danger.foreground": "#FFFFFF",
+        "ring": "#45C3DD",
+        "caret": "#45C3DD",
+        "selection.background": "#17414C",
+        "scrollbar.background": "#0F1B2000",
+        "scrollbar.thumb.background": "#3B565F",
+        "scrollbar.thumb.hover.background": "#90A6AD",
+        "title_bar.background": "#0F1B20",
+        "title_bar.border": "#0F1B2000",
+        "window.border": "#2A4149"
+      }
+    }
+  ]
+}

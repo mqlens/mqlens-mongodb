@@ -135,3 +135,29 @@ jobs:
       - name: Stop the MONGODB-OIDC Percona fixture
         if: always()
         run: bash scripts/oidc-percona-fixture.sh stop
+
+  # The engine the shipping app and 1.5 share, then the 1.5 app itself. On
+  # Windows because GPUI needs no extra system libraries there.
+  desktop:
+    name: desktop 1.5
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Same toolchain as desktop/rust-toolchain.toml.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: 1.101.0
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            core
+            desktop
+      - name: Shared engine tests
+        run: cargo test --locked --manifest-path core/Cargo.toml
+      - name: Desktop formatting
+        run: cargo fmt --check --manifest-path desktop/Cargo.toml
+      - name: Desktop lints
+        run: cargo clippy --locked --all-targets --manifest-path desktop/Cargo.toml -- -D warnings
+      - name: Desktop tests
+        run: cargo test --locked --manifest-path desktop/Cargo.toml
