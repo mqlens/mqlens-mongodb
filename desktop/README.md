@@ -29,5 +29,8 @@ Without `MQLENS_CONFIG_DIR` it opens the shipping app's own folder.
 cargo test
 ```
 
+Tests that browse a server need `MQLENS_TEST_MONGO_URI`, for example
+`mongodb://127.0.0.1:27017`, and pass without doing anything when it is not set.
+
 `cargo run --features driver` with `GPUI_KIT_DRIVER=stdin` takes clicks, typing and
 screenshots from a script.

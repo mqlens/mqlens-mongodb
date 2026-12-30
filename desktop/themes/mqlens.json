@@ -28,6 +28,7 @@
         "group_box.background": "#16262C",
         "group_box.foreground": "#E6EFF1",
         "list.background": "#16262C",
+        "list.active.background": "#45C3DD33",
         "list.hover.background": "#223941",
         "popover.background": "#1D3037",
         "popover.foreground": "#E6EFF1",

@@ -1,6 +1,6 @@
 use crate::app::MqLens;
 use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, TestAppContext, base::Root, px, size};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, base::Root, px, size};
 use mqlens_core::store::ConfigFolder;
 use std::path::Path;
 use std::time::Duration;
@@ -53,8 +53,8 @@ async fn an_existing_user_unlocks_and_sees_their_connections(cx: &mut TestAppCon
         let labels: Vec<_> = window
             .elements()
             .iter()
+            .filter(|e| e.role() == Some(Role::ListItem))
             .filter_map(|e| e.label().map(str::to_string))
-            .filter(|label| label.contains(", "))
             .collect();
         assert_eq!(
             labels,
@@ -118,7 +118,16 @@ fn every_icon_the_window_draws_is_bundled() {
     use gpui_kit::AssetSource as _;
     use gpui_kit::assets::IconName;
     // A missing icon draws nothing and reports nothing.
-    for icon in [IconName::Server, IconName::ShieldCheck] {
+    for icon in [
+        IconName::Server,
+        IconName::ShieldCheck,
+        IconName::Database,
+        IconName::Folder,
+        IconName::Layers,
+        IconName::Eye,
+        IconName::ChevronDown,
+        IconName::ChevronRight,
+    ] {
         let path = icon.path();
         assert!(
             crate::ICONS.load(&path).unwrap().is_some(),

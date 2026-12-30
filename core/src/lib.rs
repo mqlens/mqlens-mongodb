@@ -4,6 +4,7 @@
 //! values instead of an app handle.
 
 pub mod browse;
+pub mod connect;
 pub mod driver_client;
 pub mod durable;
 pub mod profiles;

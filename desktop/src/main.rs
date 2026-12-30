@@ -4,7 +4,12 @@
 mod app;
 #[cfg(test)]
 mod app_tests;
+mod documents;
+mod engine;
 mod theme;
+mod workspace;
+#[cfg(test)]
+mod workspace_tests;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{App, AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};

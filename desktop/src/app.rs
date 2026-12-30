@@ -1,10 +1,10 @@
 //! The main window: the vault gate, then the saved connections.
 
 use crate::theme::danger_text;
+use crate::workspace::Workspace;
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, TitleBar,
+    ActiveTheme as _, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -12,12 +12,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, Hsla, Image, ImageFormat, IntoElement, Role,
-    SharedString, Subscription, Window, div, img, px, rgb,
+    AnyElement, App, Context, Entity, FontWeight, Image, ImageFormat, IntoElement, Role,
+    SharedString, Subscription, Window, div, img, px,
 };
-use mqlens_core::profiles::{ConnectionMode, ConnectionProfile, VaultStatus};
+use mqlens_core::profiles::VaultStatus;
 use mqlens_core::store::ConfigFolder;
-use mqlens_core::summary::summarize;
 use std::sync::Arc;
 
 pub struct MqLens {
@@ -33,7 +32,7 @@ enum Screen {
         detail: SharedString,
     },
     Locked(Gate),
-    Connections(Vec<Row>),
+    Unlocked(Entity<Workspace>),
 }
 
 struct Gate {
@@ -41,58 +40,6 @@ struct Gate {
     opening: bool,
     error: Option<SharedString>,
     _enter: Subscription,
-}
-
-/// What the list shows. The profile itself, with its credentials, is dropped.
-struct Row {
-    name: SharedString,
-    hosts: SharedString,
-    topology: SharedString,
-    sign_in: SharedString,
-    safeguard: Option<SharedString>,
-    color: Hsla,
-}
-
-impl Row {
-    fn new(profile: &ConnectionProfile) -> Self {
-        let summary = summarize(profile);
-        Self {
-            name: profile.name.clone().into(),
-            hosts: summary.hosts.into(),
-            topology: summary.topology.into(),
-            sign_in: summary.sign_in.into(),
-            safeguard: match profile.connection_mode {
-                ConnectionMode::Normal => None,
-                ConnectionMode::ConfirmDestructive => Some("Confirm destructive".into()),
-                ConnectionMode::ReadOnly => Some("Read-only".into()),
-            },
-            color: profile
-                .color_tag
-                .as_deref()
-                .and_then(parse_color)
-                .unwrap_or(rgb(0x45C3DD).into()),
-        }
-    }
-
-    /// The row as a screen reader says it.
-    fn label(&self) -> SharedString {
-        let mut parts = vec![&self.name, &self.hosts, &self.topology, &self.sign_in];
-        parts.extend(&self.safeguard);
-        parts.retain(|part| !part.is_empty());
-        parts
-            .iter()
-            .map(|part| part.as_ref())
-            .collect::<Vec<&str>>()
-            .join(", ")
-            .into()
-    }
-}
-
-fn parse_color(hex: &str) -> Option<Hsla> {
-    let digits = hex.strip_prefix('#').filter(|digits| digits.len() == 6)?;
-    u32::from_str_radix(digits, 16)
-        .ok()
-        .map(|value| rgb(value).into())
 }
 
 impl MqLens {
@@ -131,15 +78,15 @@ impl MqLens {
         cx.notify();
 
         let folder = self.folder.clone();
-        let opened = cx.background_spawn(async move {
-            let profiles = folder.unlock(&password)?.profiles()?;
-            Ok::<_, String>(profiles.iter().map(Row::new).collect())
-        });
+        let opened = cx.background_spawn(async move { folder.unlock(&password)?.profiles() });
         cx.spawn_in(window, async move |this, cx| {
             let opened = opened.await;
             this.update_in(cx, |this, window, cx| {
                 match opened {
-                    Ok(rows) => this.screen = Screen::Connections(rows),
+                    Ok(profiles) => {
+                        this.screen =
+                            Screen::Unlocked(cx.new(|cx| Workspace::new(profiles, window, cx)));
+                    }
                     Err(error) => {
                         if let Screen::Locked(gate) = &mut this.screen {
                             gate.refuse(error, window, cx);
@@ -269,116 +216,6 @@ fn heading(title: SharedString, detail: SharedString, cx: &App) -> impl IntoElem
         .child(div().text_color(cx.theme().muted_foreground).child(detail))
 }
 
-fn render_connections(rows: &[Row], cx: &App) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    v_flex()
-        .size_full()
-        .rounded(px(12.))
-        .bg(cx.theme().group_box)
-        .child(
-            h_flex()
-                .h(px(52.))
-                .px(px(16.))
-                .gap(px(10.))
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .text_size(px(17.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Connections"),
-                )
-                .child(div().text_color(muted).child(rows.len().to_string())),
-        )
-        .child(
-            v_flex()
-                .id("connections")
-                .role(Role::List)
-                .aria_label("Connections")
-                .test_support()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(8.))
-                .children(
-                    rows.iter()
-                        .enumerate()
-                        .map(|(ix, row)| render_row(ix, row, cx)),
-                )
-                .when(rows.is_empty(), |list| {
-                    list.child(
-                        div()
-                            .p(px(16.))
-                            .text_color(muted)
-                            .child("No saved connections yet."),
-                    )
-                }),
-        )
-        .into_any_element()
-}
-
-fn render_row(ix: usize, row: &Row, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    h_flex()
-        .id(("connection", ix))
-        .role(Role::ListItem)
-        .aria_label(row.label())
-        .test_support()
-        .h(px(54.))
-        .flex_none()
-        .px(px(10.))
-        .gap(px(12.))
-        .rounded(px(8.))
-        .hover(|style| style.bg(theme.list_hover))
-        .child(
-            h_flex()
-                .size(px(30.))
-                .flex_none()
-                .justify_center()
-                .rounded(px(8.))
-                .bg(row.color.opacity(0.16))
-                .text_color(row.color)
-                .child(Icon::new(IconName::Server).with_size(px(15.))),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(row.name.clone()),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(12.))
-                        .text_color(theme.muted_foreground)
-                        .child(row.hosts.clone()),
-                ),
-        )
-        .child(div().w(px(200.)).truncate().child(row.topology.clone()))
-        .child(
-            div()
-                .w(px(140.))
-                .truncate()
-                .text_color(theme.muted_foreground)
-                .child(row.sign_in.clone()),
-        )
-        .child(
-            div()
-                .w(px(160.))
-                .children(row.safeguard.clone().map(|safeguard| {
-                    h_flex()
-                        .gap(px(6.))
-                        .child(Icon::new(IconName::ShieldCheck).with_size(px(13.)))
-                        .child(safeguard)
-                })),
-        )
-}
-
 impl Render for MqLens {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (content, status) = match &self.screen {
@@ -386,7 +223,7 @@ impl Render for MqLens {
                 (self.render_no_vault(title, detail, cx), "No vault")
             }
             Screen::Locked(gate) => (self.render_gate(gate, cx), "Vault locked"),
-            Screen::Connections(rows) => (render_connections(rows, cx), "Vault unlocked"),
+            Screen::Unlocked(workspace) => (workspace.clone().into_any_element(), "Vault unlocked"),
         };
         v_flex()
             .size_full()

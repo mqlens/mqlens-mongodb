@@ -1,0 +1,110 @@
+use mongodb::bson::{doc, oid::ObjectId, DateTime};
+use mqlens_core::connect::{Connection, PAGE_SIZE};
+use mqlens_core::profiles::ConnectionProfile;
+
+fn profile(value: serde_json::Value) -> ConnectionProfile {
+    let mut base = serde_json::json!({ "id": "x", "name": "x" });
+    base.as_object_mut().unwrap().extend(value.as_object().unwrap().clone());
+    serde_json::from_value(base).unwrap()
+}
+
+async fn refused(value: serde_json::Value) -> String {
+    Connection::open(&profile(value)).await.err().expect("the connection is refused")
+}
+
+#[tokio::test]
+async fn an_unreachable_server_is_an_error_without_the_password() {
+    // Bound and released, so nothing listens there.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let uri = format!("mongodb://reader:not-a-secret@127.0.0.1:{port}/?serverSelectionTimeoutMS=300");
+    let error = refused(serde_json::json!({ "uri": uri })).await;
+    assert!(error.starts_with(&format!("No server answered at 127.0.0.1:{port}.\n")), "{error}");
+    assert!(!error.contains("Kind:"), "{error}");
+    assert!(!error.contains("not-a-secret"), "{error}");
+}
+
+#[tokio::test]
+async fn a_company_sign_in_is_refused_before_anything_opens() {
+    let error = refused(serde_json::json!({
+        "uri": "mongodb://127.0.0.1:1/?authMechanism=MONGODB-OIDC"
+    }))
+    .await;
+    assert_eq!(error, "MQLens 1.5 cannot sign in with OIDC yet. Use the current app for this connection.");
+}
+
+#[tokio::test]
+async fn a_tunnel_refuses_what_it_cannot_carry() {
+    let error = refused(serde_json::json!({
+        "uri": "mongodb+srv://prod.example.net/",
+        "ssh": { "enabled": true, "host": "127.0.0.1", "port": 1, "user": "ops", "auth": { "type": "agent" } }
+    }))
+    .await;
+    assert!(error.starts_with("mongodb+srv:// cannot be used"), "{error}");
+}
+
+/// Needs a real server, named the way the shipping app's integration tests do.
+#[tokio::test]
+async fn a_real_server_can_be_browsed() {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else { return };
+    let name = format!("mqlens_core_{}", uuid::Uuid::new_v4().simple());
+    let db = mongodb::Client::with_uri_str(&uri).await.unwrap().database(&name);
+    let id = ObjectId::parse_str("64b7f0c2a1b2c3d4e5f60718").unwrap();
+    let orders = db.collection("orders");
+    orders
+        .insert_many([
+            doc! { "_id": id, "total": 12.5, "customer": "Ada", "items": [1, 2, 3] },
+            doc! { "_id": 2, "paid": true, "at": DateTime::from_millis(0), "ship": { "city": "Oslo" }, "note": null },
+        ])
+        .await
+        .unwrap();
+    db.collection("many").insert_many((0..PAGE_SIZE + 5).map(|n| doc! { "_id": n })).await.unwrap();
+    db.run_command(doc! { "create": "paid_orders", "viewOn": "orders", "pipeline": [] }).await.unwrap();
+
+    let connection = Connection::open(&profile(serde_json::json!({ "uri": uri }))).await.unwrap();
+    let databases = connection.databases().await.unwrap();
+    let collections = connection.collections(&name).await.unwrap();
+    let page = connection.first_documents(&name, "orders").await.unwrap();
+    let many = connection.first_documents(&name, "many").await.unwrap();
+    db.drop().await.unwrap();
+
+    assert!(databases.contains(&name));
+    let mut found: Vec<_> =
+        collections.iter().map(|c| (c.name.as_str(), c.collection_type.as_str())).collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [("many", "collection"), ("orders", "collection"), ("paid_orders", "view"), ("system.views", "collection")]
+    );
+    // Columns in the order first seen; a field a document lacks stays blank.
+    assert_eq!(page.columns, ["_id", "total", "customer", "items", "paid", "at", "ship", "note"]);
+    assert_eq!(page.rows[0], ["64b7f0c2a1b2c3d4e5f60718", "12.5", "Ada", "[ 3 items ]", "", "", "", ""]);
+    assert_eq!(page.rows[1], ["2", "", "", "", "true", "1970-01-01T00:00:00Z", "{ 1 field }", "null"]);
+    assert_eq!(many.rows.len(), PAGE_SIZE as usize);
+}
+
+/// A window lets go of a connection on its own thread, outside tokio.
+#[test]
+fn a_connection_can_be_dropped_outside_the_runtime() {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else { return };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let connection =
+        runtime.block_on(Connection::open(&profile(serde_json::json!({ "uri": uri })))).unwrap();
+    drop(connection);
+}
+
+#[tokio::test]
+async fn a_refused_password_says_so() {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else { return };
+    let uri = uri.replacen("mongodb://", "mongodb://nobody:not-a-secret@", 1);
+    let error = refused(serde_json::json!({ "uri": uri })).await;
+    assert!(error.starts_with("The server refused the sign-in.\n"), "{error}");
+    assert!(!error.contains("not-a-secret"), "{error}");
+}
+
+/// The driver reads this as a server called "reader" at port 4242.
+#[tokio::test]
+async fn an_unescaped_password_is_not_quoted_as_a_port() {
+    let uri = "mongodb://reader:4242?appName=1@db.example.net/&serverSelectionTimeoutMS=300";
+    let error = refused(serde_json::json!({ "uri": uri })).await;
+    assert!(!error.contains("4242"), "{error}");
+}
