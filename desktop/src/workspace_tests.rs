@@ -140,6 +140,62 @@ async fn a_company_sign_in_waits_for_the_browser(cx: &mut TestAppContext) {
     assert!(label(cx, window, ("sign-in", 0usize)).is_none());
 }
 
+#[gpui_kit::test]
+async fn a_connection_can_be_tested_without_opening_it(cx: &mut TestAppContext) {
+    let idp = MockIdp::start();
+    let address = oidc_mongod(&idp.issuer(), false);
+    let uri = format!("mongodb://{address}/?authMechanism=MONGODB-OIDC");
+    let window = open(cx, &[&uri, "mongodb://127.0.0.1:1"]);
+
+    click(cx, window, ("test", 0usize)).await;
+    wait_for(cx, window, ("sign-in", 0usize)).await;
+    assert_eq!(
+        label(cx, window, ("test", 0usize)).unwrap(),
+        "Stop testing Server 0"
+    );
+    // Stopped, then started again.
+    click(cx, window, ("test", 0usize)).await;
+    assert!(label(cx, window, ("sign-in", 0usize)).is_none());
+    assert!(label(cx, window, ("test-steps", 0usize)).is_none());
+    click(cx, window, ("test", 0usize)).await;
+    wait_for(cx, window, ("sign-in", 0usize)).await;
+
+    let page = cx.opened_url().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(browse(&page));
+    wait_for_label(cx, window, ("test-steps", 0usize), "The test passed.").await;
+    assert_eq!(
+        label(cx, window, ("connect", 0usize)).unwrap(),
+        "Connect to Server 0"
+    );
+
+    click(cx, window, ("test", 1usize)).await;
+    let failed = "Reach the server failed. Could not connect to 127.0.0.1:1:";
+    wait_for_label(cx, window, ("test-steps", 1usize), failed).await;
+
+    // Connecting takes the result away.
+    click(cx, window, ("connect", 1usize)).await;
+    assert!(label(cx, window, ("test-steps", 1usize)).is_none());
+    assert!(label(cx, window, ("test", 1usize)).is_none());
+}
+
+/// Waits for an element whose label starts with `start`.
+async fn wait_for_label(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    id: impl Into<ElementId>,
+    start: &'static str,
+) {
+    let id = id.into();
+    cx.wait_for(window, Duration::from_secs(6), move |window, _| {
+        window
+            .try_find(id.clone())
+            .and_then(|found| found.label().map(|label| label.starts_with(start)))
+            .unwrap_or(false)
+    })
+    .await;
+}
+
 /// Needs a real server, named as in core/tests/connect.rs.
 #[gpui_kit::test]
 async fn a_server_can_be_browsed_to_its_documents(cx: &mut TestAppContext) {

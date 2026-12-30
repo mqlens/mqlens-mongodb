@@ -23,11 +23,13 @@ use gpui_kit::{
 };
 use mqlens_core::browse::CollectionInfo;
 use mqlens_core::connect::{Connection, PAGE_SIZE};
+use mqlens_core::connection_test::{PhaseUpdate, TestPhase, test_saved};
 use mqlens_core::oidc::{BrowserOpener, OidcError};
 use mqlens_core::profiles::{ConnectionMode, ConnectionProfile};
 use mqlens_core::summary::summarize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use tokio::sync::mpsc::unbounded_channel;
 
 pub struct Workspace {
     saved: Vec<Saved>,
@@ -42,21 +44,86 @@ struct Saved {
     profile: Arc<ConnectionProfile>,
     row: Row,
     link: Link,
+    test: Option<Test>,
 }
 
 enum Link {
     Closed(Option<SharedString>),
-    Opening(Opening),
+    Opening(Attempt),
     Open(Open),
 }
 
-/// Dropping this stops the attempt.
-struct Opening {
-    _connecting: Task<()>,
+/// Reaching a server, to open it or to test it. Dropping this stops it.
+struct Attempt {
+    _work: Task<()>,
     /// Sends the user to a company sign-in, when the server asks for one.
     browser: Task<()>,
     /// The sign-in page the browser was sent to.
     page: Option<SharedString>,
+}
+
+#[derive(Default)]
+struct Test {
+    running: Option<Attempt>,
+    steps: BTreeMap<TestPhase, Step>,
+}
+
+enum Step {
+    Running,
+    Passed,
+    Failed(SharedString),
+}
+
+impl Test {
+    fn step(&mut self, update: PhaseUpdate) {
+        let step = match (update.status.as_str(), update.message) {
+            ("ok", _) => Step::Passed,
+            ("fail", message) => Step::Failed(message.unwrap_or_default().into()),
+            _ => Step::Running,
+        };
+        self.steps.insert(update.phase, step);
+    }
+
+    fn end(&mut self, result: Result<(), String>) {
+        self.running = None;
+        let Err(error) = result else { return };
+        let explained = self.failure().is_some();
+        // The driver signs in while it waits for an answer, so a failed sign-in
+        // leaves that step unfinished.
+        self.steps
+            .retain(|_, step| !(explained && matches!(step, Step::Running)));
+        for step in self.steps.values_mut() {
+            if matches!(step, Step::Running) {
+                *step = Step::Failed(error.clone().into());
+            }
+        }
+    }
+
+    fn failure(&self) -> Option<(&TestPhase, &SharedString)> {
+        self.steps.iter().find_map(|(phase, step)| match step {
+            Step::Failed(error) => Some((phase, error)),
+            _ => None,
+        })
+    }
+
+    /// How it stands, as a screen reader says it.
+    fn label(&self) -> SharedString {
+        match self.failure() {
+            Some((phase, error)) => format!("{} failed. {error}", phase_name(phase)).into(),
+            None if self.running.is_some() => "Testing".into(),
+            None => "The test passed.".into(),
+        }
+    }
+}
+
+fn phase_name(phase: &TestPhase) -> &'static str {
+    match phase {
+        TestPhase::Parse => "Read the address",
+        TestPhase::Resolve => "Find the host",
+        TestPhase::Connect => "Reach the server",
+        TestPhase::Authenticate => "Sign in through the browser",
+        TestPhase::Ping => "Get an answer from MongoDB",
+    }
 }
 
 struct Open {
@@ -102,6 +169,22 @@ impl<'a> Node<'a> {
                 Node::Collection(ix, database, collection)
             }
             _ => Node::Other,
+        }
+    }
+}
+
+impl Saved {
+    fn attempt(&self) -> Option<&Attempt> {
+        match &self.link {
+            Link::Opening(attempt) => Some(attempt),
+            _ => self.test.as_ref()?.running.as_ref(),
+        }
+    }
+
+    fn attempt_mut(&mut self) -> Option<&mut Attempt> {
+        match &mut self.link {
+            Link::Opening(attempt) => Some(attempt),
+            _ => self.test.as_mut()?.running.as_mut(),
         }
     }
 }
@@ -189,6 +272,7 @@ impl Workspace {
                     row: Row::new(&profile),
                     profile: Arc::new(profile),
                     link: Link::Closed(None),
+                    test: None,
                 })
                 .collect(),
             tree,
@@ -207,34 +291,19 @@ impl Workspace {
 
     /// Connects, stops connecting, or disconnects.
     fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(saved) = self.saved.get_mut(ix) else {
-            return;
-        };
+        let saved = &mut self.saved[ix];
         if matches!(saved.link, Link::Closed(_)) {
             let profile = saved.profile.clone();
-            let (ask, mut asked) = tokio::sync::mpsc::unbounded_channel::<String>();
-            let browser: BrowserOpener = Arc::new(move |page| {
-                ask.send(page.to_string())
-                    .map_err(|_| OidcError::BrowserLaunchFailed)
-            });
+            let (browser, sent) = self.browser(ix, cx);
             let opened = engine::run(async move { Connection::open(&profile, browser).await });
-            saved.link = Link::Opening(Opening {
-                _connecting: cx.spawn(async move |this, cx| {
+            let saved = &mut self.saved[ix];
+            saved.test = None;
+            saved.link = Link::Opening(Attempt {
+                _work: cx.spawn(async move |this, cx| {
                     let opened = opened.await;
                     this.update(cx, |this, cx| this.opened(ix, opened, cx)).ok();
                 }),
-                browser: cx.spawn(async move |this, cx| {
-                    while let Some(page) = asked.recv().await {
-                        this.update(cx, |this, cx| {
-                            cx.open_url(&page);
-                            if let Link::Opening(opening) = &mut this.saved[ix].link {
-                                opening.page = Some(page.into());
-                                cx.notify();
-                            }
-                        })
-                        .ok();
-                    }
-                }),
+                browser: sent,
                 page: None,
             });
         } else {
@@ -247,6 +316,72 @@ impl Workspace {
             self.rebuild_tree(cx);
         }
         cx.notify();
+    }
+
+    /// Opens the page a company sign-in asks for, for as long as the task lives.
+    fn browser(&self, ix: usize, cx: &mut Context<Self>) -> (BrowserOpener, Task<()>) {
+        let (ask, mut asked) = unbounded_channel::<String>();
+        let sent = cx.spawn(async move |this, cx| {
+            while let Some(page) = asked.recv().await {
+                this.update(cx, |this, cx| {
+                    open_page(&page, cx);
+                    if let Some(attempt) = this.saved[ix].attempt_mut() {
+                        attempt.page = Some(page.into());
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        });
+        let browser = move |page: &str| {
+            ask.send(page.to_string())
+                .map_err(|_| OidcError::BrowserLaunchFailed)
+        };
+        (Arc::new(browser), sent)
+    }
+
+    /// Tests a closed connection, or stops testing it.
+    fn toggle_test(&mut self, ix: usize, cx: &mut Context<Self>) {
+        cx.notify();
+        let running = |test: Test| test.running.is_some();
+        if self.saved[ix].test.take().is_some_and(running) {
+            return;
+        }
+        let profile = self.saved[ix].profile.clone();
+        let (browser, sent) = self.browser(ix, cx);
+        let (tell, mut told) = unbounded_channel();
+        let tested = engine::run(async move {
+            let emit = move |update| drop(tell.send(update));
+            test_saved(&profile, browser, &emit).await
+        });
+        let work = cx.spawn(async move |this, cx| {
+            while let Some(update) = told.recv().await {
+                this.update(cx, |this, cx| {
+                    this.on_test(ix, cx, |test| test.step(update))
+                })
+                .ok();
+            }
+            let result = tested.await;
+            this.update(cx, |this, cx| this.on_test(ix, cx, |test| test.end(result)))
+                .ok();
+        });
+        let saved = &mut self.saved[ix];
+        saved.link = Link::Closed(None);
+        saved.test = Some(Test {
+            running: Some(Attempt {
+                _work: work,
+                browser: sent,
+                page: None,
+            }),
+            ..Test::default()
+        });
+    }
+
+    fn on_test(&mut self, ix: usize, cx: &mut Context<Self>, change: impl FnOnce(&mut Test)) {
+        if let Some(test) = &mut self.saved[ix].test {
+            change(test);
+            cx.notify();
+        }
     }
 
     fn opened(&mut self, ix: usize, opened: Result<Connection, String>, cx: &mut Context<Self>) {
@@ -584,6 +719,17 @@ impl<T> Load<T> {
     }
 }
 
+/// Opens a page in the user's browser. A scripted run can have the address
+/// written to a file instead, to follow it there.
+fn open_page(page: &str, cx: &App) {
+    #[cfg(feature = "driver")]
+    if let Some(file) = std::env::var_os("MQLENS_DRIVER_PAGE") {
+        std::fs::write(file, page).expect("the page's address can be written");
+        return;
+    }
+    cx.open_url(page);
+}
+
 fn panel(cx: &App) -> gpui_kit::Div {
     v_flex().h_full().rounded(px(12.)).bg(cx.theme().group_box)
 }
@@ -671,9 +817,11 @@ fn render_documents(showing: &Showing, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn render_sign_in(ix: usize, page: SharedString, cx: &App) -> AnyElement {
+fn render_sign_in(ix: usize, page: SharedString, cx: &App) -> impl IntoElement {
     let text = "Finish signing in in your browser.";
     h_flex()
+        .pl(px(42.))
+        .pb(px(10.))
         .gap(px(12.))
         .child(
             div()
@@ -689,9 +837,42 @@ fn render_sign_in(ix: usize, page: SharedString, cx: &App) -> AnyElement {
                 .link()
                 .small()
                 .label("Open browser again")
-                .on_click(move |_, _, cx| cx.open_url(&page)),
+                .on_click(move |_, _, cx| open_page(&page, cx)),
         )
-        .into_any_element()
+}
+
+fn render_test(ix: usize, test: &Test, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    v_flex()
+        .id(("test-steps", ix))
+        .role(Role::Status)
+        .aria_label(test.label())
+        .test_support()
+        .pl(px(42.))
+        .pb(px(10.))
+        .gap(px(4.))
+        .children(test.steps.iter().map(|(phase, step)| {
+            let icon = |name, color| Icon::new(name).with_size(px(14.)).text_color(color);
+            h_flex()
+                .items_start()
+                .gap(px(8.))
+                .child(div().w(px(14.)).pt(px(3.)).flex_none().child(match step {
+                    Step::Running => Spinner::new().small().into_any_element(),
+                    Step::Passed => icon(IconName::Check, theme.success).into_any_element(),
+                    Step::Failed(_) => icon(IconName::Close, danger_text()).into_any_element(),
+                }))
+                .child(div().w(px(210.)).flex_none().child(phase_name(phase)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(danger_text())
+                        .children(match step {
+                            Step::Failed(error) => Some(error.clone()),
+                            _ => None,
+                        }),
+                )
+        }))
 }
 
 fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoElement {
@@ -752,6 +933,25 @@ fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoEle
                         .child(safeguard)
                 })),
         )
+        .child(
+            div()
+                .w(px(64.))
+                .when(matches!(saved.link, Link::Closed(_)), |slot| {
+                    let (action, label) = match saved.attempt() {
+                        None => ("Test", format!("Test {}", row.name)),
+                        Some(_) => ("Stop", format!("Stop testing {}", row.name)),
+                    };
+                    slot.child(
+                        Button::new(("test", ix))
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .label(action)
+                            .accessibility_label(label)
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_test(ix, cx))),
+                    )
+                }),
+        )
         // Not the button's own spinner, which would stop it taking the click.
         .child(
             div()
@@ -770,12 +970,10 @@ fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoEle
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx))),
         );
     let note = match &saved.link {
-        Link::Closed(Some(error)) => Some(alert(("connect-error", ix), error).into_any_element()),
-        Link::Opening(Opening {
-            page: Some(page), ..
-        }) => Some(render_sign_in(ix, page.clone(), cx)),
+        Link::Closed(Some(error)) => Some(alert(("connect-error", ix), error)),
         _ => None,
     };
+    let page = saved.attempt().and_then(|attempt| attempt.page.clone());
     v_flex()
         .id(("connection", ix))
         .role(Role::ListItem)
@@ -787,6 +985,8 @@ fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoEle
         .hover(|style| style.bg(theme.list_hover))
         .child(line)
         .children(note.map(|note| div().pl(px(42.)).pb(px(10.)).child(note)))
+        .children(saved.test.as_ref().map(|test| render_test(ix, test, cx)))
+        .children(page.map(|page| render_sign_in(ix, page, cx)))
 }
 
 impl Render for Workspace {
