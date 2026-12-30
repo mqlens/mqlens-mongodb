@@ -98,6 +98,8 @@ pub struct Index {
     pub keys: String,
     pub properties: Vec<String>,
     pub hidden: bool,
+    /// Whether it does more than serve queries, such as keep duplicates out.
+    pub works_alone: bool,
     /// The whole of it, as the server lists it.
     pub text: String,
 }
@@ -142,6 +144,10 @@ impl Index {
             keys: keys_text(spec.get_document("key").unwrap_or(&empty), spec),
             properties,
             hidden: is_set(spec, "hidden"),
+            works_alone: name == "_id_"
+                || is_set(spec, "unique")
+                || is_set(spec, "prepareUnique")
+                || ttl_seconds(spec).is_some(),
             text: to_text(spec),
         }
     }
