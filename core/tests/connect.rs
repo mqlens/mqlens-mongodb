@@ -236,6 +236,12 @@ async fn an_untrusted_certificate_is_not_called_a_missing_server() {
     let server = MockIdp::start_tls("localhost", 0);
     let address = server.tls_addr().unwrap();
     let uri = format!("mongodb://{address}/?tls=true&serverSelectionTimeoutMS=500");
-    let error = refused(serde_json::json!({ "uri": uri })).await;
-    assert!(error.starts_with(&format!("The certificate of {address} is not trusted.\n")), "{error}");
+    let error = refused(serde_json::json!({ "uri": &uri })).await;
+    let untrusted = format!("The certificate of {address} is not trusted.\n");
+    assert!(error.starts_with(&untrusted), "{error}");
+
+    let steps = steps(&profile(serde_json::json!({ "uri": uri }))).await;
+    let (phase, _, message) = steps.last().unwrap();
+    assert_eq!(phase, &TestPhase::Ping);
+    assert!(message.as_ref().unwrap().starts_with(&untrusted), "{message:?}");
 }

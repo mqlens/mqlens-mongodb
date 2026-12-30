@@ -1,6 +1,6 @@
 //! Testing a connection step by step, so a failure says how far it got.
 
-use crate::connect::{in_words, SignIn, UNREADABLE_HOSTS};
+use crate::connect::{in_words, SignIn, UNREADABLE_HOSTS, untrusted};
 use crate::oidc::BrowserOpener;
 use crate::profiles::{ConnectionProfile, OidcProfileConfig};
 use crate::summary::summarize;
@@ -62,10 +62,12 @@ pub async fn test_saved(
     browser: BrowserOpener,
     emit: &(dyn Fn(PhaseUpdate) + Send + Sync),
 ) -> Result<(), String> {
-    if summarize(profile).hosts.is_empty() {
+    let hosts = summarize(profile).hosts;
+    if hosts.is_empty() {
         emit(PhaseUpdate::fail(TestPhase::Parse, UNREADABLE_HOSTS.into()));
         return Err(UNREADABLE_HOSTS.into());
     }
+    let in_words = |error: String| untrusted(&hosts, &error).unwrap_or_else(|| in_words(error));
     let emit = |update: PhaseUpdate| emit(PhaseUpdate { message: update.message.map(in_words), ..update });
     let sessions = crate::oidc_login::OidcSessions::default();
     let login = crate::oidc_login::HumanLogin::interactive(profile.oidc.as_ref(), None, browser);

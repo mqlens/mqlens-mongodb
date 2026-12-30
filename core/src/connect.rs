@@ -130,16 +130,22 @@ pub(crate) fn in_words(error: String) -> String {
 /// The driver names the host it tried, which may then be part of a password.
 pub(crate) const UNREADABLE_HOSTS: &str = "The server could not be reached. If the password has special characters, they must be percent-encoded in the address.";
 
+/// The driver reports an untrusted certificate as no server at all.
+pub(crate) fn untrusted(hosts: &str, said: &str) -> Option<String> {
+    let untrusted = said.contains("invalid peer certificate");
+    untrusted.then(|| format!("The certificate of {hosts} is not trusted.\n{said}"))
+}
+
 /// Why a server could not be used: what happened, then what the driver said.
 fn why_not(error: &Error, hosts: &str) -> String {
     if hosts.is_empty() {
         return UNREADABLE_HOSTS.into();
     }
     let said = error.kind.to_string();
+    if let Some(untrusted) = untrusted(hosts, &said) {
+        return untrusted;
+    }
     let what = match *error.kind {
-        ErrorKind::ServerSelection { .. } if said.contains("invalid peer certificate") => {
-            format!("The certificate of {hosts} is not trusted.")
-        }
         ErrorKind::ServerSelection { .. } => format!("No server answered at {hosts}."),
         ErrorKind::Authentication { .. } => "The server refused the sign-in.".to_string(),
         _ => format!("{hosts} did not accept the connection."),
