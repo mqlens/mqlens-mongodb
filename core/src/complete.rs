@@ -1,6 +1,6 @@
 //! What to offer while a query or a document is typed.
 
-use crate::query_text::name_text;
+use crate::query_text::{name_text, quoted};
 use crate::tree::kind;
 use mongodb::bson::{Bson, Document};
 use std::collections::BTreeMap;
@@ -24,6 +24,7 @@ pub struct Fields(BTreeMap<String, &'static str>);
 
 /// Documents keyed by value would fill the list with names of no use.
 const MOST_FIELDS: usize = 1000;
+const LONGEST_PATH: usize = 200;
 
 impl Fields {
     pub fn learn(&mut self, document: &Document) {
@@ -34,6 +35,9 @@ impl Fields {
         for (name, value) in document {
             if self.0.len() >= MOST_FIELDS {
                 return;
+            }
+            if parent.len() + name.len() > LONGEST_PATH {
+                continue;
             }
             let path = format!("{parent}{name}");
             let below = format!("{path}.");
@@ -242,8 +246,12 @@ impl Spot<'_> {
         let goes_on = closed || after.trim_start().starts_with(':');
         let end = |value: &str| if goes_on { String::new() } else { format!(": {value}") };
         let written = |name: &str| match self.quote {
-            Some(_) if closed => escape(name),
-            Some(quote) => escape(&format!("{name}{quote}")),
+            // Someone else wrote the name, and it must not end the text.
+            Some(quote) => {
+                let name = quoted(name);
+                let name = name[1..name.len() - 1].replace('\'', "\\'");
+                escape(&if closed { name } else { format!("{name}{quote}") })
+            }
             None => escape(&name_text(name)),
         };
 

@@ -682,7 +682,7 @@ fn line(value: &Bson, room: usize) -> Option<String> {
     Some(text)
 }
 
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     serde_json::Value::from(text).to_string()
 }
 

@@ -97,3 +97,32 @@ fn nothing_gets_in_the_way() {
     // Brackets in text do not count, and an escaped quote does not end it.
     assert_eq!(labels(Filter, r#"{ a: "}\"{", pa|"#), ["paid"]);
 }
+
+/// A name is written by whoever wrote the document, and must stay one.
+#[test]
+fn a_name_cannot_end_the_text_it_is_in() {
+    let name = "pay\"'\\\n$1}: 1, x";
+    let mut fields = Fields::default();
+    fields.learn(&doc! { name: 1 });
+    for (before, after) in [("{ pay", ""), ("{ \"pay", ""), ("{ \"pay", "\": 1 }"), ("{ 'pay", ""), ("{ 'pay", "': 1 }")] {
+        let found = suggest(Place::Filter, before, after, &fields);
+        let insert = &found.items[0].insert;
+        // As the editor reads a snippet.
+        let (mut taken, mut chars) = (String::new(), insert.chars());
+        while let Some(c) = chars.next() {
+            taken.push(if c == '\\' { chars.next().unwrap() } else { c });
+            assert!(c != '$', "{insert}");
+        }
+        let end = if after.is_empty() { "1 }" } else { after };
+        let text = format!("{}{taken}{end}", &before[..before.len() - found.replaces]);
+        assert_eq!(mqlens_core::query_text::parse(&text), Ok(doc! { name: 1 }), "{text}");
+    }
+}
+
+#[test]
+fn long_names_are_not_kept() {
+    let mut fields = Fields::default();
+    fields.learn(&doc! { "pa".repeat(1000): { "below": 1 }, "part": 1 });
+    let found = suggest(Place::Filter, "pa", "", &fields);
+    assert_eq!(found.items.iter().map(|item| &item.label).collect::<Vec<_>>(), ["part"]);
+}
