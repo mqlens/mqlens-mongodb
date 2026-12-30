@@ -50,3 +50,16 @@ fn the_sign_in_follows_the_mechanism() {
         assert_eq!(summary(&format!("mongodb://a:1/?authMechanism={mechanism}")).sign_in, label);
     }
 }
+
+#[test]
+fn an_unescaped_question_mark_in_a_password_shows_no_host() {
+    // Nothing tells where such credentials end, so no part may be shown.
+    for uri in [
+        "mongodb://reader:pa?ss@db.example.net/",
+        "mongodb://reader@corp:pa?ss@db.example.net/",
+        "mongodb+srv://reader:pa?authMechanism=ss@db.example.net/",
+    ] {
+        let s = summary(uri);
+        assert_eq!((s.hosts.as_str(), s.sign_in.as_str()), ("", "Password"), "{uri}");
+    }
+}

@@ -132,6 +132,9 @@ jobs:
         # produced by buf, not written here, and most of it is client methods a
         # given build never calls.
         run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only --fail-under-lines 70 --ignore-filename-regex 'src-tauri/src/((lib|main)\.rs|server/pb/)'
+      # The vault and the durable writer live in core/, and the writer has a Unix path.
+      - name: Shared engine tests
+        run: cargo test --locked --manifest-path core/Cargo.toml
       - name: Stop the MONGODB-OIDC Percona fixture
         if: always()
         run: bash scripts/oidc-percona-fixture.sh stop
