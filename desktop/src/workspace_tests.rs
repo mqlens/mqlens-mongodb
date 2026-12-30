@@ -1,7 +1,8 @@
 use crate::workspace::Workspace;
 use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, ElementId, Role, TestAppContext, Window, base::Root, px, size,
+    AnyWindowHandle, AppContext as _, ElementId, Role, TestAppContext, VisualTestContext, Window,
+    base::Root, px, size,
 };
 use mongodb::bson::{Document, doc};
 use mqlens_core::oidc::mock_idp::MockIdp;
@@ -17,7 +18,10 @@ fn open(cx: &mut TestAppContext, uris: &[&str]) -> AnyWindowHandle {
         .iter()
         .enumerate()
         .map(|(ix, uri)| {
-            let json = serde_json::json!({ "id": ix.to_string(), "name": format!("Server {ix}"), "uri": uri });
+            let mode = if ix == 1 { "read_only" } else { "normal" };
+            let json = serde_json::json!({
+                "id": ix.to_string(), "name": format!("Server {ix}"), "uri": uri, "connection_mode": mode,
+            });
             serde_json::from_value(json).unwrap()
         })
         .collect();
@@ -413,6 +417,182 @@ async fn documents_can_be_searched_and_paged_through(cx: &mut TestAppContext) {
     wait_for_json(cx, window, "{\n  _id: 8,\n  even: true,\n  name: \"n8\"\n}").await;
     click(cx, window, "view-table").await;
     assert_eq!(first_row(cx, window), "8, true, n8");
+
+    runtime.block_on(async { db.drop().await }).unwrap();
+}
+
+fn document(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<String> {
+    look(cx, window, |window| {
+        let editor = window.try_find_by_label("Document")?;
+        Some(editor.value()?.to_string())
+    })
+}
+
+async fn wait_for_document(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    text: Option<&'static str>,
+) {
+    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+        let editor = window.try_find_by_label("Document");
+        editor.as_ref().and_then(|editor| editor.value()) == text
+    })
+    .await;
+}
+
+fn write_document(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("document", cx);
+        window.press("secondary-a", cx);
+        window.input(text, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn a_document_can_be_changed_added_and_deleted(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_edit_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let db = mongodb::Client::with_uri_str(&uri)
+            .await
+            .unwrap()
+            .database(&name);
+        let people = [
+            doc! { "_id": 1, "name": "Ada" },
+            doc! { "_id": 2, "name": "Bo" },
+        ];
+        db.collection("people").insert_many(people).await.unwrap();
+        db.collection("other")
+            .insert_one(doc! { "_id": 9 })
+            .await
+            .unwrap();
+        db.run_command(doc! { "create": "everyone", "viewOn": "people", "pipeline": [] })
+            .await
+            .unwrap();
+        db
+    });
+    let stored = |id: i32| {
+        let people = db.collection::<Document>("people");
+        runtime.block_on(async { people.find_one(doc! { "_id": id }).await.unwrap() })
+    };
+    let window = open(cx, &[&uri, &uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    let database = format!("0/{name}");
+    click(cx, window, database.clone()).await;
+    let people = format!("{database}/Collections/people");
+    click(cx, window, people.clone()).await;
+    wait_for_summary(cx, window, "Showing 1 to 2 of 2").await;
+
+    // A row opens in full, though the table shows a part.
+    fill(cx, window, "fields", "{ _id: 1 }").await;
+    press(cx, window, "enter");
+    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+        window
+            .find_all_by_role(Role::Row)
+            .iter()
+            .any(|row| row.label() == Some("1"))
+    })
+    .await;
+    click(cx, window, ("row", 0usize)).await;
+    wait_for_document(cx, window, Some("{\n  _id: 1,\n  name: \"Ada\"\n}")).await;
+
+    // A mistake keeps what was typed.
+    write_document(cx, window, "{ _id: 1, name: }");
+    click(cx, window, "save").await;
+    wait_for(cx, window, "document-error").await;
+    assert_eq!(
+        label(cx, window, "document-error").unwrap(),
+        "Line 1, column 17: a value is missing here."
+    );
+    write_document(cx, window, "{ _id: 1, name: 'Ada Lund' }");
+
+    // Going elsewhere asks first, and can be called off.
+    click(cx, window, format!("{database}/Collections/other")).await;
+    click(cx, window, "cancel").await;
+    assert_eq!(
+        document(cx, window).unwrap(),
+        "{ _id: 1, name: 'Ada Lund' }"
+    );
+    click(cx, window, ("row", 1usize)).await;
+    click(cx, window, "cancel").await;
+    click(cx, window, "show-connections").await;
+    click(cx, window, "cancel").await;
+    assert!(!VisualTestContext::from_window(window, cx).simulate_close());
+    click(cx, window, "cancel").await;
+    assert_eq!(
+        document(cx, window).unwrap(),
+        "{ _id: 1, name: 'Ada Lund' }"
+    );
+
+    click(cx, window, "save").await;
+    wait_for_document(cx, window, None).await;
+    assert_eq!(stored(1), Some(doc! { "_id": 1, "name": "Ada Lund" }));
+
+    // Or gives up the change.
+    click(cx, window, ("row", 1usize)).await;
+    wait_for_document(cx, window, Some("{\n  _id: 2,\n  name: \"Bo\"\n}")).await;
+    write_document(cx, window, "{ _id: 2 }");
+    click(cx, window, "close-document").await;
+    click(cx, window, "ok").await;
+    wait_for_document(cx, window, None).await;
+    assert_eq!(stored(2), Some(doc! { "_id": 2, "name": "Bo" }));
+
+    click(cx, window, "insert").await;
+    write_document(cx, window, "{ _id: 3, name: 'Chen' }");
+    press(cx, window, "secondary-enter");
+    wait_for_summary(cx, window, "Showing 1 to 3 of 3").await;
+    assert_eq!(stored(3), Some(doc! { "_id": 3, "name": "Chen" }));
+
+    // Deleting asks, and nothing else goes.
+    click(cx, window, ("row", 1usize)).await;
+    click(cx, window, "delete").await;
+    click(cx, window, "cancel").await;
+    assert!(stored(2).is_some());
+    click(cx, window, "delete").await;
+    click(cx, window, "ok").await;
+    wait_for_summary(cx, window, "Showing 1 to 2 of 2").await;
+    assert_eq!(
+        (stored(1).is_some(), stored(2), stored(3).is_some()),
+        (true, None, true)
+    );
+
+    // A view, and a read-only connection, can only be looked at.
+    let only_shown = |cx: &mut TestAppContext| {
+        look(cx, window, |window| {
+            ["insert", "save", "delete"]
+                .iter()
+                .all(|id| window.try_find(*id).is_none())
+        })
+    };
+    click(cx, window, format!("{database}/Views")).await;
+    click(cx, window, format!("{database}/Views/everyone")).await;
+    wait_for_summary(cx, window, "Showing 1 to 2 of 2").await;
+    click(cx, window, ("row", 0usize)).await;
+    wait_for_document(cx, window, Some("{\n  _id: 1,\n  name: \"Ada Lund\"\n}")).await;
+    assert!(only_shown(cx));
+
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 0usize)).await;
+    click(cx, window, ("connect", 1usize)).await;
+    let database = format!("1/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/people")).await;
+    wait_for_summary(cx, window, "Showing 1 to 2 of 2").await;
+    wait_for(cx, window, "writes-blocked").await;
+    click(cx, window, ("row", 0usize)).await;
+    wait_for_document(cx, window, Some("{\n  _id: 1,\n  name: \"Ada Lund\"\n}")).await;
+    assert!(only_shown(cx));
+    write_document(cx, window, "{}");
+    assert_eq!(
+        document(cx, window).unwrap(),
+        "{\n  _id: 1,\n  name: \"Ada Lund\"\n}"
+    );
 
     runtime.block_on(async { db.drop().await }).unwrap();
 }

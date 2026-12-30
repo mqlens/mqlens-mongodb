@@ -2,10 +2,12 @@
 //! documents of those that are open.
 
 use crate::collection::CollectionView;
+use crate::document::{Place, unless_unsaved};
 use crate::engine;
 use crate::theme::danger_text;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -263,6 +265,11 @@ impl Workspace {
                 }
             }),
         ];
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.may_close(window, cx))
+                .unwrap_or(true)
+        });
         Self {
             saved: profiles
                 .into_iter()
@@ -461,9 +468,9 @@ impl Workspace {
 
     /// Opens a collection, if `id` is one.
     fn show(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
-        let Node::Collection(ix, database, collection) = Node::parse(&id) else {
+        if !matches!(Node::parse(&id), Node::Collection(..)) {
             return;
-        };
+        }
         if self
             .showing
             .as_ref()
@@ -471,13 +478,63 @@ impl Workspace {
         {
             return;
         }
-        let Some(open) = self.open_mut(ix) else {
-            return;
-        };
-        let connection = open.connection.clone();
-        let view = cx.new(|cx| CollectionView::new(connection, database, collection, window, cx));
-        self.showing = Some(Showing { node: id, view });
-        cx.notify();
+        if self.is_unsaved(cx) {
+            self.select_shown(cx);
+        }
+        self.leave(window, cx, move |this, window, cx| {
+            let Node::Collection(ix, database, collection) = Node::parse(&id) else {
+                return;
+            };
+            let Some(open) = this.open_mut(ix) else {
+                return;
+            };
+            let place = Place {
+                writable: !open.connection.is_read_only() && !id.contains("/Views/"),
+                connection: open.connection.clone(),
+                database: database.into(),
+                collection: collection.into(),
+            };
+            let view = cx.new(|cx| CollectionView::new(place, window, cx));
+            let node = id.clone();
+            this.showing = Some(Showing { node, view });
+            this.select_shown(cx);
+            cx.notify();
+        });
+    }
+
+    /// Whether the window can go now. If not, the user is asked, and it closes
+    /// when they agree.
+    pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let unsaved = self.is_unsaved(cx);
+        if unsaved && !window.has_active_dialog(cx) {
+            self.leave(window, cx, |_, window, _| window.remove_window());
+        }
+        !unsaved
+    }
+
+    fn is_unsaved(&self, cx: &App) -> bool {
+        let showing = self.showing.as_ref();
+        showing.is_some_and(|showing| showing.view.read(cx).is_unsaved(cx))
+    }
+
+    /// Goes on with `then`, which leaves the collection on show.
+    fn leave(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let unsaved = self.is_unsaved(cx);
+        unless_unsaved(self, unsaved, window, cx, then);
+    }
+
+    /// Selects the collection on show in the tree.
+    fn select_shown(&self, cx: &mut Context<Self>) {
+        let node = self.showing.as_ref().map(|showing| showing.node.clone());
+        self.tree.update(cx, |tree, cx| {
+            let ix = node.and_then(|node| tree.index_of(&node));
+            tree.set_selected_index(ix, cx);
+        });
     }
 
     fn rebuild_tree(&mut self, cx: &mut Context<Self>) {
@@ -570,11 +627,12 @@ impl Workspace {
                     .m(px(8.))
                     .icon(IconName::Server)
                     .label("All connections")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.showing = None;
-                        this.tree
-                            .update(cx, |tree, cx| tree.set_selected_index(None, cx));
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.leave(window, cx, |this, _, cx| {
+                            this.showing = None;
+                            this.select_shown(cx);
+                            cx.notify();
+                        });
                     })),
             )
             .child(div().flex_1().min_h_0().px(px(6.)).pb(px(6.)).child(tree(

@@ -1,16 +1,17 @@
 //! One collection: a query, and a page of the documents it finds.
 
+use crate::document::{DocumentEvent, DocumentView, Place, unless_unsaved};
 use crate::documents::Documents;
 use crate::engine;
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Editor, EditorState, Input, InputEvent, InputState},
-    table::{DataTable, TableState},
+    table::{DataTable, TableEvent, TableState},
     v_flex,
 };
 use gpui_kit::prelude::*;
@@ -18,14 +19,12 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, Role, SharedString, Subscription, Task, Window,
     div, px,
 };
-use mqlens_core::connect::{Connection, Find, PAGE_SIZE};
+use mqlens_core::connect::{Find, PAGE_SIZE};
+use mqlens_core::edit::Opened;
 use mqlens_core::query_text::{Document, to_text};
-use std::sync::Arc;
 
 pub struct CollectionView {
-    connection: Arc<Connection>,
-    database: String,
-    collection: String,
+    place: Place,
     filter: Entity<InputState>,
     sort: Entity<InputState>,
     fields: Entity<InputState>,
@@ -37,6 +36,9 @@ pub struct CollectionView {
     count: Option<u64>,
     as_json: bool,
     running: Option<Task<()>>,
+    /// The document beside the results.
+    document: Option<Entity<DocumentView>>,
+    _opening: Task<()>,
     _counting: Task<()>,
     _enter: [Subscription; 3],
 }
@@ -46,18 +48,13 @@ struct Page {
     more: bool,
     table: Entity<TableState<Documents>>,
     documents: Vec<Document>,
+    _select: Subscription,
     /// Written when first looked at.
     json: Option<Entity<EditorState>>,
 }
 
 impl CollectionView {
-    pub fn new(
-        connection: Arc<Connection>,
-        database: &str,
-        collection: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(place: Place, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut input = |placeholder: &'static str| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
@@ -72,9 +69,7 @@ impl CollectionView {
             })
         });
         let mut this = Self {
-            connection,
-            database: database.into(),
-            collection: collection.into(),
+            place,
             filter,
             sort,
             fields,
@@ -84,6 +79,8 @@ impl CollectionView {
             count: None,
             as_json: false,
             running: None,
+            document: None,
+            _opening: Task::ready(()),
             _counting: Task::ready(()),
             _enter: enter,
         };
@@ -112,11 +109,17 @@ impl CollectionView {
     }
 
     fn start_count(&mut self, cx: &mut Context<Self>) {
-        let connection = self.connection.clone();
-        let (database, collection) = (self.database.clone(), self.collection.clone());
+        let place = self.place.clone();
         let query = self.query.clone();
-        let count =
-            engine::run(async move { connection.count(&database, &collection, &query).await });
+        let count = engine::run(async move {
+            let Place {
+                connection,
+                database,
+                collection,
+                ..
+            } = &place;
+            connection.count(database, collection, &query).await
+        });
         self.count = None;
         self._counting = cx.spawn(async move |this, cx| {
             // Without a count the pages still work, so a failure says nothing.
@@ -130,11 +133,17 @@ impl CollectionView {
     }
 
     fn read(&mut self, skip: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let connection = self.connection.clone();
-        let (database, collection) = (self.database.clone(), self.collection.clone());
+        let place = self.place.clone();
         let query = self.query.clone();
-        let read =
-            engine::run(async move { connection.find(&database, &collection, &query, skip).await });
+        let read = engine::run(async move {
+            let Place {
+                connection,
+                database,
+                collection,
+                ..
+            } = &place;
+            connection.find(database, collection, &query, skip).await
+        });
         self.error = None;
         self.running = Some(cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
@@ -144,13 +153,22 @@ impl CollectionView {
                 match read {
                     Ok(mut page) => {
                         let documents = std::mem::take(&mut page.documents);
+                        let more = page.more;
+                        let table = cx.new(|cx| {
+                            TableState::new(Documents::new(page), window, cx).sortable(false)
+                        });
+                        let select =
+                            cx.subscribe_in(&table, window, |this, _, event, window, cx| {
+                                if let TableEvent::SelectRow(row) = event {
+                                    this.open_row(*row, window, cx);
+                                }
+                            });
                         this.page = Some(Page {
                             skip,
-                            more: page.more,
+                            more,
                             documents,
-                            table: cx.new(|cx| {
-                                TableState::new(Documents::new(page), window, cx).sortable(false)
-                            }),
+                            table,
+                            _select: select,
                             json: None,
                         });
                         this.write_json(window, cx);
@@ -174,6 +192,75 @@ impl CollectionView {
                     .default_value(texts.join("\n"))
             }));
         }
+    }
+
+    pub fn is_unsaved(&self, cx: &App) -> bool {
+        let document = self.document.as_ref();
+        document.is_some_and(|document| document.read(cx).is_changed(cx))
+    }
+
+    fn open_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = self.is_unsaved(cx);
+        unless_unsaved(self, unsaved, window, cx, move |this, window, cx| {
+            let Some(row) = this.page.as_ref().and_then(|page| page.documents.get(row)) else {
+                return;
+            };
+            let (place, query, row) = (this.place.clone(), this.query.clone(), row.clone());
+            let opened = engine::run(async move {
+                let Place {
+                    connection,
+                    database,
+                    collection,
+                    ..
+                } = &place;
+                connection
+                    .open_document(database, collection, &query, &row)
+                    .await
+            });
+            this._opening = cx.spawn_in(window, async move |this, cx| {
+                let opened = opened.await;
+                this.update_in(cx, |this, window, cx| match opened {
+                    Ok(opened) => this.show_document(Some(opened), window, cx),
+                    Err(error) => {
+                        this.document = None;
+                        this.error = Some(error.into());
+                        cx.notify();
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+
+    fn insert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = self.is_unsaved(cx);
+        unless_unsaved(self, unsaved, window, cx, |this, window, cx| {
+            this.show_document(None, window, cx)
+        });
+    }
+
+    fn show_document(
+        &mut self,
+        opened: Option<Opened>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let place = self.place.clone();
+        let document = cx.new(|cx| DocumentView::new(place, opened, window, cx));
+        cx.subscribe_in(&document, window, |this, _, event, window, cx| {
+            this.document = None;
+            if matches!(event, DocumentEvent::Written) {
+                let skip = this.page.as_ref().map_or(0, |page| page.skip);
+                this.start_count(cx);
+                this.read(skip, window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        self.error = None;
+        self._opening = Task::ready(());
+        self.document = Some(document);
+        cx.notify();
     }
 
     fn summary(&self) -> SharedString {
@@ -280,6 +367,33 @@ impl CollectionView {
             .child(view("view-json", "JSON", IconName::Braces, true))
     }
 
+    fn render_writes(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.place.connection.is_read_only() {
+            let text = "Writes are blocked";
+            return Some(
+                h_flex()
+                    .id("writes-blocked")
+                    .role(Role::Status)
+                    .aria_label(text)
+                    .test_support()
+                    .gap(px(6.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(Icon::new(IconName::Lock).small())
+                    .child(text)
+                    .into_any_element(),
+            );
+        }
+        self.place.writable.then(|| {
+            Button::new("insert")
+                .outline()
+                .small()
+                .icon(IconName::Plus)
+                .label("Insert")
+                .on_click(cx.listener(|this, _, window, cx| this.insert(window, cx)))
+                .into_any_element()
+        })
+    }
+
     fn render_page(&self, page: &Page, cx: &App) -> AnyElement {
         let body = match &page.json {
             Some(json) if self.as_json => Editor::new(json)
@@ -296,10 +410,7 @@ impl CollectionView {
         div()
             .id("documents")
             .role(Role::Group)
-            .aria_label(format!(
-                "Documents in {}.{}",
-                self.database, self.collection
-            ))
+            .aria_label(format!("Documents in {}", self.place))
             .test_support()
             .size_full()
             .child(body)
@@ -360,18 +471,27 @@ impl CollectionView {
 
 impl Render for CollectionView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = format!("{}.{}", self.database, self.collection);
+        let name = self.place.to_string();
         let page = self.page.as_ref().map(|page| self.render_page(page, cx));
-        panel(cx)
-            .size_full()
+        let results = panel(cx)
+            .flex_1()
+            .min_w_0()
             .child(
-                bar(cx)
-                    .justify_between()
-                    .child(title(name))
-                    .child(self.render_views(cx)),
+                bar(cx).justify_between().child(title(name)).child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(12.))
+                        .child(self.render_views(cx))
+                        .children(self.render_writes(cx)),
+                ),
             )
             .child(self.render_query(cx))
             .child(div().flex_1().min_h_0().children(page))
-            .child(self.render_footer(cx))
+            .child(self.render_footer(cx));
+        h_flex().size_full().gap(px(8.)).child(results).children(
+            self.document
+                .clone()
+                .map(|document| div().w(px(420.)).flex_none().h_full().child(document)),
+        )
     }
 }

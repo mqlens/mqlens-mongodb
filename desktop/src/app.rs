@@ -229,7 +229,22 @@ impl Render for MqLens {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(TitleBar::new().child(div().font_weight(FontWeight::MEDIUM).child("MQLens")))
+            .child(
+                TitleBar::new()
+                    .child(div().font_weight(FontWeight::MEDIUM).child("MQLens"))
+                    // Linux closes the window here without asking anyone.
+                    .on_close_window(cx.listener(|this, _, window, cx| {
+                        let may_close = match &this.screen {
+                            Screen::Unlocked(workspace) => {
+                                workspace.update(cx, |this, cx| this.may_close(window, cx))
+                            }
+                            _ => true,
+                        };
+                        if may_close {
+                            window.remove_window();
+                        }
+                    })),
+            )
             .child(
                 h_flex()
                     .flex_1()
@@ -246,7 +261,7 @@ impl Render for MqLens {
                     .text_size(px(11.5))
                     .text_color(cx.theme().muted_foreground)
                     .child(status)
-                    .child("MQLens 1.5 preview, read-only"),
+                    .child("MQLens 1.5 preview"),
             )
     }
 }

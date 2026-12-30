@@ -5,6 +5,7 @@ mod app;
 #[cfg(test)]
 mod app_tests;
 mod collection;
+mod document;
 mod documents;
 mod engine;
 mod theme;
