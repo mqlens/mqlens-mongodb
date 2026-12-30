@@ -40,7 +40,7 @@ fn field(name: String, value: &Bson) -> Field {
     Field { name, value: cell(value), kind: kind(value), nested }
 }
 
-fn kind(value: &Bson) -> &'static str {
+pub(crate) fn kind(value: &Bson) -> &'static str {
     match value {
         Bson::String(_) => "String",
         Bson::ObjectId(_) => "ObjectId",

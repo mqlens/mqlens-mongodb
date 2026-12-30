@@ -686,7 +686,7 @@ fn quoted(text: &str) -> String {
     serde_json::Value::from(text).to_string()
 }
 
-fn name_text(name: &str) -> String {
+pub(crate) fn name_text(name: &str) -> String {
     let plain = name.chars().all(in_name) && !name.is_empty();
     if plain {
         name.to_string()
