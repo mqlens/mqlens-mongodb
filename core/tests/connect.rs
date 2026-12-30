@@ -1,6 +1,10 @@
 use mongodb::bson::{doc, oid::ObjectId, DateTime};
 use mqlens_core::connect::{Connection, PAGE_SIZE};
+use mqlens_core::oidc::mock_idp::MockIdp;
+use mqlens_core::oidc::test_support::{oidc_mongod, recording_opener, simulating_opener};
+use mqlens_core::oidc_login::no_browser_opener;
 use mqlens_core::profiles::ConnectionProfile;
+use std::time::Duration;
 
 fn profile(value: serde_json::Value) -> ConnectionProfile {
     let mut base = serde_json::json!({ "id": "x", "name": "x" });
@@ -9,7 +13,7 @@ fn profile(value: serde_json::Value) -> ConnectionProfile {
 }
 
 async fn refused(value: serde_json::Value) -> String {
-    Connection::open(&profile(value)).await.err().expect("the connection is refused")
+    Connection::open(&profile(value), no_browser_opener()).await.err().expect("the connection is refused")
 }
 
 #[tokio::test]
@@ -23,13 +27,77 @@ async fn an_unreachable_server_is_an_error_without_the_password() {
     assert!(!error.contains("not-a-secret"), "{error}");
 }
 
+fn company_sign_in(address: &str) -> ConnectionProfile {
+    profile(serde_json::json!({ "uri": format!("mongodb://{address}/?authMechanism=MONGODB-OIDC") }))
+}
+
 #[tokio::test]
-async fn a_company_sign_in_is_refused_before_anything_opens() {
+async fn a_company_sign_in_goes_through_the_browser() {
+    let idp = MockIdp::start();
+    let server = company_sign_in(&oidc_mongod(&idp.issuer(), false));
+    let (browser, opened) = simulating_opener();
+    let connection = Connection::open(&server, browser).await.unwrap();
+    assert_eq!(connection.databases().await.unwrap(), ["shop"]);
+    assert_eq!(opened.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_sign_in_says_why_in_words() {
+    let idp = MockIdp::start();
+    let server = company_sign_in(&oidc_mongod(&idp.issuer(), true));
+    let error = Connection::open(&server, simulating_opener().0).await.err().unwrap();
+    assert_eq!(error, "MongoDB rejected the login token. Confirm your account has access to this deployment.");
+
+    let error = Connection::open(&server, no_browser_opener()).await.err().unwrap();
+    assert_eq!(error, "MQLens could not open your system browser. Set a default browser, then try again.");
+}
+
+/// Otherwise the next sign-in finds the one registered port taken.
+#[tokio::test]
+async fn giving_up_on_a_sign_in_stops_waiting_for_the_browser() {
+    let idp = MockIdp::start();
+    let server = company_sign_in(&oidc_mongod(&idp.issuer(), false));
+    let (browser, opened) = recording_opener();
+    let opening = tokio::spawn(async move { Connection::open(&server, browser).await.is_ok() });
+    let url = loop {
+        if let Some(url) = opened.lock().unwrap().first() {
+            break url.clone();
+        }
+        assert!(!opening.is_finished(), "the browser never opened");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let port = url.split("localhost%3A").nth(1).unwrap().split('%').next().unwrap();
+    let listening = || std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok();
+    assert!(listening());
+
+    opening.abort();
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if !listening() {
+            return;
+        }
+    }
+    panic!("still waiting for the browser two seconds after giving up");
+}
+
+/// A tunnel hides the real host from the driver, whose own check would pass.
+#[tokio::test]
+async fn a_company_sign_in_checks_the_host_before_tunnelling() {
     let error = refused(serde_json::json!({
-        "uri": "mongodb://127.0.0.1:1/?authMechanism=MONGODB-OIDC"
+        "uri": "mongodb://db.internal:27017/?authMechanism=MONGODB-OIDC",
+        "ssh": { "enabled": true, "host": "127.0.0.1", "port": 1, "user": "ops", "auth": { "type": "agent" } }
     }))
     .await;
-    assert_eq!(error, "MQLens 1.5 cannot sign in with OIDC yet. Use the current app for this connection.");
+    assert!(error.starts_with("This MongoDB host is not in the allowed hosts for OIDC."), "{error}");
+}
+
+#[tokio::test]
+async fn a_company_sign_in_through_a_proxy_needs_tls() {
+    let error = refused(serde_json::json!({
+        "uri": "mongodb://127.0.0.1:1/?authMechanism=MONGODB-OIDC&proxyHost=127.0.0.1"
+    }))
+    .await;
+    assert!(error.starts_with("An OIDC login through a SOCKS5 proxy needs TLS"), "{error}");
 }
 
 #[tokio::test]
@@ -60,7 +128,7 @@ async fn a_real_server_can_be_browsed() {
     db.collection("many").insert_many((0..PAGE_SIZE + 5).map(|n| doc! { "_id": n })).await.unwrap();
     db.run_command(doc! { "create": "paid_orders", "viewOn": "orders", "pipeline": [] }).await.unwrap();
 
-    let connection = Connection::open(&profile(serde_json::json!({ "uri": uri }))).await.unwrap();
+    let connection = Connection::open(&profile(serde_json::json!({ "uri": uri })), no_browser_opener()).await.unwrap();
     let databases = connection.databases().await.unwrap();
     let collections = connection.collections(&name).await.unwrap();
     let page = connection.first_documents(&name, "orders").await.unwrap();
@@ -88,7 +156,7 @@ fn a_connection_can_be_dropped_outside_the_runtime() {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else { return };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let connection =
-        runtime.block_on(Connection::open(&profile(serde_json::json!({ "uri": uri })))).unwrap();
+        runtime.block_on(Connection::open(&profile(serde_json::json!({ "uri": uri })), no_browser_opener())).unwrap();
     drop(connection);
 }
 

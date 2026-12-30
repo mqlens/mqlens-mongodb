@@ -2355,6 +2355,7 @@ dependencies = [
  "futures",
  "jsonwebtoken",
  "mongodb",
+ "mqlens-core",
  "percent-encoding",
  "rand 0.10.5",
  "reqwest",

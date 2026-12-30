@@ -48,9 +48,5 @@ tiny_http = { version = "0.12.0", optional = true }
 tokio-rustls = { version = "0.26", default-features = false, optional = true }
 
 [dev-dependencies]
+mqlens-core = { path = ".", features = ["test-support"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
-jsonwebtoken = { version = "12.0", features = ["aws_lc_rs"] }
-rsa = "=0.10.0"
-tiny_http = "0.12.0"
-tokio-rustls = { version = "0.26", default-features = false }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

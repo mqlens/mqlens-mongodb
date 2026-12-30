@@ -4,6 +4,8 @@ use gpui_kit::{
     AnyWindowHandle, AppContext as _, ElementId, Role, TestAppContext, Window, base::Root, px, size,
 };
 use mongodb::bson::{Document, doc};
+use mqlens_core::oidc::mock_idp::MockIdp;
+use mqlens_core::oidc::test_support::{browse, oidc_mongod};
 use mqlens_core::profiles::ConnectionProfile;
 use std::time::Duration;
 
@@ -76,12 +78,13 @@ fn tree(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
 
 #[gpui_kit::test]
 async fn a_connection_that_cannot_open_says_why(cx: &mut TestAppContext) {
-    let window = open(cx, &["mongodb://127.0.0.1:1/?authMechanism=MONGODB-OIDC"]);
+    let window = open(cx, &["mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=300"]);
     click(cx, window, ("connect", 0usize)).await;
     wait_for(cx, window, ("connect-error", 0usize)).await;
-    assert_eq!(
-        label(cx, window, ("connect-error", 0usize)).unwrap(),
-        "MQLens 1.5 cannot sign in with OIDC yet. Use the current app for this connection."
+    let error = label(cx, window, ("connect-error", 0usize)).unwrap();
+    assert!(
+        error.starts_with("No server answered at 127.0.0.1:1."),
+        "{error}"
     );
     assert_eq!(
         label(cx, window, ("connect", 0usize)).unwrap(),
@@ -106,6 +109,35 @@ async fn connecting_can_be_cancelled(cx: &mut TestAppContext) {
         "Connect to Server 0"
     );
     assert!(label(cx, window, ("connect-error", 0usize)).is_none());
+}
+
+#[gpui_kit::test]
+async fn a_company_sign_in_waits_for_the_browser(cx: &mut TestAppContext) {
+    let idp = MockIdp::start();
+    let address = oidc_mongod(&idp.issuer(), false);
+    let uri = format!("mongodb://{address}/?authMechanism=MONGODB-OIDC");
+    let window = open(cx, &[&uri]);
+
+    // Given up on, then started again.
+    click(cx, window, ("connect", 0usize)).await;
+    wait_for(cx, window, ("sign-in", 0usize)).await;
+    let first = cx.opened_url().expect("the browser opened");
+    click(cx, window, ("connect", 0usize)).await;
+    assert!(label(cx, window, ("sign-in", 0usize)).is_none());
+    click(cx, window, ("connect", 0usize)).await;
+    wait_for(cx, window, ("sign-in", 0usize)).await;
+    let page = cx.opened_url().unwrap();
+    assert_ne!(page, first);
+
+    // The same page again: a new one would strand the sign-in under way.
+    cx.update(|cx| cx.open_url("about:blank"));
+    click(cx, window, ("open-browser", 0usize)).await;
+    assert_eq!(cx.opened_url().unwrap(), page);
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(browse(&page));
+    wait_for(cx, window, "0/shop").await;
+    assert!(label(cx, window, ("sign-in", 0usize)).is_none());
 }
 
 /// Needs a real server, named as in core/tests/connect.rs.

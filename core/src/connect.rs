@@ -2,6 +2,8 @@
 
 use crate::browse::{self, CollectionInfo};
 use crate::driver_client::{apply_main_timeouts, new_client};
+use crate::oidc::{BrowserOpener, OidcSession};
+use crate::oidc_login::{attach_human_login, check_real_host_before_tunnel, HumanLogin, LoginReport};
 use crate::profiles::ConnectionProfile;
 use crate::ssh_tunnel::{self, SshTunnel};
 use crate::summary::summarize;
@@ -10,6 +12,7 @@ use futures::TryStreamExt as _;
 use mongodb::bson::{doc, Bson, Document};
 use mongodb::error::{Error, ErrorKind};
 use mongodb::options::ClientOptions;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How many documents a collection opens with.
@@ -21,19 +24,45 @@ const CELL_CHARS: usize = 200;
 /// Has to be used inside a tokio runtime, but can be dropped anywhere.
 pub struct Connection {
     client: mongodb::Client,
+    _sign_in: SignIn,
     /// Closes with the connection.
     _tunnel: Option<SshTunnel>,
 }
 
+/// The driver's own task runs the sign-in, so dropping the attempt does not end
+/// it: left alone it would hold the port the next one needs.
+struct SignIn(Arc<OidcSession>);
+
+impl Drop for SignIn {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 impl Connection {
-    /// Connects the way the shipping app does, and checks the server answers.
-    pub async fn open(profile: &ConnectionProfile) -> Result<Self, String> {
+    /// Connects the way the shipping app does, and checks the server answers. A
+    /// company sign-in sends the user to `browser`, and does so again later if
+    /// the sign-in runs out.
+    pub async fn open(profile: &ConnectionProfile, browser: BrowserOpener) -> Result<Self, String> {
+        Self::sign_in(profile, browser).await.map_err(in_words)
+    }
+
+    async fn sign_in(profile: &ConnectionProfile, browser: BrowserOpener) -> Result<Self, String> {
+        let report = Arc::new(Mutex::new(LoginReport::default()));
+        let recorder = report.clone();
+        let session = OidcSession::new(Arc::new(move |phase| {
+            if let Ok(mut report) = recorder.lock() {
+                report.record(&phase);
+            }
+        }));
+        let sign_in = SignIn(session.clone());
+        let mut oidc = profile.oidc.clone().unwrap_or_default();
         let mut uri = profile.uri.clone();
-        if uri_requests_oidc(&uri) {
-            return Err("MQLens 1.5 cannot sign in with OIDC yet. Use the current app for this connection.".into());
-        }
         let mut tunnel = None;
         if let Some(ssh) = profile.ssh.as_ref().filter(|ssh| ssh.enabled) {
+            if uri_requests_oidc(&uri) {
+                oidc = check_real_host_before_tunnel(&uri, Some(&oidc))?;
+            }
             ssh_tunnel::validate_ssh_uri(&uri)?;
             let (host, port) = ssh_tunnel::extract_target_host_port(&uri);
             let opened = ssh_tunnel::open_tunnel(ssh, host, port).await?;
@@ -46,13 +75,17 @@ impl Connection {
             .map_err(|e| format!("Failed to parse connection URI: {e}"))?;
         options.app_name = Some("MQLens-Engine".to_string());
         apply_main_timeouts(&mut options);
+        attach_human_login(&mut options, HumanLogin::interactive(Some(&oidc), None, browser), session)?;
         let client = new_client(options).map_err(|e| format!("Failed to create client: {e}"))?;
         client
             .database("admin")
             .run_command(doc! { "ping": 1 })
             .await
-            .map_err(|e| why_not(&e, &summarize(profile).hosts))?;
-        Ok(Self { client, _tunnel: tunnel })
+            .map_err(|e| match report.lock().ok().and_then(|report| report.ping_failure_key(&e)) {
+                Some(key) => key.to_string(),
+                None => why_not(&e, &summarize(profile).hosts),
+            })?;
+        Ok(Self { client, _sign_in: sign_in, _tunnel: tunnel })
     }
 
     pub async fn databases(&self) -> Result<Vec<String>, String> {
@@ -81,6 +114,17 @@ impl Connection {
             .map_err(|e| format!("Failed to read documents: {e}"))?;
         Ok(Page::new(&documents))
     }
+}
+
+/// The sign-in reports a failure as its key in the shipping app's messages.
+fn in_words(error: String) -> String {
+    if !error.starts_with("auth.oidc.") {
+        return error;
+    }
+    let messages: serde_json::Value =
+        serde_json::from_str(include_str!("../../src/locales/en/connections.json")).unwrap_or_default();
+    let message = messages.pointer(&format!("/{}", error.replace('.', "/")));
+    message.and_then(|message| message.as_str()).map_or(error, str::to_string)
 }
 
 /// Why a server could not be used: what happened, then what the driver said.

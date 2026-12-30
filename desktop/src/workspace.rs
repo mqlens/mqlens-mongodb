@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 use mqlens_core::browse::CollectionInfo;
 use mqlens_core::connect::{Connection, PAGE_SIZE};
+use mqlens_core::oidc::{BrowserOpener, OidcError};
 use mqlens_core::profiles::{ConnectionMode, ConnectionProfile};
 use mqlens_core::summary::summarize;
 use std::collections::{HashMap, HashSet};
@@ -45,13 +46,23 @@ struct Saved {
 
 enum Link {
     Closed(Option<SharedString>),
-    /// Dropping the task stops the attempt.
-    Opening(#[allow(dead_code)] Task<()>),
+    Opening(Opening),
     Open(Open),
+}
+
+/// Dropping this stops the attempt.
+struct Opening {
+    _connecting: Task<()>,
+    /// Sends the user to a company sign-in, when the server asks for one.
+    browser: Task<()>,
+    /// The sign-in page the browser was sent to.
+    page: Option<SharedString>,
 }
 
 struct Open {
     connection: Arc<Connection>,
+    /// A company sign-in that runs out needs the browser again.
+    _browser: Task<()>,
     databases: Load<Vec<String>>,
     collections: HashMap<String, Load<Vec<CollectionInfo>>>,
 }
@@ -201,11 +212,31 @@ impl Workspace {
         };
         if matches!(saved.link, Link::Closed(_)) {
             let profile = saved.profile.clone();
-            let opened = engine::run(async move { Connection::open(&profile).await });
-            saved.link = Link::Opening(cx.spawn(async move |this, cx| {
-                let opened = opened.await;
-                this.update(cx, |this, cx| this.opened(ix, opened, cx)).ok();
-            }));
+            let (ask, mut asked) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let browser: BrowserOpener = Arc::new(move |page| {
+                ask.send(page.to_string())
+                    .map_err(|_| OidcError::BrowserLaunchFailed)
+            });
+            let opened = engine::run(async move { Connection::open(&profile, browser).await });
+            saved.link = Link::Opening(Opening {
+                _connecting: cx.spawn(async move |this, cx| {
+                    let opened = opened.await;
+                    this.update(cx, |this, cx| this.opened(ix, opened, cx)).ok();
+                }),
+                browser: cx.spawn(async move |this, cx| {
+                    while let Some(page) = asked.recv().await {
+                        this.update(cx, |this, cx| {
+                            cx.open_url(&page);
+                            if let Link::Opening(opening) = &mut this.saved[ix].link {
+                                opening.page = Some(page.into());
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    }
+                }),
+                page: None,
+            });
         } else {
             saved.link = Link::Closed(None);
             let id = ix.to_string();
@@ -219,10 +250,15 @@ impl Workspace {
     }
 
     fn opened(&mut self, ix: usize, opened: Result<Connection, String>, cx: &mut Context<Self>) {
+        let link = &mut self.saved[ix].link;
+        let Link::Opening(opening) = std::mem::replace(link, Link::Closed(None)) else {
+            return;
+        };
         match opened {
             Ok(connection) => {
-                self.saved[ix].link = Link::Open(Open {
+                *link = Link::Open(Open {
                     connection: Arc::new(connection),
+                    _browser: opening.browser,
                     databases: Load::Failed("".into()),
                     collections: HashMap::new(),
                 });
@@ -230,7 +266,7 @@ impl Workspace {
                 self.expanded.insert(id.clone());
                 self.load(&id, cx);
             }
-            Err(error) => self.saved[ix].link = Link::Closed(Some(error.into())),
+            Err(error) => *link = Link::Closed(Some(error.into())),
         }
         cx.notify();
     }
@@ -635,6 +671,29 @@ fn render_documents(showing: &Showing, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+fn render_sign_in(ix: usize, page: SharedString, cx: &App) -> AnyElement {
+    let text = "Finish signing in in your browser.";
+    h_flex()
+        .gap(px(12.))
+        .child(
+            div()
+                .id(("sign-in", ix))
+                .role(Role::Status)
+                .aria_label(text)
+                .test_support()
+                .text_color(cx.theme().muted_foreground)
+                .child(text),
+        )
+        .child(
+            Button::new(("open-browser", ix))
+                .link()
+                .small()
+                .label("Open browser again")
+                .on_click(move |_, _, cx| cx.open_url(&page)),
+        )
+        .into_any_element()
+}
+
 fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoElement {
     let theme = cx.theme();
     let row = &saved.row;
@@ -710,8 +769,11 @@ fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoEle
                 .accessibility_label(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx))),
         );
-    let error = match &saved.link {
-        Link::Closed(Some(error)) => Some(alert(("connect-error", ix), error)),
+    let note = match &saved.link {
+        Link::Closed(Some(error)) => Some(alert(("connect-error", ix), error).into_any_element()),
+        Link::Opening(Opening {
+            page: Some(page), ..
+        }) => Some(render_sign_in(ix, page.clone(), cx)),
         _ => None,
     };
     v_flex()
@@ -724,7 +786,7 @@ fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoEle
         .rounded(px(8.))
         .hover(|style| style.bg(theme.list_hover))
         .child(line)
-        .children(error.map(|error| div().pl(px(42.)).pb(px(10.)).child(error)))
+        .children(note.map(|note| div().pl(px(42.)).pb(px(10.)).child(note)))
 }
 
 impl Render for Workspace {
