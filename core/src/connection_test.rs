@@ -1,11 +1,15 @@
 //! Testing a connection step by step, so a failure says how far it got.
 
-use crate::profiles::OidcProfileConfig;
+use crate::connect::{in_words, SignIn, UNREADABLE_HOSTS};
+use crate::oidc::BrowserOpener;
+use crate::profiles::{ConnectionProfile, OidcProfileConfig};
+use crate::summary::summarize;
 use crate::uri::normalize_mongodb_uri_options;
 use serde::Serialize;
 
-/// A distinct phase of the connection test, surfaced to the UI checklist.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+/// A distinct phase of the connection test, surfaced to the UI checklist, in the
+/// order it is shown.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum TestPhase {
     Parse,
@@ -49,6 +53,23 @@ pub async fn run_connection_test(
 ) -> Result<(), String> {
     let sessions = crate::oidc_login::OidcSessions::default();
     run_connection_test_with_oidc(&sessions, uri, ssh, crate::oidc_login::HumanLogin::unattended(), emit).await
+}
+
+/// Tests a saved connection for the 1.5 app: `run_connection_test_with_oidc`
+/// with what it reports in words instead of the shipping app's message keys.
+pub async fn test_saved(
+    profile: &ConnectionProfile,
+    browser: BrowserOpener,
+    emit: &(dyn Fn(PhaseUpdate) + Send + Sync),
+) -> Result<(), String> {
+    if summarize(profile).hosts.is_empty() {
+        emit(PhaseUpdate::fail(TestPhase::Parse, UNREADABLE_HOSTS.into()));
+        return Err(UNREADABLE_HOSTS.into());
+    }
+    let emit = |update: PhaseUpdate| emit(PhaseUpdate { message: update.message.map(in_words), ..update });
+    let sessions = crate::oidc_login::OidcSessions::default();
+    let login = crate::oidc_login::HumanLogin::interactive(profile.oidc.as_ref(), None, browser);
+    run_connection_test_with_oidc(&sessions, &profile.uri, profile.ssh.as_ref(), login, &emit).await.map_err(in_words)
 }
 
 /// One step of a human OIDC login, as a row update for the checklist. A
@@ -106,6 +127,7 @@ pub async fn run_connection_test_with_oidc(
     let session = crate::oidc::OidcSession::new(std::sync::Arc::new(move |phase| {
         let _ = progress_tx.send(phase);
     }));
+    let _sign_in = SignIn(session.clone());
     // Registered before the DNS lookup, the SSH tunnel and
     // `ClientOptions::parse`, decided from the string alone, as the connect
     // path does: the UI cancels by this id the moment the editor closes, and a

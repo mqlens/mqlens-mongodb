@@ -1,9 +1,11 @@
 use mongodb::bson::{doc, oid::ObjectId, DateTime};
 use mqlens_core::connect::{Connection, PAGE_SIZE};
+use mqlens_core::connection_test::{test_saved, PhaseUpdate, TestPhase};
 use mqlens_core::oidc::mock_idp::MockIdp;
 use mqlens_core::oidc::test_support::{oidc_mongod, recording_opener, simulating_opener};
 use mqlens_core::oidc_login::no_browser_opener;
 use mqlens_core::profiles::ConnectionProfile;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn profile(value: serde_json::Value) -> ConnectionProfile {
@@ -59,18 +61,22 @@ async fn giving_up_on_a_sign_in_stops_waiting_for_the_browser() {
     let server = company_sign_in(&oidc_mongod(&idp.issuer(), false));
     let (browser, opened) = recording_opener();
     let opening = tokio::spawn(async move { Connection::open(&server, browser).await.is_ok() });
+    stops_waiting_when_dropped(opening, &opened).await;
+}
+
+async fn stops_waiting_when_dropped(work: tokio::task::JoinHandle<bool>, opened: &Mutex<Vec<String>>) {
     let url = loop {
         if let Some(url) = opened.lock().unwrap().first() {
             break url.clone();
         }
-        assert!(!opening.is_finished(), "the browser never opened");
+        assert!(!work.is_finished(), "the browser never opened");
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     let port = url.split("localhost%3A").nth(1).unwrap().split('%').next().unwrap();
     let listening = || std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok();
     assert!(listening());
 
-    opening.abort();
+    work.abort();
     for _ in 0..20 {
         tokio::time::sleep(Duration::from_millis(100)).await;
         if !listening() {
@@ -78,6 +84,54 @@ async fn giving_up_on_a_sign_in_stops_waiting_for_the_browser() {
         }
     }
     panic!("still waiting for the browser two seconds after giving up");
+}
+
+#[tokio::test]
+async fn giving_up_on_a_test_stops_waiting_for_the_browser() {
+    let idp = MockIdp::start();
+    let server = company_sign_in(&oidc_mongod(&idp.issuer(), false));
+    let (browser, opened) = recording_opener();
+    let testing = tokio::spawn(async move { test_saved(&server, browser, &|_| {}).await.is_ok() });
+    stops_waiting_when_dropped(testing, &opened).await;
+}
+
+/// Tests a connection and returns the steps that ended, with what they said.
+async fn steps(server: &ConnectionProfile) -> Vec<(TestPhase, String, Option<String>)> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let ended = |update: PhaseUpdate| {
+        if update.status != "start" {
+            seen.lock().unwrap().push((update.phase, update.status, update.message));
+        }
+    };
+    let result = test_saved(server, simulating_opener().0, &ended).await;
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(result.err(), seen.last().and_then(|(_, _, message)| message.clone()));
+    seen
+}
+
+#[tokio::test]
+async fn a_test_says_how_far_it_got() {
+    use TestPhase::*;
+    let idp = MockIdp::start();
+    let ok = |phase| (phase, "ok".to_string(), None);
+    assert_eq!(
+        steps(&company_sign_in(&oidc_mongod(&idp.issuer(), false))).await,
+        [ok(Parse), ok(Resolve), ok(Connect), ok(Authenticate), ok(Ping)]
+    );
+    let refused = "MongoDB rejected the login token. Confirm your account has access to this deployment.";
+    assert_eq!(
+        steps(&company_sign_in(&oidc_mongod(&idp.issuer(), true))).await.last().unwrap(),
+        &(Authenticate, "fail".to_string(), Some(refused.to_string()))
+    );
+}
+
+#[tokio::test]
+async fn a_test_does_not_quote_an_unescaped_password_as_a_host() {
+    let server = profile(serde_json::json!({ "uri": "mongodb://reader:4242?appName=1@127.0.0.1:1/" }));
+    let steps = steps(&server).await;
+    assert_eq!(steps.len(), 1);
+    let message = steps[0].2.as_ref().unwrap();
+    assert!(message.contains("percent-encoded") && !message.contains("4242"), "{message}");
 }
 
 /// A tunnel hides the real host from the driver, whose own check would pass.
@@ -175,4 +229,13 @@ async fn an_unescaped_password_is_not_quoted_as_a_port() {
     let uri = "mongodb://reader:4242?appName=1@db.example.net/&serverSelectionTimeoutMS=300";
     let error = refused(serde_json::json!({ "uri": uri })).await;
     assert!(!error.contains("4242"), "{error}");
+}
+
+#[tokio::test]
+async fn an_untrusted_certificate_is_not_called_a_missing_server() {
+    let server = MockIdp::start_tls("localhost", 0);
+    let address = server.tls_addr().unwrap();
+    let uri = format!("mongodb://{address}/?tls=true&serverSelectionTimeoutMS=500");
+    let error = refused(serde_json::json!({ "uri": uri })).await;
+    assert!(error.starts_with(&format!("The certificate of {address} is not trusted.\n")), "{error}");
 }

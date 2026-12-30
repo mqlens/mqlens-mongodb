@@ -31,7 +31,7 @@ pub struct Connection {
 
 /// The driver's own task runs the sign-in, so dropping the attempt does not end
 /// it: left alone it would hold the port the next one needs.
-struct SignIn(Arc<OidcSession>);
+pub(crate) struct SignIn(pub(crate) Arc<OidcSession>);
 
 impl Drop for SignIn {
     fn drop(&mut self) {
@@ -117,7 +117,7 @@ impl Connection {
 }
 
 /// The sign-in reports a failure as its key in the shipping app's messages.
-fn in_words(error: String) -> String {
+pub(crate) fn in_words(error: String) -> String {
     if !error.starts_with("auth.oidc.") {
         return error;
     }
@@ -127,18 +127,24 @@ fn in_words(error: String) -> String {
     message.and_then(|message| message.as_str()).map_or(error, str::to_string)
 }
 
+/// The driver names the host it tried, which may then be part of a password.
+pub(crate) const UNREADABLE_HOSTS: &str = "The server could not be reached. If the password has special characters, they must be percent-encoded in the address.";
+
 /// Why a server could not be used: what happened, then what the driver said.
 fn why_not(error: &Error, hosts: &str) -> String {
     if hosts.is_empty() {
-        // The driver names the host it tried, which here may be part of a password.
-        return "The server could not be reached. If the password has special characters, they must be percent-encoded in the address.".into();
+        return UNREADABLE_HOSTS.into();
     }
+    let said = error.kind.to_string();
     let what = match *error.kind {
+        ErrorKind::ServerSelection { .. } if said.contains("invalid peer certificate") => {
+            format!("The certificate of {hosts} is not trusted.")
+        }
         ErrorKind::ServerSelection { .. } => format!("No server answered at {hosts}."),
         ErrorKind::Authentication { .. } => "The server refused the sign-in.".to_string(),
         _ => format!("{hosts} did not accept the connection."),
     };
-    format!("{what}\n{}", error.kind)
+    format!("{what}\n{said}")
 }
 
 /// Documents as a grid shows them.
