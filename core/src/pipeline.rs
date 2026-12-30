@@ -4,6 +4,8 @@ use crate::connect::{first_of, refusal_of, Connection, Page, READ_TIMEOUT};
 use crate::profiles::CONFIRM_MSG;
 use crate::query_text::parse_list;
 use mongodb::bson::{doc, Bson, Document};
+use mongodb::options::AggregateOptions;
+use std::time::Duration;
 
 /// How many results a run shows.
 const MOST: usize = 1000;
@@ -43,8 +45,9 @@ impl Pipeline {
     pub fn writes(&self) -> Option<Target> {
         let to = self.0.iter().find_map(|stage| stage.get("$out").or_else(|| stage.get("$merge")))?;
         let to = to.as_document().and_then(|to| to.get("into")).unwrap_or(to);
-        let part = |name| to.as_document().and_then(|to| to.get_str(name).ok()).map(str::to_string);
-        Some(Target { database: part("db"), collection: to.as_str().map(str::to_string).or_else(|| part("coll")) })
+        let part = |name| to.as_document().and_then(|to| to.get_str(name).ok());
+        let named = |name: Option<&str>| name.filter(|name| !name.is_empty()).map(str::to_string);
+        Some(Target { database: named(part("db")), collection: named(to.as_str().or_else(|| part("coll"))) })
     }
 }
 
@@ -58,7 +61,7 @@ impl Connection {
         confirmed: bool,
     ) -> Result<Page, String> {
         if pipeline.writes().is_none() {
-            return self.first(database, collection, pipeline.0.clone(), MOST).await;
+            return self.first(database, collection, pipeline.0.clone(), MOST, None).await;
         }
         let from = self.writable(database, collection)?;
         if self.asks_for_name() && !confirmed {
@@ -80,7 +83,7 @@ impl Connection {
         if part.writes().is_some() {
             return Err("This stage writes, so it has no preview.".into());
         }
-        self.first(database, collection, part.0, SAMPLE).await
+        self.first(database, collection, part.0, SAMPLE, Some(READ_TIMEOUT)).await
     }
 
     async fn first(
@@ -89,12 +92,14 @@ impl Connection {
         collection: &str,
         mut stages: Vec<Document>,
         size: usize,
+        limit: Option<Duration>,
     ) -> Result<Page, String> {
         // One more tells whether there are others.
         stages.push(doc! { "$limit": size as i64 + 1 });
         let collection = self.client.database(database).collection::<Document>(collection);
         let failed = |e| refusal_of("run", "the pipeline", e);
-        let found = collection.aggregate(stages).max_time(READ_TIMEOUT).with_type().await.map_err(failed)?;
+        let options = AggregateOptions::builder().max_time(limit).build();
+        let found = collection.aggregate(stages).with_options(options).with_type().await.map_err(failed)?;
         first_of(found, size, failed).await
     }
 }

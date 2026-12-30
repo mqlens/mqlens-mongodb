@@ -33,6 +33,7 @@ fn a_pipeline_says_where_it_writes() {
     assert_eq!(target("[ { $merge: 'x' } ]"), to(None, "x"));
     assert_eq!(target("[ { $merge: { into: 'x' } } ]"), to(None, "x"));
     assert_eq!(target("[ { $merge: { into: { db: 'd', coll: 'x' } } } ]"), to(Some("d"), "x"));
+    assert_eq!(target("[ { $out: '' } ]"), Some((None, None)));
     // It writes, wherever that is.
     assert_eq!(target("[ { $out: { s3: {} } } ]"), Some((None, None)));
 }
@@ -74,6 +75,29 @@ async fn pipelines_run_and_write_only_where_they_may() {
     let look = |count| normal.preview(&name, "people", &grouped, count);
     assert_eq!(look(0).await.unwrap().documents.len(), 20);
     assert_eq!(look(1).await.unwrap().documents.len(), 2);
+
+    // A run takes the time it needs. Only a look is cut short.
+    let sleep = "{ body: 'function() { sleep(400); return true }', args: [], lang: 'js' }";
+    let slow =
+        format!("[ {{ $match: {{ _id: {{ $lt: 3 }} }} }}, {{ $match: {{ $expr: {{ $function: {sleep} }} }} }} ]");
+    let slow = read(&slow);
+    for (limited, count) in [(false, None), (true, Some(2))] {
+        let work = async {
+            match count {
+                Some(count) => normal.preview(&name, "people", &slow, count).await,
+                None => normal.aggregate(&name, "people", &slow, false).await,
+            }
+        };
+        let limit = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let admin = mongodb::Client::with_uri_str(&uri).await.unwrap().database("admin");
+            let running = admin.run_command(doc! { "currentOp": 1, "ns": format!("{name}.people") }).await.unwrap();
+            let running = running.get_array("inprog").unwrap();
+            running[0].as_document().unwrap().get_document("command").unwrap().contains_key("maxTimeMS")
+        };
+        let (found, has_limit) = tokio::join!(work, limit);
+        assert_eq!((found.unwrap().documents.len(), has_limit), (3, limited));
+    }
 
     for text in ["[ { $match: { a: 1 } }, { $out: 'made' } ]", "[ { $match: { a: 1 } }, { $merge: 'made' } ]"] {
         let writes = read(text);
