@@ -21,7 +21,7 @@ fn open(cx: &mut TestAppContext, uris: &[&str]) -> AnyWindowHandle {
         .iter()
         .enumerate()
         .map(|(ix, uri)| {
-            let mode = if ix == 1 { "read_only" } else { "normal" };
+            let mode = ["normal", "read_only", "confirm_destructive"][ix.min(2)];
             let json = serde_json::json!({
                 "id": ix.to_string(), "name": format!("Server {ix}"), "uri": uri, "connection_mode": mode,
             });
@@ -482,9 +482,13 @@ async fn documents_can_be_searched_and_paged_through(cx: &mut TestAppContext) {
     press(cx, window, "ctrl-v");
     cx.run_until_parked();
     assert_eq!(filter(cx), "{   even: true }");
+    // At the cursor, not over the rest.
+    cx.write_to_clipboard(ClipboardItem::new_string("\n".into()));
+    press(cx, window, "ctrl-v");
+    assert_eq!(filter(cx), "{   even: true } ");
     press(cx, window, "shift-enter");
     wait_for_summary(cx, window, "Showing 1 to 50 of 65").await;
-    assert_eq!(filter(cx), "{   even: true }");
+    assert_eq!(filter(cx), "{   even: true } ");
     wait_for_first_row(cx, window, "0, n0").await;
     fill(cx, window, "sort", "_id: -1").await;
     press(cx, window, "enter");
@@ -592,9 +596,13 @@ async fn wait_for_document(
 }
 
 fn write_document(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    write_in(cx, window, "document", text);
+}
+
+fn write_in(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str, text: &str) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        window.click("document", cx);
+        window.click(id, cx);
         window.press("secondary-a", cx);
         window.input(text, cx);
         window.render_frame(cx);
@@ -746,4 +754,102 @@ async fn a_document_can_be_changed_added_and_deleted(cx: &mut TestAppContext) {
     );
 
     runtime.block_on(async { db.drop().await }).unwrap();
+}
+
+#[gpui_kit::test]
+async fn many_documents_can_be_changed_and_deleted(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_many_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let db = mongodb::Client::with_uri_str(&uri)
+            .await
+            .unwrap()
+            .database(&name);
+        let people = (1..=5).map(|n| doc! { "_id": n, "team": if n < 4 { "a" } else { "b" } });
+        db.collection("people").insert_many(people).await.unwrap();
+        db
+    });
+    let found = |filter: Document| {
+        let people = db.collection::<Document>("people");
+        runtime.block_on(async { people.count_documents(filter).await.unwrap() })
+    };
+    let window = open(cx, &[&uri, &uri, &uri]);
+
+    // The connection that wants to be asked twice.
+    click(cx, window, ("connect", 2usize)).await;
+    let database = format!("2/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/people")).await;
+    wait_for_summary(cx, window, "Showing 1 to 5 of 5").await;
+    fill(cx, window, "filter", "team: 'a'").await;
+    press(cx, window, "escape");
+    press(cx, window, "enter");
+    wait_for_summary(cx, window, "Showing 1 to 3 of 3").await;
+
+    // What was run counts, not what has been typed since.
+    fill(cx, window, "filter", "team: 'b'").await;
+    click(cx, window, "change-many").await;
+    choose(cx, window, "Update many").await;
+    wait_for_label(
+        cx,
+        window,
+        "many-target",
+        "This changes all 3 documents that match { team: \"a\" }, on every page.",
+    )
+    .await;
+    write_in(cx, window, "many-update", "{ seen: true }");
+    fill(cx, window, "confirm-name", "People").await;
+    assert_eq!(
+        look(cx, window, |window| window.find("apply-many").disabled()),
+        Some(true)
+    );
+    fill(cx, window, "confirm-name", "people").await;
+    click(cx, window, "apply-many").await;
+    wait_for_label(
+        cx,
+        window,
+        "many-error",
+        "An update needs operators, as in { $set: { field: value } }.",
+    )
+    .await;
+    write_in(cx, window, "many-update", "{ $set: { seen: true } }");
+
+    // Leaving asks first.
+    click(cx, window, "insert").await;
+    click(cx, window, "cancel").await;
+    click(cx, window, "apply-many").await;
+    wait_for_label(cx, window, "many-done", "3 documents changed.").await;
+    assert_eq!(found(doc! { "seen": true, "team": "a" }), 3);
+    assert_eq!(found(doc! { "seen": true }), 3);
+    assert!(look(cx, window, |window| window
+        .try_find("many-target")
+        .is_none()));
+
+    // Deleting everything says so. Without the safeguard no name is asked for.
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 0usize)).await;
+    let database = format!("0/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/people")).await;
+    wait_for_summary(cx, window, "Showing 1 to 5 of 5").await;
+    click(cx, window, "change-many").await;
+    choose(cx, window, "Delete many").await;
+    wait_for_label(
+        cx,
+        window,
+        "many-target",
+        "This deletes every document in the collection, all 5 of them.",
+    )
+    .await;
+    assert!(look(cx, window, |window| window
+        .try_find("confirm-name")
+        .is_none()));
+    assert_eq!(found(doc! {}), 5);
+    click(cx, window, "apply-many").await;
+    wait_for_summary(cx, window, "This collection is empty").await;
+    assert_eq!(found(doc! {}), 0);
+    runtime.block_on(async { db.drop().await.unwrap() });
 }

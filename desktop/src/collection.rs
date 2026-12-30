@@ -6,6 +6,7 @@ use crate::document_tree::{DocumentTree, OpenDocument};
 use crate::documents::Documents;
 use crate::engine;
 use crate::highlight;
+use crate::many::{ManyEvent, ManyView};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -57,11 +58,18 @@ pub struct CollectionView {
     count: Option<u64>,
     shown_as: ShownAs,
     running: Option<Task<()>>,
-    /// The document beside the results.
-    document: Option<Entity<DocumentView>>,
+    beside: Option<Beside>,
+    /// What a change to many documents did.
+    done: Option<SharedString>,
     _opening: Task<()>,
     _counting: Task<()>,
     _enter: ([Subscription; 3], Subscription),
+}
+
+/// What is open beside the results.
+enum Beside {
+    Document(Entity<DocumentView>),
+    Many(Entity<ManyView>),
 }
 
 struct Page {
@@ -132,7 +140,8 @@ impl CollectionView {
             count: None,
             shown_as: ShownAs::Table,
             running: None,
-            document: None,
+            beside: None,
+            done: None,
             _opening: Task::ready(()),
             _counting: Task::ready(()),
             _enter: (enter, skipped),
@@ -151,6 +160,7 @@ impl CollectionView {
         ) {
             Ok(query) => {
                 self.query = query;
+                self.done = None;
                 self.start = self.skip.read(cx).value().parse().unwrap_or(0);
                 self.start_count(cx);
                 self.read(self.start, window, cx);
@@ -272,8 +282,11 @@ impl CollectionView {
     }
 
     pub fn is_unsaved(&self, cx: &App) -> bool {
-        let document = self.document.as_ref();
-        document.is_some_and(|document| document.read(cx).is_changed(cx))
+        match &self.beside {
+            Some(Beside::Document(document)) => document.read(cx).is_changed(cx),
+            Some(Beside::Many(many)) => many.read(cx).is_changed(cx),
+            None => false,
+        }
     }
 
     fn open_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -299,7 +312,7 @@ impl CollectionView {
                 this.update_in(cx, |this, window, cx| match opened {
                     Ok(opened) => this.show_document(Some(opened), window, cx),
                     Err(error) => {
-                        this.document = None;
+                        this.beside = None;
                         this.error = Some(error.into());
                         cx.notify();
                     }
@@ -325,7 +338,7 @@ impl CollectionView {
         let (place, known) = (self.place.clone(), self.known.clone());
         let document = cx.new(|cx| DocumentView::new(place, opened, known, window, cx));
         cx.subscribe_in(&document, window, |this, _, event, window, cx| {
-            this.document = None;
+            this.beside = None;
             if matches!(event, DocumentEvent::Written) {
                 let skip = this.page.as_ref().map_or(0, |page| page.skip);
                 this.start_count(cx);
@@ -336,8 +349,34 @@ impl CollectionView {
         .detach();
         self.error = None;
         self._opening = Task::ready(());
-        self.document = Some(document);
+        self.beside = Some(Beside::Document(document));
+        self.done = None;
         cx.notify();
+    }
+
+    fn change_many(&mut self, deletes: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = self.is_unsaved(cx);
+        unless_unsaved(self, unsaved, window, cx, move |this, window, cx| {
+            // The query that ran, not what has been typed since.
+            let (place, query, known) =
+                (this.place.clone(), this.query.clone(), this.known.clone());
+            let many = cx.new(|cx| ManyView::new(place, query, deletes, known, window, cx));
+            cx.subscribe_in(&many, window, |this, _, event, window, cx| {
+                this.beside = None;
+                if let ManyEvent::Done(done) = event {
+                    this.done = Some(done.clone());
+                    this.start_count(cx);
+                    this.read(this.start, window, cx);
+                }
+                cx.notify();
+            })
+            .detach();
+            this.error = None;
+            this.done = None;
+            this._opening = Task::ready(());
+            this.beside = Some(Beside::Many(many));
+            cx.notify();
+        });
     }
 
     fn summary(&self) -> SharedString {
@@ -486,6 +525,14 @@ impl CollectionView {
                     .as_ref()
                     .map(|error| alert("documents-error", error)),
             )
+            .children(self.done.as_ref().map(|done| {
+                div()
+                    .id("many-done")
+                    .role(Role::Status)
+                    .aria_label(done.clone())
+                    .test_support()
+                    .child(done.clone())
+            }))
     }
 
     fn render_views(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -531,13 +578,39 @@ impl CollectionView {
                     .into_any_element(),
             );
         }
+        let view = cx.weak_entity();
         self.place.writable.then(|| {
-            Button::new("insert")
-                .outline()
-                .small()
-                .icon(IconName::Plus)
-                .label("Insert")
-                .on_click(cx.listener(|this, _, window, cx| this.insert(window, cx)))
+            h_flex()
+                .gap(px(8.))
+                .child(
+                    Button::new("change-many")
+                        .outline()
+                        .small()
+                        .label("Change many")
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |menu, _, _| {
+                            let items = [("Update many", false), ("Delete many", true)];
+                            items.into_iter().fold(menu, |menu, (name, deletes)| {
+                                let view = view.clone();
+                                menu.item(PopupMenuItem::new(name).on_click(
+                                    move |_, window, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.change_many(deletes, window, cx)
+                                        })
+                                        .ok();
+                                    },
+                                ))
+                            })
+                        }),
+                )
+                .child(
+                    Button::new("insert")
+                        .outline()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label("Insert")
+                        .on_click(cx.listener(|this, _, window, cx| this.insert(window, cx))),
+                )
                 .into_any_element()
         })
     }
@@ -664,10 +737,16 @@ impl Render for CollectionView {
             .child(self.render_query(window, cx))
             .child(div().flex_1().min_h_0().children(page))
             .child(self.render_footer(cx));
-        h_flex().size_full().gap(px(8.)).child(results).children(
-            self.document
-                .clone()
-                .map(|document| div().w(px(420.)).flex_none().h_full().child(document)),
-        )
+        h_flex()
+            .size_full()
+            .gap(px(8.))
+            .child(results)
+            .children(self.beside.as_ref().map(|beside| {
+                let beside = match beside {
+                    Beside::Document(document) => document.clone().into_any_element(),
+                    Beside::Many(many) => many.clone().into_any_element(),
+                };
+                div().w(px(420.)).flex_none().h_full().child(beside)
+            }))
     }
 }

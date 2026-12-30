@@ -217,7 +217,7 @@ pub fn unless_unsaved<T: 'static>(
         dialog
             .confirm()
             .title("Discard your changes?")
-            .description("The document you are editing is not saved.")
+            .description("What you typed is not saved.")
             .ok_text("Discard changes")
             .ok_variant(ButtonVariant::Danger)
             .cancel_text("Keep editing")
