@@ -374,6 +374,9 @@ async fn documents_can_be_searched_and_paged_through(cx: &mut TestAppContext) {
             .database(&name);
         let many = (0..130).map(|n| doc! { "_id": n, "even": n % 2 == 0, "name": format!("n{n}") });
         db.collection("many").insert_many(many).await.unwrap();
+        let id = mongodb::bson::oid::ObjectId::parse_str("6b357bf098d6068bdb33e000").unwrap();
+        let ids = [doc! { "_id": id }, doc! { "_id": 1 }];
+        db.collection("ids").insert_many(ids).await.unwrap();
         db
     });
     let window = open(cx, &[&uri]);
@@ -572,6 +575,18 @@ async fn documents_can_be_searched_and_paged_through(cx: &mut TestAppContext) {
         Some("{\n  _id: 78,\n  even: true,\n  name: \"n78\"\n}"),
     )
     .await;
+
+    // An id pasted as text finds its document, and shows as what was looked up.
+    let ids = format!("0/{name}/Collections/ids");
+    click(cx, window, ids).await;
+    wait_for_summary(cx, window, "Showing 1 to 2 of 2").await;
+    fill(cx, window, "filter", "{ _id: '6b357bf098d6068bdb33e000' }").await;
+    press(cx, window, "enter");
+    wait_for_summary(cx, window, "Showing 1 of 1").await;
+    assert_eq!(
+        filter(cx),
+        "{ _id: ObjectId(\"6b357bf098d6068bdb33e000\") }"
+    );
 
     runtime.block_on(async { db.drop().await }).unwrap();
 }

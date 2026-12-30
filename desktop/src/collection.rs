@@ -26,7 +26,7 @@ use gpui_kit::{
     Anchor, AnyElement, App, Context, Entity, Focusable as _, IntoElement, Role, SharedString,
     Subscription, Task, Window, div, px,
 };
-use mqlens_core::complete::Place as Kind;
+use mqlens_core::complete::{Place as Kind, ids_in_filter};
 use mqlens_core::connect::Find;
 use mqlens_core::edit::Opened;
 use mqlens_core::query_text::{Document, to_text};
@@ -152,6 +152,11 @@ impl CollectionView {
 
     /// Runs what is typed, from its first page.
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let filter = self.filter.read(cx).value();
+        if let Some(filter) = ids_in_filter(&filter, &self.known.borrow()) {
+            self.filter
+                .update(cx, |input, cx| input.set_value(filter, window, cx));
+        }
         let typed = |input: &Entity<EditorState>| input.read(cx).value();
         match Find::read(
             &typed(&self.filter),
