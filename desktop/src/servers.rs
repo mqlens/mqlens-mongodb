@@ -20,9 +20,11 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, EventEmitter, FontWeight, IntoElement, Role, SharedString,
     Subscription, Task, Window, div, px,
 };
+use mqlens_core::connect::Connection;
 use mqlens_core::oidc::{BrowserOpener, OidcError};
 use mqlens_core::server::accounts::{AuthMethod, ServerAccount};
 use mqlens_core::server::signed_in::{SharedConnection, SignedIn, providers};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -31,10 +33,28 @@ pub struct ServerView {
     account: ServerAccount,
     signed_in: Option<Arc<SignedIn>>,
     shared: Shared,
+    /// By the id of the connection.
+    links: HashMap<String, Link>,
     /// How it ended, when nobody here ended it.
     error: Option<SharedString>,
     _signing_in: Option<Subscription>,
     _quitting: Subscription,
+}
+
+#[derive(Clone)]
+pub enum ServerEvent {
+    Opened(SharedConnection, Arc<Connection>),
+    /// By its id, also when the server took it away.
+    Closed(String),
+}
+
+impl EventEmitter<ServerEvent> for ServerView {}
+
+/// A shared connection that is not just closed.
+enum Link {
+    Failed(SharedString),
+    Opening(#[allow(dead_code)] Task<()>),
+    Open,
 }
 
 enum Shared {
@@ -90,6 +110,7 @@ impl ServerView {
             account,
             signed_in: None,
             shared: Shared::Failed,
+            links: HashMap::new(),
             error: None,
             _signing_in: None,
             _quitting: quitting,
@@ -112,6 +133,7 @@ impl ServerView {
     fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.shared = Shared::Failed;
         self.error = None;
+        self.close(|_| true, cx);
         if let Some(ended) = self.end() {
             cx.spawn(async move |this, cx| {
                 if !ended.await.unwrap_or(false) {
@@ -129,6 +151,47 @@ impl ServerView {
         cx.notify();
     }
 
+    /// Closes those that `goes`, or stops opening them.
+    fn close(&mut self, goes: impl Fn(&str) -> bool, cx: &mut Context<Self>) {
+        for (id, link) in self.links.extract_if(|id, _| goes(id)) {
+            if matches!(link, Link::Open) {
+                cx.emit(ServerEvent::Closed(id));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Connects, stops connecting, or disconnects.
+    fn toggle(&mut self, shared: SharedConnection, cx: &mut Context<Self>) {
+        if let Some(Link::Opening(_) | Link::Open) = self.links.get(&shared.id) {
+            return self.close(|id| id == shared.id, cx);
+        }
+        let Some(session) = self.signed_in.clone() else {
+            return;
+        };
+        let id = shared.id.clone();
+        let asked = shared.clone();
+        let opened = engine::run(async move { session.open(&asked).await });
+        let opening = cx.spawn(async move |this, cx| {
+            let opened = opened.await;
+            this.update(cx, |this, cx| {
+                let link = match opened {
+                    Ok(connection) => {
+                        let connection = Arc::new(connection);
+                        cx.emit(ServerEvent::Opened(shared.clone(), connection));
+                        Link::Open
+                    }
+                    Err(error) => Link::Failed(error.into()),
+                };
+                this.links.insert(shared.id, link);
+                cx.notify();
+            })
+            .ok();
+        });
+        self.links.insert(id, Link::Opening(opening));
+        cx.notify();
+    }
+
     /// Lists what the server shares.
     fn read(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.signed_in.clone() else {
@@ -140,10 +203,19 @@ impl ServerView {
             let listed = listed.await;
             this.update(cx, |this, cx| {
                 this.shared = match listed {
-                    Ok(shared) => Shared::Ready(shared),
+                    Ok(shared) => {
+                        this.close(|id| shared.iter().all(|shared| shared.id != id), cx);
+                        Shared::Ready(shared)
+                    }
                     Err(error) => {
                         this.error = Some(error.into());
-                        this.signed_in.take_if(|session| session.is_ended());
+                        if this
+                            .signed_in
+                            .take_if(|session| session.is_ended())
+                            .is_some()
+                        {
+                            this.close(|_| true, cx);
+                        }
                         Shared::Failed
                     }
                 };
@@ -154,7 +226,7 @@ impl ServerView {
         cx.notify();
     }
 
-    fn render_shared(&self, cx: &App) -> AnyElement {
+    fn render_shared(&self, cx: &Context<Self>) -> AnyElement {
         let note = |text: &'static str| {
             h_flex()
                 .id(("server-note", self.ix))
@@ -182,13 +254,26 @@ impl ServerView {
         }
     }
 
-    fn render_row(&self, shared: &SharedConnection, cx: &App) -> impl IntoElement {
+    fn render_row(
+        &self,
+        shared: &SharedConnection,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let row = Row::shared(shared, may(&shared.allows));
+        let named = |what| SharedString::from(format!("{what}/{}/{}", self.ix, shared.id));
+        let link = self.links.get(&shared.id);
+        let (action, label) = match link {
+            None | Some(Link::Failed(_)) => ("Connect", "Connect to"),
+            Some(Link::Opening(_)) => ("Cancel", "Cancel connecting to"),
+            Some(Link::Open) => ("Disconnect", "Disconnect from"),
+        };
+        let error = match link {
+            Some(Link::Failed(error)) => Some(alert(named("shared-error"), error)),
+            _ => None,
+        };
+        let one = shared.clone();
         div()
-            .id(SharedString::from(format!(
-                "shared/{}/{}",
-                self.ix, shared.id
-            )))
+            .id(named("shared"))
             .role(Role::ListItem)
             .aria_label(row.label())
             .test_support()
@@ -196,7 +281,30 @@ impl ServerView {
             .px(px(10.))
             .rounded(px(8.))
             .hover(|style| style.bg(cx.theme().list_hover))
-            .child(cells(&row, cx))
+            .child(
+                // As wide as in a saved one, which can be tested too.
+                cells(&row, cx)
+                    .child(div().w(px(64.)))
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .when(matches!(link, Some(Link::Opening(_))), |slot| {
+                                slot.child(Spinner::new().small())
+                            }),
+                    )
+                    .child(
+                        Button::new(named("connect-shared"))
+                            .outline()
+                            .small()
+                            .w(px(96.))
+                            .label(action)
+                            .accessibility_label(format!("{label} {}", shared.name))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle(one.clone(), cx);
+                            })),
+                    ),
+            )
+            .children(error.map(|error| div().pl(px(42.)).pb(px(10.)).child(error)))
     }
 }
 

@@ -5,7 +5,7 @@ use crate::connect::{refusal, refusal_of, Connection};
 use crate::files::Progress;
 use crate::import::{add, Done, Existing, BATCH, BATCH_BYTES};
 use crate::indexes::{create_indexes_command, is_set, list};
-use crate::profiles::{CONFIRM_MSG, READ_ONLY_MSG};
+use crate::profiles::CONFIRM_MSG;
 use futures::stream::TryStreamExt;
 use mongodb::bson::{doc, oid::ObjectId, Document, RawDocumentBuf};
 use mongodb::error::{CommandError, ErrorKind};
@@ -205,9 +205,7 @@ impl Connection {
         confirmed: bool,
         progress: Progress<'_>,
     ) -> Result<Copied, String> {
-        if to.is_read_only() {
-            return Err(READ_ONLY_MSG.into());
-        }
+        to.may_write()?;
         if ["config", "local"].contains(&to_database) {
             return Err(own(to_database));
         }
@@ -287,7 +285,7 @@ impl Connection {
             known(there.get_document("options").cloned().unwrap_or_default())?;
         }
         let options = known(here.get_document("options").cloned().unwrap_or_default())?;
-        let target = to.client.database(to_database);
+        let target = to.client()?.database(to_database);
         if what == "a view" {
             let replaces = there.is_some();
             if replaces && copy.there == There::Keep {
@@ -302,7 +300,7 @@ impl Connection {
         let replaces = there.is_some() && copy.there == There::Replace;
         let (tell, mut told) = unbounded_channel();
         let work = Move {
-            from: self.client.database(from_database),
+            from: self.client()?.database(from_database),
             name: from.into(),
             to: target,
             into: if replaces { format!("tmp_mqlens_copy_{}", ObjectId::new()) } else { name.into() },

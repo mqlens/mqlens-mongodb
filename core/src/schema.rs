@@ -1,6 +1,6 @@
 //! What fields the documents of a collection have, and the rules they must keep.
 
-use crate::connect::{first_of, refusal, refusal_of, Connection, READ_TIMEOUT};
+use crate::connect::{first_of, page_of, refusal, refusal_of, Connection, READ_TIMEOUT};
 use crate::query_text::{parse, to_text};
 use mongodb::bson::{doc, Bson, Document};
 use serde::{Deserialize, Serialize};
@@ -231,17 +231,25 @@ impl Connection {
         first: bool,
     ) -> Result<SchemaReport, String> {
         let failed = |e| refusal("read", e);
-        let sample = self.client.database(database).collection::<Document>(collection);
-        let sample = sample.aggregate([sample_stage(size as i64, first)]).max_time(READ_TIMEOUT).with_type();
+        let stage = sample_stage(size as i64, first);
+        if let Some(shared) = self.shared() {
+            let page = page_of(shared.aggregate(database, collection, vec![stage]).await?, size).await?;
+            return Ok(infer_schema(&page.documents));
+        }
+        let sample = self.client()?.database(database).collection::<Document>(collection);
+        let sample = sample.aggregate([stage]).max_time(READ_TIMEOUT).with_type();
         let page = first_of(sample.await.map_err(failed)?, size, failed).await?;
         Ok(infer_schema(&page.documents))
     }
 
     pub async fn rules(&self, database: &str, collection: &str) -> Result<Rules, String> {
-        let Some(found) = self.described(database, collection).await? else {
-            return Err(format!("There is no collection {collection}."));
+        let options = if let Some(shared) = self.shared() {
+            shared.options(database, collection).await?
+        } else {
+            let found = self.described(database, collection).await?;
+            let found = found.ok_or(format!("There is no collection {collection}."))?;
+            found.get_document("options").cloned().unwrap_or_default()
         };
-        let options = found.get_document("options").cloned().unwrap_or_default();
         // The server leaves out what was never set, and then does this.
         let option = |name, otherwise: &str| options.get_str(name).unwrap_or(otherwise).to_string();
         Ok(Rules {
@@ -254,7 +262,10 @@ impl Connection {
     /// How many stored documents break the rules in `text`.
     pub async fn count_breaking(&self, database: &str, collection: &str, text: &str) -> Result<u64, String> {
         let breaking = doc! { "$nor": [parse(text)?] };
-        let collection = self.client.database(database).collection::<Document>(collection);
+        if let Some(shared) = self.shared() {
+            return shared.count(database, collection, &breaking, false).await;
+        }
+        let collection = self.client()?.database(database).collection::<Document>(collection);
         collection.count_documents(breaking).max_time(READ_TIMEOUT).await.map_err(|e| refusal("check", e))
     }
 
@@ -267,7 +278,7 @@ impl Connection {
             "validationLevel": &rules.level,
             "validationAction": &rules.action,
         };
-        let done = self.client.database(database).run_command(command).await;
+        let done = self.client()?.database(database).run_command(command).await;
         done.map(drop).map_err(|e| refusal_of("change", "the rules", e))
     }
 }

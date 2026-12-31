@@ -5,10 +5,10 @@ pub mod json;
 pub mod options;
 pub mod xlsx;
 
-use crate::connect::{refusal_of, Connection, Find};
+use crate::connect::{refusal_of, Connection, Documents, Find};
 use crate::files::{on_disk, replacing, Progress};
 use crate::pipeline::Pipeline;
-use futures::stream::{BoxStream, StreamExt};
+use futures::stream::StreamExt;
 use mongodb::bson::{doc, Bson, Document, RawDocumentBuf};
 use options::{project_document, validate_options, ExportOptions};
 use std::collections::HashSet;
@@ -169,12 +169,14 @@ pub fn text_of(documents: &[Document], format: Format, options: &ExportOptions) 
     String::from_utf8(bytes).map_err(|_| NO_TEXT.into())
 }
 
-type Documents = BoxStream<'static, Result<Document, String>>;
-
 impl Connection {
     async fn documents(&self, export: &Export, most: Option<u64>) -> Result<Documents, String> {
         let failed = |e| refusal_of("read", "the documents", e);
-        let collection = self.client.database(&export.database).collection::<RawDocumentBuf>(&export.collection);
+        // Asked for only where documents come from the server.
+        let collection = || {
+            let database = self.client()?.database(&export.database);
+            Ok::<_, String>(database.collection::<RawDocumentBuf>(&export.collection))
+        };
         let found = match &export.source {
             Source::Documents(documents) => {
                 return Ok(futures::stream::iter(documents.clone().into_iter().map(Ok)).boxed());
@@ -193,10 +195,18 @@ impl Connection {
                         shown.insert("_id", 0);
                     }
                 }
+                let most = wanted.into_iter().copied().chain(most).min();
+                // To the server, none is no limit.
+                if most == Some(0) {
+                    return Ok(futures::stream::empty().boxed());
+                }
+                if let Some(shared) = self.shared() {
+                    let (database, collection) = (&export.database, &export.collection);
+                    return shared.find(database, collection, &query.filter, &query.sort, &shown, *skip, most).await;
+                }
+                let collection = collection()?;
                 let find = collection.find(query.filter.clone()).sort(query.sort.clone()).projection(shown).skip(*skip);
-                match wanted.into_iter().copied().chain(most).min() {
-                    // To the server, none is no limit.
-                    Some(0) => return Ok(futures::stream::empty().boxed()),
+                match most {
                     Some(most) => find.limit(i64::try_from(most).unwrap_or(i64::MAX)).await,
                     None => find.await,
                 }
@@ -207,7 +217,10 @@ impl Connection {
                 }
                 let mut stages = pipeline.0.clone();
                 stages.extend(most.map(|most| doc! { "$limit": most as i64 }));
-                collection.aggregate(stages).with_type().await
+                if let Some(shared) = self.shared() {
+                    return shared.aggregate(&export.database, &export.collection, stages).await;
+                }
+                collection()?.aggregate(stages).with_type().await
             }
         };
         // Read as raw documents, as in `first_of`.

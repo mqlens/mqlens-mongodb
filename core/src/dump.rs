@@ -7,7 +7,7 @@ use crate::mongotools::{
     explain_database_tools_oidc_failure, extract_unsupported_tls_params, parse_tool_progress, prepare_tool_uri,
     redact_uris_in_text, write_tool_config, ToolProgress,
 };
-use crate::profiles::{CONFIRM_MSG, READ_ONLY_MSG};
+use crate::profiles::CONFIRM_MSG;
 use mongodb::bson::Document;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Read, Seek};
@@ -364,7 +364,8 @@ impl Connection {
     /// Runs a tool against this server and tells its last lines. It ends with
     /// this, so that it can be stopped.
     async fn run_tool(&self, tool: &str, args: &[String], mut hear: impl FnMut(&str)) -> Result<(), String> {
-        let uri = prepare_tool_uri(&self.uri, self._tunnel.is_some());
+        let direct = self.direct()?;
+        let uri = prepare_tool_uri(&direct.uri, direct._tunnel.is_some());
         let (uri, insecure) = extract_unsupported_tls_params(&uri);
         // Others on this computer could read a password among the arguments.
         let config = write_tool_config(&uri)?;
@@ -448,9 +449,7 @@ impl Connection {
         confirmed: bool,
         progress: Progress<'_>,
     ) -> Result<Restored, String> {
-        if self.is_read_only() {
-            return Err(READ_ONLY_MSG.into());
-        }
+        self.may_write()?;
         // Accounts that are there are replaced.
         if self.asks_for_name() && (options.drop || options.users) && !confirmed {
             return Err(CONFIRM_MSG.into());

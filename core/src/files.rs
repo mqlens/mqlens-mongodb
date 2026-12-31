@@ -116,9 +116,9 @@ pub(crate) fn replacing(path: &Path) -> Result<(tokio::fs::File, tempfile::TempP
 }
 
 impl Connection {
-    fn bucket(&self, database: &str, bucket: &str) -> GridFsBucket {
+    fn bucket(&self, database: &str, bucket: &str) -> Result<GridFsBucket, String> {
         let options = GridFsBucketOptions::builder().bucket_name(bucket.to_string()).build();
-        self.client.database(database).gridfs_bucket(options)
+        Ok(self.client()?.database(database).gridfs_bucket(options))
     }
 
     /// The first files with `part` in their name, and whether there are more.
@@ -135,7 +135,7 @@ impl Connection {
             _ => doc! { "filename": { "$regex": pattern, "$options": "i" } },
         };
         let failed = |e| refusal_of("read", "the files", e);
-        let files = self.client.database(database).collection::<RawDocumentBuf>(&format!("{bucket}.files"));
+        let files = self.client()?.database(database).collection::<RawDocumentBuf>(&format!("{bucket}.files"));
         let find = files.find(filter).sort(doc! { "filename": 1, "uploadDate": 1 });
         let cursor = find.limit(MOST as i64 + 1).max_time(READ_TIMEOUT).await.map_err(failed)?;
         let page = first_of(cursor, MOST, failed).await?;
@@ -160,7 +160,7 @@ impl Connection {
         let mut part = vec![0; PART];
         // A folder opens on some systems, and is found out here.
         let mut size = file.read(&mut part).await.map_err(|e| on_disk(path, e))?;
-        let bucket = self.bucket(database, bucket);
+        let bucket = self.bucket(database, bucket)?;
         let upload = bucket.open_upload_stream(name);
         let upload = if metadata.is_empty() { upload } else { upload.metadata(metadata) };
         let mut upload = upload.await.map_err(failed)?;
@@ -204,7 +204,7 @@ impl Connection {
         progress: Progress<'_>,
     ) -> Result<(), String> {
         let failed = |e| refusal_of("download", "the file", e);
-        let mut stored = self.bucket(database, bucket).open_download_stream(file.id.clone()).await.map_err(failed)?;
+        let mut stored = self.bucket(database, bucket)?.open_download_stream(file.id.clone()).await.map_err(failed)?;
         let (mut target, temporary) = replacing(path)?;
         let (mut part, mut fetched) = (vec![0; PART], 0);
         loop {
@@ -223,13 +223,13 @@ impl Connection {
 
     pub async fn rename_file(&self, database: &str, bucket: &str, file: &StoredFile, name: &str) -> Result<(), String> {
         self.writable(database, bucket)?;
-        let renamed = self.bucket(database, bucket).rename(file.id.clone(), named(name)?).await;
+        let renamed = self.bucket(database, bucket)?.rename(file.id.clone(), named(name)?).await;
         renamed.map_err(|e| refusal_of("rename", "the file", e))
     }
 
     pub async fn delete_file(&self, database: &str, bucket: &str, file: &StoredFile) -> Result<(), String> {
         self.writable(database, bucket)?;
-        let deleted = self.bucket(database, bucket).delete(file.id.clone()).await;
+        let deleted = self.bucket(database, bucket)?.delete(file.id.clone()).await;
         deleted.map_err(|e| refusal_of("delete", "the file", e))
     }
 }

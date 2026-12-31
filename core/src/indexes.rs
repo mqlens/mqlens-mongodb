@@ -2,8 +2,9 @@
 
 use crate::connect::{refusal_of, Connection};
 use crate::query_text::{parse, to_text};
+use crate::server::pb::mqlens::v1::IndexStat;
 use futures::stream::TryStreamExt;
-use mongodb::bson::{doc, Bson, Document};
+use mongodb::bson::{doc, Bson, DateTime, Document};
 use mongodb::Database;
 use std::collections::HashMap;
 
@@ -215,14 +216,29 @@ fn read_index(text: &str) -> Result<(String, Document), String> {
 
 impl Connection {
     pub async fn indexes(&self, database: &str, collection: &str) -> Result<Vec<Index>, String> {
-        let specs = list(&self.client.database(database), collection).await;
+        if let Some(shared) = self.shared() {
+            return Ok(shared.indexes(database, collection).await?.iter().map(Index::new).collect());
+        }
+        let specs = list(&self.client()?.database(database), collection).await;
         Ok(specs.map_err(|e| refusal_of("list", "the indexes", e))?.iter().map(Index::new).collect())
     }
 
     /// The size and use of each index by name. Not every account may ask, nor
     /// does every server count.
     pub async fn index_use(&self, database: &str, collection: &str) -> Result<HashMap<String, Use>, String> {
-        let collection = self.client.database(database).collection::<Document>(collection);
+        if let Some(shared) = self.shared() {
+            let day =
+                |ms| DateTime::from_millis(ms).try_to_rfc3339_string().ok().map(|day| day.chars().take(10).collect());
+            // Not counted, and not since a day, are the same to it.
+            let used = |index: IndexStat| Use {
+                size: index.size_bytes.max(0) as u64,
+                uses: (index.since_ms > 0).then_some(index.ops.max(0) as u64),
+                since: Some(index.since_ms).filter(|ms| *ms > 0).and_then(day),
+            };
+            let told = shared.index_stats(database, collection).await?.into_iter();
+            return Ok(told.map(|index| (index.name.clone(), used(index))).collect());
+        }
+        let collection = self.client()?.database(database).collection::<Document>(collection);
         let failed = |e| refusal_of("measure", "the indexes", e);
         // One for each shard.
         let stats: Vec<Document> = collection
@@ -262,7 +278,7 @@ impl Connection {
         self.writable(database, collection)?;
         let (name, spec) = read_index(text)?;
         let command = create_indexes_command(collection, spec, None);
-        let done = self.client.database(database).run_command(command).await;
+        let done = self.client()?.database(database).run_command(command).await;
         let done = done.map_err(|e| refusal_of("create", "the index", e))?;
         let (before, after) = (done.get("numIndexesBefore"), done.get("numIndexesAfter"));
         if before.is_some() && before == after {
@@ -275,7 +291,7 @@ impl Connection {
     pub async fn hide_index(&self, database: &str, collection: &str, name: &str, hidden: bool) -> Result<(), String> {
         self.writable(database, collection)?;
         let command = doc! { "collMod": collection, "index": { "name": name, "hidden": hidden } };
-        let done = self.client.database(database).run_command(command).await;
+        let done = self.client()?.database(database).run_command(command).await;
         done.map(drop).map_err(|e| refusal_of("change", "the index", e))
     }
 

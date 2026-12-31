@@ -1,9 +1,10 @@
 //! Changing one document at a time.
 
 use crate::compare::in_order_of;
-use crate::connect::{refusal, Connection, Find};
+use crate::connect::{refusal, Connection, Direct, Find};
 use crate::profiles::{ConnectionMode, CONFIRM_MSG, READ_ONLY_MSG};
 use crate::query_text::{parse, parse_list, to_text};
+use futures::TryStreamExt as _;
 use mongodb::bson::{doc, Bson, Document, RawDocumentBuf};
 use mongodb::options::UpdateModifications;
 use mongodb::Collection;
@@ -56,19 +57,26 @@ impl Opened {
 }
 
 impl Connection {
-    /// Whether the profile asks for no writes at all.
+    /// Whether nothing can be written, as the profile asks, or as this app does
+    /// not write through an MQLens Server yet.
     pub fn is_read_only(&self) -> bool {
-        self.mode == ConnectionMode::ReadOnly
+        self.is_shared() || self.mode == ConnectionMode::ReadOnly
     }
 
-    /// The collection to write to. Every write asks here.
-    //
-    // The third mode, a typed confirmation, is for `writable_at_once`.
-    pub(crate) fn writable(&self, database: &str, collection: &str) -> Result<Collection<RawDocumentBuf>, String> {
+    /// The way to the server for a change. Every one asks here.
+    pub(crate) fn may_write(&self) -> Result<&Direct, String> {
+        let direct = self.direct()?;
         if self.is_read_only() {
             return Err(READ_ONLY_MSG.into());
         }
-        Ok(self.client.database(database).collection(collection))
+        Ok(direct)
+    }
+
+    /// The collection to write to.
+    //
+    // The third mode, a typed confirmation, is for `writable_at_once`.
+    pub(crate) fn writable(&self, database: &str, collection: &str) -> Result<Collection<RawDocumentBuf>, String> {
+        Ok(self.may_write()?.client.database(database).collection(collection))
     }
 
     /// Reads the whole document behind `row`, which `query` found and may show
@@ -90,13 +98,16 @@ impl Connection {
         let id = row.get("_id").filter(|_| stored_id).cloned().ok_or(
             "These results do not include the documents' own _id, so MQLens cannot tell which document this is. Add _id to the fields.",
         )?;
-        let found: Option<RawDocumentBuf> = self
-            .client
-            .database(database)
-            .collection(collection)
-            .find_one(doc! { "_id": { "$eq": id.clone() } })
-            .await
-            .map_err(|e| refusal("read", e))?;
+        let this_one = doc! { "_id": { "$eq": id.clone() } };
+        let found: Option<RawDocumentBuf> = if let Some(shared) = self.shared() {
+            let all = Document::new();
+            let mut found = shared.find(database, collection, &this_one, &all, &all, 0, Some(1)).await?;
+            let found = found.try_next().await?;
+            found.map(|found| RawDocumentBuf::from_document(&found)).transpose().map_err(|e| e.to_string())?
+        } else {
+            let collection = self.client()?.database(database).collection(collection);
+            collection.find_one(this_one).await.map_err(|e| refusal("read", e))?
+        };
         let raw = found.ok_or("This document was deleted.")?;
         let document = Document::try_from(raw.as_ref()).map_err(|e| format!("Failed to read documents: {e}"))?;
         let text = to_text(&document);
@@ -184,7 +195,10 @@ impl Connection {
 
     /// How many documents a change to all that `query` finds is about.
     pub async fn count_exactly(&self, database: &str, collection: &str, query: &Find) -> Result<u64, String> {
-        let collection = self.client.database(database).collection::<Document>(collection);
+        if let Some(shared) = self.shared() {
+            return shared.count(database, collection, &query.filter, false).await;
+        }
+        let collection = self.client()?.database(database).collection::<Document>(collection);
         collection.count_documents(query.filter.clone()).await.map_err(|e| refusal("count", e))
     }
 

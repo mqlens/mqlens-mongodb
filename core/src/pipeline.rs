@@ -1,6 +1,6 @@
 //! Aggregation pipelines.
 
-use crate::connect::{first_of, refusal_of, Connection, Page, READ_TIMEOUT};
+use crate::connect::{first_of, page_of, refusal_of, Connection, Page, READ_TIMEOUT};
 use crate::profiles::CONFIRM_MSG;
 use crate::query_text::parse_list;
 use mongodb::bson::{doc, Bson, Document};
@@ -96,7 +96,10 @@ impl Connection {
     ) -> Result<Page, String> {
         // One more tells whether there are others.
         stages.push(doc! { "$limit": size as i64 + 1 });
-        let collection = self.client.database(database).collection::<Document>(collection);
+        if let Some(shared) = self.shared() {
+            return page_of(shared.aggregate(database, collection, stages).await?, size).await;
+        }
+        let collection = self.client()?.database(database).collection::<Document>(collection);
         let failed = |e| refusal_of("run", "the pipeline", e);
         let options = AggregateOptions::builder().max_time(limit).build();
         let found = collection.aggregate(stages).with_options(options).with_type().await.map_err(failed)?;

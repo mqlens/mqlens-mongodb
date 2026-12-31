@@ -6,23 +6,40 @@ use crate::oidc::{BrowserOpener, OidcSession};
 use crate::oidc_login::{attach_human_login, check_real_host_before_tunnel, HumanLogin, LoginReport};
 use crate::profiles::{ConnectionMode, ConnectionProfile};
 use crate::query_text;
+use crate::server::shared::Shared;
 use crate::ssh_tunnel::{self, SshTunnel};
 use crate::summary::summarize;
 use crate::uri::{normalize_mongodb_uri_options, uri_requests_oidc};
-use futures::TryStreamExt as _;
+use futures::stream::BoxStream;
+use futures::{StreamExt as _, TryStreamExt as _};
 use mongodb::bson::{doc, Bson, Document, RawDocumentBuf};
 use mongodb::error::{CommandError, Error, ErrorKind, WriteError, WriteFailure};
 use mongodb::options::ClientOptions;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// How many documents a collection opens with.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) type Documents = BoxStream<'static, Result<Document, String>>;
+/// What this app does only on a connection of its own.
+//
+// ponytail: until the writes, tools and screens for these are carried over.
+const NOT_YET: &str = "MQLens 1.5 cannot do this through an MQLens Server yet.";
 /// Longer text is cut: a grid cell is one line, and a document can hold 16 MB.
 const CELL_CHARS: usize = 200;
 
 /// Has to be used inside a tokio runtime, but can be dropped anywhere.
 pub struct Connection {
+    link: Link,
+    pub(crate) mode: ConnectionMode,
+}
+
+enum Link {
+    Direct(Direct),
+    /// Opened by an MQLens Server, which has the address and the password.
+    Shared(Shared),
+}
+
+pub(crate) struct Direct {
     pub(crate) client: mongodb::Client,
     /// Where it is, with the password, for tools that connect themselves.
     pub(crate) uri: String,
@@ -31,7 +48,6 @@ pub struct Connection {
     _sign_in: SignIn,
     /// Closes with the connection.
     pub(crate) _tunnel: Option<SshTunnel>,
-    pub(crate) mode: ConnectionMode,
 }
 
 /// The driver's own task runs the sign-in, so dropping the attempt does not end
@@ -94,18 +110,54 @@ impl Connection {
                 Some(key) => key.to_string(),
                 None => why_not(&e, &summarize(profile).hosts),
             })?;
-        Ok(Self { client, uri, id_token: oidc.use_id_token, _sign_in: sign_in, _tunnel: tunnel, mode: profile.connection_mode })
+        let direct = Direct { client, uri, id_token: oidc.use_id_token, _sign_in: sign_in, _tunnel: tunnel };
+        Ok(Self { link: Link::Direct(direct), mode: profile.connection_mode })
+    }
+
+    pub(crate) fn through(shared: Shared, mode: ConnectionMode) -> Self {
+        Self { link: Link::Shared(shared), mode }
+    }
+
+    /// The way to the server itself. All that has no way through an MQLens
+    /// Server asks here, and is refused.
+    pub(crate) fn direct(&self) -> Result<&Direct, String> {
+        match &self.link {
+            Link::Direct(direct) => Ok(direct),
+            Link::Shared(_) => Err(NOT_YET.into()),
+        }
+    }
+
+    pub(crate) fn client(&self) -> Result<&mongodb::Client, String> {
+        Ok(&self.direct()?.client)
+    }
+
+    pub(crate) fn shared(&self) -> Option<&Shared> {
+        match &self.link {
+            Link::Direct(_) => None,
+            Link::Shared(shared) => Some(shared),
+        }
+    }
+
+    /// Whether an MQLens Server opened it.
+    pub fn is_shared(&self) -> bool {
+        self.shared().is_some()
     }
 
     pub async fn databases(&self) -> Result<Vec<String>, String> {
-        self.client
+        if let Some(shared) = self.shared() {
+            return shared.databases().await;
+        }
+        self.client()?
             .list_database_names()
             .await
             .map_err(|e| format!("Failed to list databases: {e}"))
     }
 
     pub async fn collections(&self, database: &str) -> Result<Vec<CollectionInfo>, String> {
-        browse::list_collections(&self.client.database(database)).await
+        if let Some(shared) = self.shared() {
+            return shared.collections(database).await;
+        }
+        browse::list_collections(&self.client()?.database(database)).await
     }
 
     /// One page of what `query` finds, after the first `skip` documents.
@@ -117,9 +169,15 @@ impl Connection {
         skip: u64,
         size: usize,
     ) -> Result<Page, String> {
+        if let Some(shared) = self.shared() {
+            // One more, as below.
+            let most = Some(size as u64 + 1);
+            let found = shared.find(database, collection, &query.filter, &query.sort, &query.fields, skip, most);
+            return page_of(found.await?, size).await;
+        }
         let failed = |e| refusal("read", e);
         let found = self
-            .client
+            .client()?
             .database(database)
             .collection(collection)
             .find(query.filter.clone())
@@ -137,7 +195,10 @@ impl Connection {
     /// How many documents `query` finds in all. Without a filter the server
     /// answers from what it keeps, which can be slightly off after a crash.
     pub async fn count(&self, database: &str, collection: &str, query: &Find) -> Result<u64, String> {
-        let collection = self.client.database(database).collection::<Document>(collection);
+        if let Some(shared) = self.shared() {
+            return shared.count(database, collection, &query.filter, query.filter.is_empty()).await;
+        }
+        let collection = self.client()?.database(database).collection::<Document>(collection);
         let count = if query.filter.is_empty() {
             collection.estimated_document_count().max_time(READ_TIMEOUT).await
         } else {
@@ -145,6 +206,14 @@ impl Connection {
         };
         count.map_err(|e| refusal("count", e))
     }
+}
+
+/// The first `size` documents of `found`, and whether there are others.
+pub(crate) async fn page_of(found: Documents, size: usize) -> Result<Page, String> {
+    let mut documents: Vec<Document> = found.take(size + 1).try_collect().await?;
+    let more = documents.len() > size;
+    documents.truncate(size);
+    Ok(Page::new(documents, more))
 }
 
 /// The first `size` documents of `found`, which holds one more if there are others.

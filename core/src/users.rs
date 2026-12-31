@@ -132,7 +132,7 @@ fn to_bson(roles: &[RoleName]) -> Vec<Document> {
 
 impl Connection {
     async fn ask(&self, database: &str, what: &str, command: Document) -> Result<Document, String> {
-        let reply = self.client.database(database).run_command(command).await;
+        let reply = self.client()?.database(database).run_command(command).await;
         reply.map_err(|e| refusal_of("read", what, e))
     }
 
@@ -192,7 +192,7 @@ impl Connection {
 
     async fn manage(&self, database: &str, what: &str, command: Document) -> Result<(), String> {
         self.writable(database, "")?;
-        let done = self.client.database(database).run_command(command).await;
+        let done = self.client()?.database(database).run_command(command).await;
         done.map(drop).map_err(|e| refusal_of("change", what, e))
     }
 

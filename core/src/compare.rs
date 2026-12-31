@@ -41,8 +41,8 @@ pub struct Side {
 
 impl Side {
     /// Raw, because `Collection<Document>` rewrites some documents.
-    fn open(&self) -> Raw {
-        self.connection.client.database(&self.database).collection(&self.collection)
+    fn open(&self) -> Result<Raw, String> {
+        Ok(self.connection.client()?.database(&self.database).collection(&self.collection))
     }
 
     fn unread(&self, e: Error) -> String {
@@ -481,8 +481,8 @@ pub async fn compare(mut request: Request, progress: Progress<'_>) -> Result<Com
     let mut comparer = Comparer {
         ignore: left_out(&request),
         request: &request,
-        source: source.open(),
-        target: target.open(),
+        source: source.open()?,
+        target: target.open()?,
         counts: Counts::default(),
         differences: Vec::new(),
     };
@@ -635,7 +635,7 @@ impl Comparison {
             let (side, id) = (side.clone(), seen.map(|seen| seen.id.clone()));
             async move {
                 let Some(id) = id else { return Ok(None) };
-                let found = side.open().find_one(doc! { "_id": { "$eq": id } }).await.map_err(|e| side.unread(e))?;
+                let found = side.open()?.find_one(doc! { "_id": { "$eq": id } }).await.map_err(|e| side.unread(e))?;
                 found.as_ref().map(stored).transpose()
             }
         };
@@ -723,7 +723,7 @@ impl Comparison {
         tell: &UnboundedSender<u64>,
     ) -> Result<(), String> {
         let request = &self.request;
-        let source = request.source.open();
+        let source = request.source.open()?;
         let ignore = left_out(request);
         for batch in list.chunks(BATCH) {
             let batch: Vec<&Difference> = batch.iter().map(|ix| &self.differences[*ix]).collect();

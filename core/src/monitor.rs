@@ -85,36 +85,37 @@ pub struct Member {
     pub said: String,
 }
 
+async fn operations_of(client: &mongodb::Client, all: bool) -> Result<Vec<Operation>, Error> {
+    let wanted = doc! {
+        "active": true,
+        "op": { "$ne": "none" },
+        "command.comment": { "$ne": ASKING },
+        // Every client waits for one of these all the time.
+        "command.hello": { "$exists": false },
+    };
+    let stages = [
+        doc! { "$currentOp": { "allUsers": all } },
+        doc! { "$match": wanted },
+        doc! { "$sort": { "microsecs_running": -1 } },
+        doc! { "$limit": MOST },
+    ];
+    let admin = client.database("admin");
+    let ask = admin.aggregate(stages).comment(ASKING).max_time(READ_TIMEOUT);
+    ask.await?.map_ok(|operation| Operation::read(&operation)).try_collect().await
+}
+
 impl Connection {
     /// The operations that run now, the longest first, and whether those of
     /// other users are among them.
     pub async fn operations(&self) -> Result<(Vec<Operation>, bool), String> {
-        match self.operations_of(true).await {
+        let client = self.client()?;
+        match operations_of(client, true).await {
             Err(error) if code(&error) == Some(UNAUTHORIZED) => {
-                let own = self.operations_of(false).await.map_err(|e| failed("operations", e))?;
+                let own = operations_of(client, false).await.map_err(|e| failed("operations", e))?;
                 Ok((own, false))
             }
             all => Ok((all.map_err(|e| failed("operations", e))?, true)),
         }
-    }
-
-    async fn operations_of(&self, all: bool) -> Result<Vec<Operation>, Error> {
-        let wanted = doc! {
-            "active": true,
-            "op": { "$ne": "none" },
-            "command.comment": { "$ne": ASKING },
-            // Every client waits for one of these all the time.
-            "command.hello": { "$exists": false },
-        };
-        let stages = [
-            doc! { "$currentOp": { "allUsers": all } },
-            doc! { "$match": wanted },
-            doc! { "$sort": { "microsecs_running": -1 } },
-            doc! { "$limit": MOST },
-        ];
-        let admin = self.client.database("admin");
-        let ask = admin.aggregate(stages).comment(ASKING).max_time(READ_TIMEOUT);
-        ask.await?.map_ok(|operation| Operation::read(&operation)).try_collect().await
     }
 
     /// Asks the server to stop it, which it does at its next chance.
@@ -141,7 +142,7 @@ impl Connection {
     }
 
     async fn admin(&self, what: &str, command: Document) -> Result<Document, String> {
-        self.client.database("admin").run_command(command).await.map_err(|e| failed(what, e))
+        self.client()?.database("admin").run_command(command).await.map_err(|e| failed(what, e))
     }
 }
 
@@ -348,7 +349,7 @@ pub struct Shape {
 
 impl Connection {
     pub async fn profiling(&self, database: &str) -> Result<Profiling, String> {
-        let database = self.client.database(database);
+        let database = self.client()?.database(database);
         let ask = database.run_command(doc! { "profile": -1 });
         let status = ask.await.map_err(|e| refusal_of("read", "the profiler", e))?;
         Ok(Profiling { level: number(&status, "was") as i32, slow: number(&status, "slowms") as i64 })
@@ -356,7 +357,7 @@ impl Connection {
 
     pub async fn set_profiling(&self, database: &str, level: i32, slow: i64) -> Result<(), String> {
         self.writable(database, "system.profile")?;
-        let database = self.client.database(database);
+        let database = self.client()?.database(database);
         let set = database.run_command(doc! { "profile": level, "slowms": slow });
         set.await.map(drop).map_err(|e| refusal_of("change", "the profiler", e))
     }
@@ -364,7 +365,7 @@ impl Connection {
     /// What the profiler has kept lately, what took most time first.
     pub async fn profiled(&self, database: &str) -> Result<Vec<Shape>, String> {
         let failed = |e| refusal_of("read", "the profiler", e);
-        let kept = self.client.database(database).collection::<RawDocumentBuf>("system.profile");
+        let kept = self.client()?.database(database).collection::<RawDocumentBuf>("system.profile");
         let others = doc! { "ns": { "$ne": format!("{database}.system.profile") } };
         let find = kept.find(others).sort(doc! { "$natural": -1 }).limit(PROFILED).max_time(READ_TIMEOUT);
         let mut found = find.await.map_err(failed)?;

@@ -3,7 +3,7 @@
 use crate::connect::{refusal_of, Connection};
 use crate::monitor::number;
 use crate::pipeline::Pipeline;
-use crate::profiles::{CONFIRM_MSG, READ_ONLY_MSG};
+use crate::profiles::CONFIRM_MSG;
 use crate::query_text::parse;
 use futures::stream::TryStreamExt;
 use mongodb::bson::{doc, Document};
@@ -34,10 +34,7 @@ pub(crate) fn own(name: &str) -> String {
 
 impl Connection {
     fn may_make(&self) -> Result<(), String> {
-        if self.is_read_only() {
-            return Err(READ_ONLY_MSG.into());
-        }
-        Ok(())
+        self.may_write().map(drop)
     }
 
     /// Whether a collection, or else the database, may go or go by another name.
@@ -60,7 +57,7 @@ impl Connection {
     pub(crate) async fn described(&self, database: &str, name: &str) -> Result<Option<Document>, String> {
         let command = doc! { "listCollections": 1, "filter": { "name": name } };
         let failed = |e| refusal_of("read about", name, e);
-        let mut found = self.client.database(database).run_cursor_command(command).await.map_err(failed)?;
+        let mut found = self.client()?.database(database).run_cursor_command(command).await.map_err(failed)?;
         found.try_next().await.map_err(failed)
     }
 
@@ -163,7 +160,7 @@ impl Connection {
         }
         // Without them the old name would stay. Nothing is lost if they do.
         for own in ["system.views", "system.profile"] {
-            self.client.database(from).collection::<Document>(own).drop().await.ok();
+            self.client()?.database(from).collection::<Document>(own).drop().await.ok();
         }
         Ok(())
     }
@@ -171,7 +168,7 @@ impl Connection {
     /// Drops a collection or a view.
     pub async fn drop_collection(&self, database: &str, name: &str, confirmed: bool) -> Result<(), String> {
         self.may_lose(database, Some(name), confirmed)?;
-        let dropped = self.client.database(database).collection::<Document>(name).drop().await;
+        let dropped = self.client()?.database(database).collection::<Document>(name).drop().await;
         dropped.map_err(|e| refusal_of("drop", name, e))
     }
 
@@ -183,7 +180,7 @@ impl Connection {
 
     pub async fn drop_database(&self, name: &str, confirmed: bool) -> Result<(), String> {
         self.may_lose(name, None, confirmed)?;
-        self.client.database(name).drop().await.map_err(|e| refusal_of("drop", name, e))
+        self.client()?.database(name).drop().await.map_err(|e| refusal_of("drop", name, e))
     }
 
     /// What a collection, or else the database, holds, in words.
@@ -192,7 +189,7 @@ impl Connection {
             Some(collection) => doc! { "collStats": collection },
             None => doc! { "dbStats": 1 },
         };
-        let told = self.client.database(database).run_command(command).await;
+        let told = self.client()?.database(database).run_command(command).await;
         let told = told.map_err(|e| refusal_of("measure", collection.unwrap_or(database), e))?;
         let many = |field: &str, one: &str, more: &str| match number(&told, field) {
             1. => format!("1 {one}"),
@@ -217,7 +214,7 @@ impl Connection {
     }
 
     async fn shape(&self, database: &str, command: Document, act: &str, what: &str) -> Result<(), String> {
-        let done = self.client.database(database).run_command(command).await;
+        let done = self.client()?.database(database).run_command(command).await;
         done.map(drop).map_err(|e| refusal_of(act, what, e))
     }
 }

@@ -3,7 +3,6 @@
 
 use crate::connect::{Connection, Page};
 use crate::oidc_login::uri_requests_oidc;
-use crate::profiles::READ_ONLY_MSG;
 use crate::share::{self, Share};
 use crate::uri::normalize_mongodb_uri_options;
 use mongodb::bson::Document;
@@ -56,17 +55,15 @@ struct Left {
 impl Connection {
     /// Starts the `mongosh` at `program`, signed in as this connection is.
     pub async fn shell(&self, program: &str, database: &str) -> Result<Shell, String> {
-        if self.is_read_only() {
-            return Err(READ_ONLY_MSG.into());
-        }
-        let uri = normalize_mongodb_uri_options(&self.uri);
+        let direct = self.may_write()?;
+        let uri = normalize_mongodb_uri_options(&direct.uri);
         let mut command = Command::new(program);
         command.arg("--quiet");
         let company = on_command_line(&uri)?;
         if !company {
             command.arg("--nodb");
         } else {
-            if self.id_token {
+            if direct.id_token {
                 command.arg("--oidcIdTokenAsAccessToken");
             }
             command.arg(&uri);

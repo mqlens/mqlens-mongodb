@@ -837,7 +837,10 @@ impl CollectionView {
 
     fn render_writes(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if self.place.connection.is_read_only() {
-            let text = "Writes are blocked";
+            let text = match self.place.connection.is_shared() {
+                true => "Only reading through a server for now",
+                false => "Writes are blocked",
+            };
             return Some(
                 h_flex()
                     .id("writes-blocked")

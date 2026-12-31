@@ -1382,6 +1382,11 @@ impl DataService for Fake {
             state.data_calls += 1;
             state.last_find = Some(request.get_ref().clone());
         }
+        // A real one reads the sort into a map, and its driver wants an order.
+        let sort: serde_json::Value = serde_json::from_str(&request.get_ref().sort_json).unwrap_or_default();
+        if sort.as_object().is_some_and(|sort| sort.len() > 1) {
+            return Err(Status::internal("multi-key map passed in for ordered parameter sort"));
+        }
         let limit = usize::try_from(request.get_ref().limit).unwrap_or(0);
         Ok(Response::new(self.batches(limit)))
     }

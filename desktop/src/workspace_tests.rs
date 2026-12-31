@@ -4056,3 +4056,134 @@ async fn closing_the_app_signs_out_of_servers(cx: &mut TestAppContext) {
     cx.quit();
     assert_eq!(env.fake.with(|fake| fake.live_families()), 0);
 }
+
+#[gpui_kit::test]
+async fn a_shared_connection_can_be_browsed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let env = engine::run(async { Ok(Env::new().await) }).await.unwrap();
+    env.fake.with(|fake| {
+        fake.version_failure = Some(Code::Unavailable);
+        fake.documents = vec![doc! { "_id": 7, "customer": "Ada" }];
+        fake.count_result = 1;
+    });
+    let saved = "mongodb://127.0.0.1:1";
+    let window = open_with(cx, &[saved], vec![env.account.clone()]);
+    let sign_in = async |cx: &mut TestAppContext| {
+        click(cx, window, ("server-sign-in", 0usize)).await;
+        fill(cx, window, "server-password", PASSWORD).await;
+        press(cx, window, "enter");
+        wait_for(cx, window, "shared/0/c1").await;
+        cx.executor().advance_clock(Duration::from_secs(1));
+    };
+    sign_in(cx).await;
+
+    let connect = "connect-shared/0/c1";
+    assert_eq!(label(cx, window, connect).unwrap(), "Connect to Orders");
+    click(cx, window, connect).await;
+    wait_for(cx, window, "shared-error/0/c1").await;
+    env.fake.with(|fake| fake.version_failure = None);
+    click(cx, window, connect).await;
+    wait_for(cx, window, "1/orders").await;
+    assert!(label(cx, window, "shared-error/0/c1").is_none());
+    assert_eq!(
+        label(cx, window, connect).unwrap(),
+        "Disconnect from Orders"
+    );
+    click(cx, window, "1/orders").await;
+    wait_for(cx, window, "1/orders/Collections/customers").await;
+    // Only what works through a server is offered.
+    assert_eq!(
+        tree(cx, window),
+        [
+            "Orders",
+            "admin",
+            "orders",
+            "Collections, 3",
+            "customers",
+            "legacy",
+            "metrics",
+            "Views, 1"
+        ]
+    );
+    let menu = async |cx: &mut TestAppContext, row: &str| {
+        open_menu(cx, window, row).await;
+        let items = look(cx, window, |window| {
+            let items = window.elements().into_iter();
+            let items = items.filter(|e| e.role() == Some(Role::MenuItem));
+            let items: Vec<_> = items
+                .filter_map(|e| e.label().map(str::to_string))
+                .collect();
+            items
+        });
+        press(cx, window, "escape");
+        items
+    };
+    assert_eq!(menu(cx, "1").await, ["Read again"]);
+    assert_eq!(menu(cx, "1/orders").await, ["Read again"]);
+    assert_eq!(menu(cx, "1/orders/Collections/customers").await, ["Export"]);
+
+    choose_for(cx, window, "1/orders", "Read again").await;
+    wait_for(cx, window, "1/orders/Collections/customers").await;
+    choose_for(cx, window, "1/orders/Collections/customers", "Export").await;
+    click(cx, window, "close-export").await;
+
+    click(cx, window, "1/orders/Collections/customers").await;
+    click_row(cx, window, "7, Ada").await;
+    wait_for(cx, window, "document").await;
+    assert_eq!(
+        label(cx, window, "writes-blocked").unwrap(),
+        "Only reading through a server for now"
+    );
+
+    // It ends with the sign-in.
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("server-sign-out", 0usize)).await;
+    wait_until_gone(cx, window, "1").await;
+    sign_in(cx).await;
+    assert_eq!(label(cx, window, connect).unwrap(), "Connect to Orders");
+    click(cx, window, connect).await;
+    wait_for_label(cx, window, connect, "Disconnect").await;
+    click(cx, window, connect).await;
+    assert_eq!(label(cx, window, connect).unwrap(), "Connect to Orders");
+    assert!(tree(cx, window).is_empty());
+
+    // Or when it is shared no longer.
+    click(cx, window, connect).await;
+    wait_for_label(cx, window, connect, "Disconnect").await;
+    env.fake.with(|fake| fake.connections.clear());
+    click(cx, window, ("server-again", 0usize)).await;
+    let none = "Nobody has shared a connection with you yet.";
+    wait_for_label(cx, window, ("server-note", 0usize), none).await;
+    assert!(tree(cx, window).is_empty());
+}
+
+#[gpui_kit::test]
+async fn a_shared_connection_is_not_offered_to_compare_with(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_a_desktop_beside_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = runtime.block_on(mongodb::Client::with_uri_str(&uri));
+    let db = client.unwrap().database(&name);
+    let orders = db.collection("orders");
+    let added = async { orders.insert_one(doc! { "_id": 1 }).await };
+    runtime.block_on(added).unwrap();
+    cx.executor().allow_parking();
+    let env = engine::run(async { Ok(Env::new().await) }).await.unwrap();
+
+    let window = open_with(cx, &[&uri], vec![env.account.clone()]);
+    click(cx, window, ("server-sign-in", 0usize)).await;
+    fill(cx, window, "server-password", PASSWORD).await;
+    press(cx, window, "enter");
+    click(cx, window, "connect-shared/0/c1").await;
+    wait_for(cx, window, "1/orders").await;
+    click(cx, window, ("connect", 0usize)).await;
+    click(cx, window, format!("0/{name}")).await;
+    let orders = format!("0/{name}/Collections/orders");
+    choose_for(cx, window, &orders, "Compare with").await;
+    wait_for(cx, window, "compare-connection").await;
+    let to = label(cx, window, "compare-connection").unwrap();
+    runtime.block_on(async { db.drop().await }).unwrap();
+    assert!(to.ends_with("Server 0"), "{to}");
+}

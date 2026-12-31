@@ -6,7 +6,7 @@ use crate::indexes;
 use crate::mcp_tools::*;
 use crate::oidc_login::no_browser_opener;
 use crate::pipeline::Pipeline;
-use crate::profiles::{ConnectionMode, ConnectionProfile, READ_ONLY_MSG};
+use crate::profiles::{ConnectionMode, ConnectionProfile};
 use crate::query_text::to_text;
 use crate::sync::constant_time_eq;
 use crate::uri::uri_requests_oidc;
@@ -338,9 +338,7 @@ struct Asked<'a> {
 }
 
 fn may_write(connection: &Connection, confirmed: bool, tool: &str) -> Result<(), String> {
-    if connection.is_read_only() {
-        return Err(READ_ONLY_MSG.into());
-    }
+    connection.may_write()?;
     require_confirm(confirmed, tool)
 }
 
@@ -538,7 +536,7 @@ impl Session {
         let at = &format!("{}.{}", args.database, args.collection);
         let id = args.connection_id.clone();
         self.on("list_indexes", &id, at, |connection, _| async move {
-            let database = connection.client.database(&args.database);
+            let database = connection.client()?.database(&args.database);
             let specs = indexes::list(&database, &args.collection).await;
             let specs = specs.map_err(|e| format!("Failed to list indexes: {e}"))?;
             let used = connection.index_use(&args.database, &args.collection).await.unwrap_or_default();
@@ -686,6 +684,6 @@ impl Connection {
     async fn explain(&self, database: &str, query: Document) -> Result<Document, String> {
         let within = READ_TIMEOUT.as_millis() as i64;
         let command = doc! { "explain": query, "verbosity": "executionStats", "maxTimeMS": within };
-        self.client.database(database).run_command(command).await.map_err(|e| format!("Explain failed: {e}"))
+        self.client()?.database(database).run_command(command).await.map_err(|e| format!("Explain failed: {e}"))
     }
 }

@@ -14,7 +14,7 @@ use crate::generate::GenerateView;
 use crate::import::{ImportEvent, ImportView};
 use crate::monitor::MonitorView;
 use crate::restore::RestoreView;
-use crate::servers::ServerView;
+use crate::servers::{ServerEvent, ServerView};
 use crate::share::{self, ShareView};
 use crate::shell::{self, ShellView};
 use crate::tasks::{State, Tasks};
@@ -59,6 +59,9 @@ const BUCKETS: &str = "GridFS buckets";
 
 pub struct Workspace {
     saved: Vec<Saved>,
+    /// Those opened through a server, numbered after the saved ones. One that is
+    /// closed leaves its number unused.
+    shared: Vec<Option<ThroughServer>>,
     servers: Vec<Entity<ServerView>>,
     /// Why there are none.
     servers_error: Option<SharedString>,
@@ -160,15 +163,34 @@ fn phase_name(phase: &TestPhase) -> &'static str {
     }
 }
 
+struct ThroughServer {
+    server: usize,
+    id: String,
+    name: SharedString,
+    open: Open,
+}
+
 struct Open {
     connection: Arc<Connection>,
-    _shared: Shared,
-    /// A company sign-in that runs out needs the browser again.
-    _browser: Task<()>,
+    /// What a saved one also has: its place among those agents see, and the
+    /// browser, as a company sign-in that runs out needs it again.
+    _own: Option<(Shared, Task<()>)>,
     databases: Load<Vec<String>>,
     collections: HashMap<String, Load<Vec<CollectionInfo>>>,
     /// By the database each was opened for, and gone with the connection.
     shells: HashMap<String, Entity<ShellView>>,
+}
+
+impl Open {
+    fn new(connection: Arc<Connection>, own: Option<(Shared, Task<()>)>) -> Self {
+        Self {
+            connection,
+            _own: own,
+            databases: Load::Failed("".into()),
+            collections: HashMap::new(),
+            shells: HashMap::new(),
+        }
+    }
 }
 
 enum Load<T> {
@@ -388,10 +410,18 @@ impl Workspace {
                     test: None,
                 })
                 .collect(),
+            shared: Vec::new(),
             servers: servers
                 .into_iter()
                 .enumerate()
-                .map(|(ix, account)| cx.new(|cx| ServerView::new(ix, account, cx)))
+                .map(|(ix, account)| {
+                    let view = cx.new(|cx| ServerView::new(ix, account, cx));
+                    let on_event = move |this: &mut Self, _, event: &_, cx: &mut Context<Self>| {
+                        this.on_server(ix, event, cx)
+                    };
+                    cx.subscribe(&view, on_event).detach();
+                    view
+                })
                 .collect(),
             servers_error,
             tree,
@@ -406,10 +436,25 @@ impl Workspace {
     }
 
     fn open_mut(&mut self, ix: usize) -> Option<&mut Open> {
-        match &mut self.saved.get_mut(ix)?.link {
+        if let Some(through) = ix.checked_sub(self.saved.len()) {
+            return Some(&mut self.shared.get_mut(through)?.as_mut()?.open);
+        }
+        match &mut self.saved[ix].link {
             Link::Open(open) => Some(open),
             _ => None,
         }
+    }
+
+    /// Every open connection, with its number and name.
+    fn opens(&self) -> impl Iterator<Item = (usize, &SharedString, &Open)> {
+        let saved = self.saved.iter().map(|saved| match &saved.link {
+            Link::Open(open) => Some((&saved.row.name, open)),
+            _ => None,
+        });
+        let shared = self.shared.iter();
+        let shared = shared.map(|one| one.as_ref().map(|one| (&one.name, &one.open)));
+        let all = saved.chain(shared).enumerate();
+        all.filter_map(|(ix, open)| open.map(|(name, open)| (ix, name, open)))
     }
 
     /// Connects, stops connecting, or disconnects.
@@ -431,10 +476,7 @@ impl Workspace {
             });
         } else {
             saved.link = Link::Closed(None);
-            let id = ix.to_string();
-            self.expanded.retain(|node| !belongs(node, &id));
-            self.showing.take_if(|showing| belongs(&showing.node, &id));
-            self.rebuild_tree(cx);
+            self.closed(ix, cx);
         }
         cx.notify();
     }
@@ -514,21 +556,52 @@ impl Workspace {
             Ok(connection) => {
                 let connection = Arc::new(connection);
                 let agents = &self.agents.read(cx).agents;
-                *link = Link::Open(Open {
-                    _shared: agents.share(&profile.id, connection.clone()),
-                    connection,
-                    _browser: opening.browser,
-                    databases: Load::Failed("".into()),
-                    collections: HashMap::new(),
-                    shells: HashMap::new(),
-                });
-                let id: SharedString = ix.to_string().into();
-                self.expanded.insert(id.clone());
-                self.load(&id, false, cx);
+                let shared = agents.share(&profile.id, connection.clone());
+                *link = Link::Open(Open::new(connection, Some((shared, opening.browser))));
+                self.list(ix, cx);
             }
             Err(error) => *link = Link::Closed(Some(error.into())),
         }
         cx.notify();
+    }
+
+    fn list(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let id: SharedString = ix.to_string().into();
+        self.expanded.insert(id.clone());
+        self.load(&id, false, cx);
+    }
+
+    /// Opens or closes what a server shares.
+    //
+    // Agents do not get these: what they may do is chosen for saved ones only.
+    fn on_server(&mut self, server: usize, event: &ServerEvent, cx: &mut Context<Self>) {
+        match event {
+            ServerEvent::Opened(shared, connection) => {
+                self.shared.push(Some(ThroughServer {
+                    server,
+                    id: shared.id.clone(),
+                    name: shared.name.clone().into(),
+                    open: Open::new(connection.clone(), None),
+                }));
+                self.list(self.saved.len() + self.shared.len() - 1, cx);
+            }
+            ServerEvent::Closed(id) => {
+                let is_it = |one: &mut ThroughServer| one.server == server && one.id == *id;
+                let mut all = self.shared.iter_mut();
+                if let Some(at) = all.position(|one| one.take_if(is_it).is_some()) {
+                    self.closed(self.saved.len() + at, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Takes what belongs to a closed connection off the screen.
+    fn closed(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let id = ix.to_string();
+        self.expanded.retain(|node| !belongs(node, &id));
+        self.showing.take_if(|showing| belongs(&showing.node, &id));
+        self.rebuild_tree(cx);
     }
 
     /// Lists what an expanded row holds, unless it is listed already and need
@@ -770,9 +843,10 @@ impl Workspace {
         else {
             return menu;
         };
-        let Some(Link::Open(open)) = self.saved.get(ix).map(|saved| &saved.link) else {
+        let Some((_, _, open)) = self.opens().find(|open| open.0 == ix) else {
             return menu;
         };
+        let direct = !open.connection.is_shared();
         let writable = !open.connection.is_read_only();
         let item = |name: &'static str, what: What, goes: bool| {
             let node = goes.then(|| id.clone());
@@ -809,18 +883,22 @@ impl Workspace {
             pipeline: "[\n  { $match: {  } }\n]".into(),
         };
         match Node::parse(id) {
-            Node::Connection(ix) => menu.item(again).item(dump).when(writable, |menu| {
-                let restore =
-                    cx.listener(move |this: &mut Self, _, window, cx| this.restore(ix, window, cx));
-                menu.item(PopupMenuItem::new("Restore").on_click(restore))
-                    .item(shell)
-                    .item(item("New database", What::Collection(None), false))
-            }),
+            Node::Connection(ix) => {
+                menu.item(again)
+                    .when(direct, |menu| menu.item(dump))
+                    .when(writable, |menu| {
+                        let restore = cx.listener(move |this: &mut Self, _, window, cx| {
+                            this.restore(ix, window, cx)
+                        });
+                        menu.item(PopupMenuItem::new("Restore").on_click(restore))
+                            .item(shell)
+                            .item(item("New database", What::Collection(None), false))
+                    })
+            }
             Node::Database(_, database) => {
                 let whole = Thing::Database(database.into());
                 menu.item(again)
-                    .item(copy)
-                    .item(dump)
+                    .when(direct, |menu| menu.item(copy).item(dump))
                     .when(writable, |menu| {
                         let collection = What::Collection(Some(database.into()));
                         let add = |generates| {
@@ -853,7 +931,7 @@ impl Workspace {
                     });
                     menu.item(PopupMenuItem::new("Export").on_click(export))
                 });
-                let copies = matches!(group, Some("Collections" | "Views"));
+                let copies = direct && matches!(group, Some("Collections" | "Views"));
                 let menu = menu.when(copies, |menu| {
                     let id = id.clone();
                     let compare = cx.listener(move |this: &mut Self, _, window, cx| {
@@ -1100,16 +1178,16 @@ impl Workspace {
     }
 
     fn open_connections(&self) -> Vec<Target> {
-        let open = self.saved.iter().enumerate();
-        let open = open.filter_map(|(ix, saved)| match &saved.link {
-            Link::Open(open) => Some(Target {
-                ix,
-                name: saved.row.name.clone(),
-                connection: open.connection.clone(),
-            }),
-            _ => None,
+        // The pages these are for work without a server only.
+        let direct = self
+            .opens()
+            .filter(|(.., open)| !open.connection.is_shared());
+        let targets = direct.map(|(ix, name, open)| Target {
+            ix,
+            name: name.clone(),
+            connection: open.connection.clone(),
         });
-        open.collect()
+        targets.collect()
     }
 
     /// Compares a collection with another one, on any open connection.
@@ -1233,13 +1311,8 @@ impl Workspace {
 
     fn rebuild_tree(&mut self, cx: &mut Context<Self>) {
         let items: Vec<TreeItem> = self
-            .saved
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, saved)| {
-                let Link::Open(open) = &saved.link else {
-                    return None;
-                };
+            .opens()
+            .map(|(ix, name, open)| {
                 let id = ix.to_string();
                 let mut children = open.databases.items(&id, |names| {
                     names
@@ -1247,10 +1320,12 @@ impl Workspace {
                         .map(|name| self.database_item(&id, name, open))
                         .collect()
                 });
-                children.insert(0, TreeItem::new(format!("{id}//monitor"), "Monitor"));
-                children.insert(1, TreeItem::new(format!("{id}//users"), "Users and roles"));
-                children.insert(2, TreeItem::new(format!("{id}//changes"), "Live changes"));
-                Some(self.folder(id, saved.row.name.clone(), children))
+                if !open.connection.is_shared() {
+                    children.insert(0, TreeItem::new(format!("{id}//monitor"), "Monitor"));
+                    children.insert(1, TreeItem::new(format!("{id}//users"), "Users and roles"));
+                    children.insert(2, TreeItem::new(format!("{id}//changes"), "Live changes"));
+                }
+                self.folder(id, name.clone(), children)
             })
             .collect();
         let shown = self.showing.as_ref().map(|showing| showing.node.clone());
@@ -1281,15 +1356,22 @@ impl Workspace {
         let children = match open.collections.get(name) {
             None => Vec::new(),
             Some(load) => load.items(&id, |collections| {
-                let changes = TreeItem::new(format!("{id}//changes"), "Live changes");
-                let groups = self.groups(&id, collections);
-                std::iter::once(changes).chain(groups).collect()
+                let direct = !open.connection.is_shared();
+                let changes = || TreeItem::new(format!("{id}//changes"), "Live changes");
+                let groups = self.groups(&id, collections, direct);
+                direct.then(changes).into_iter().chain(groups).collect()
             }),
         };
         self.folder(id, name.to_string(), children)
     }
 
-    fn groups(&self, parent: &str, collections: &[CollectionInfo]) -> Vec<TreeItem> {
+    /// Without buckets, theirs are collections like others.
+    fn groups(
+        &self,
+        parent: &str,
+        collections: &[CollectionInfo],
+        with_buckets: bool,
+    ) -> Vec<TreeItem> {
         let mut groups = [
             ("Collections", Vec::new()),
             ("Views", Vec::new()),
@@ -1299,7 +1381,9 @@ impl Workspace {
         let names = collections
             .iter()
             .map(|collection| collection.name.as_str());
-        groups[2].1 = buckets(names).into_iter().map(String::from).collect();
+        if with_buckets {
+            groups[2].1 = buckets(names).into_iter().map(String::from).collect();
+        }
         let in_bucket = |name: &str| {
             let bucket = name.strip_suffix(".files").or(name.strip_suffix(".chunks"));
             bucket.is_some_and(|bucket| groups[2].1.iter().any(|other| other == bucket))
@@ -1460,10 +1544,7 @@ impl Workspace {
     }
 
     fn has_sidebar(&self, cx: &App) -> bool {
-        let any_open = self
-            .saved
-            .iter()
-            .any(|saved| matches!(saved.link, Link::Open(_)));
+        let any_open = self.opens().next().is_some();
         let agents = matches!(&self.showing, Some(showing) if matches!(showing.view, View::Agents));
         any_open || agents || self.agents.read(cx).is_on() || !self.tasks.read(cx).is_empty()
     }

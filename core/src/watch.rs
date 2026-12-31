@@ -70,13 +70,14 @@ impl Connection {
         kinds: &[&str],
         from: Option<Position>,
     ) -> Result<Watch, String> {
-        let database = database.map(|database| self.client.database(database));
+        let client = self.client()?;
+        let database = database.map(|database| client.database(database));
         let collection = database.as_ref().zip(collection);
         let collection = collection.map(|(database, name)| database.collection::<Document>(name));
         let watch = match (&database, &collection) {
             (_, Some(collection)) => collection.watch(),
             (Some(database), None) => database.watch(),
-            (None, None) => self.client.watch(),
+            (None, None) => client.watch(),
         };
         let mut wanted = vec![doc! { "operationType": { "$in": kinds } }];
         if let Some(from) = &from {
@@ -98,7 +99,7 @@ impl Connection {
     /// The document as it is now, if it is still there.
     pub async fn changed_document(&self, change: &Change) -> Result<Option<String>, String> {
         let Some(key) = &change.key else { return Ok(None) };
-        let documents = self.client.database(&change.database).collection::<RawDocumentBuf>(&change.collection);
+        let documents = self.client()?.database(&change.database).collection::<RawDocumentBuf>(&change.collection);
         let failed = |e| refusal_of("read", "the document", e);
         let document = documents.find_one(key.clone()).max_time(READ_TIMEOUT).await.map_err(failed)?;
         let document = document.map(|document| Document::try_from(document.as_ref()));

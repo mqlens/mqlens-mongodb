@@ -2,7 +2,7 @@
 //! may write, and a server ends a session whose token is used twice, so 1.5
 //! signs in beside it and keeps what it gets in memory.
 
-use crate::connect::in_words;
+use crate::connect::{in_words, Connection};
 use crate::oidc::{BrowserOpener, OidcSession};
 use crate::profiles::ConnectionMode;
 use crate::server::accounts::ServerAccount;
@@ -10,6 +10,7 @@ use crate::server::channel::client;
 use crate::server::pb::mqlens::v1::connection_service_client::ConnectionServiceClient;
 use crate::server::pb::mqlens::v1::{ListConnectionsRequest, OidcProvider};
 use crate::server::session::{self, AccountSession, Credentials, TokenStore, BROWSER_TIMEOUT};
+use crate::server::shared::Shared;
 use std::sync::{Arc, Mutex, PoisonError};
 use zeroize::Zeroizing;
 
@@ -77,11 +78,7 @@ impl SignedIn {
     }
 
     /// Sends the person to `open`, and waits for them until this is dropped.
-    pub async fn with_browser(
-        account: &ServerAccount,
-        provider: &str,
-        open: &BrowserOpener,
-    ) -> Result<Self, String> {
+    pub async fn with_browser(account: &ServerAccount, provider: &str, open: &BrowserOpener) -> Result<Self, String> {
         let login = OidcSession::new(Arc::new(|_| {}));
         let code = session::browser_code(account, provider, &login, open, BROWSER_TIMEOUT).await.map_err(in_words)?;
         Self::with(account, Credentials::OidcCode(code)).await
@@ -120,6 +117,12 @@ impl SignedIn {
             allows: shared.op_classes,
         });
         Ok(shared.collect())
+    }
+
+    /// Opens one through the server. It works for as long as this sign-in.
+    pub async fn open(&self, shared: &SharedConnection) -> Result<Connection, String> {
+        let link = Shared::open(self.session.clone(), shared.id.clone()).await?;
+        Ok(Connection::through(link, shared.mode))
     }
 
     /// Tells whether the server confirmed it. Here it is over in any case.
