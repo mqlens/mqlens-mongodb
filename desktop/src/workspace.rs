@@ -848,7 +848,6 @@ impl Workspace {
         let Some((_, _, open)) = self.opens().find(|open| open.0 == ix) else {
             return menu;
         };
-        let direct = !open.connection.is_shared();
         let writable = !open.connection.is_read_only();
         let shapes = open.connection.may_shape();
         let item = |name: &'static str, what: What, goes: bool| {
@@ -896,8 +895,7 @@ impl Workspace {
                     });
                     menu.item(PopupMenuItem::new("Restore").on_click(restore))
                 })
-                // The shell does not go through a server yet.
-                .when(direct && writable, |menu| menu.item(shell))
+                .when(open.connection.may_manage(), |menu| menu.item(shell))
                 .when(shapes, |menu| {
                     menu.item(item("New database", What::Collection(None), false))
                 }),
@@ -906,7 +904,7 @@ impl Workspace {
                 menu.item(again)
                     .item(copy)
                     .item(dump)
-                    .when(direct && writable, |menu| menu.item(shell))
+                    .when(open.connection.may_manage(), |menu| menu.item(shell))
                     .when(shapes, |menu| {
                         let collection = What::Collection(Some(database.into()));
                         menu.item(item("New collection", collection, false))

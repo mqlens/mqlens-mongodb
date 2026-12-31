@@ -4495,6 +4495,59 @@ async fn a_server_is_looked_after_as_far_as_the_role_goes(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+async fn a_server_runs_the_shell(cx: &mut TestAppContext) {
+    let uri = std::env::var("MQLENS_TEST_MONGO_URI");
+    let (Ok(uri), Ok(program)) = (uri, std::env::var("MQLENS_TEST_MONGOSH")) else {
+        return;
+    };
+    cx.executor().allow_parking();
+    let env = engine::run(async { Ok(Env::new().await) }).await.unwrap();
+    env.fake.with(|fake| {
+        fake.max_api_version = 14;
+        fake.connections[0].op_classes = ["read", "write", "ddl", "admin"].map(String::from).into();
+        fake.shell_program = Some((program, uri));
+    });
+    let window = open_with(cx, &[], vec![env.account.clone()]);
+    click(cx, window, ("server-sign-in", 0usize)).await;
+    fill(cx, window, "server-password", PASSWORD).await;
+    press(cx, window, "enter");
+    click(cx, window, "connect-shared/0/c1").await;
+
+    // No tool is needed here.
+    choose_for(cx, window, "0/orders", "Open shell").await;
+    let ready = "Ready. It runs on the MQLens Server, which is where its files are.";
+    wait_for_label(cx, window, "shell-status", ready).await;
+    let script = "print(db.getName());\n[{ _id: 1 }, { _id: 2 }]";
+    write_in(cx, window, "shell-script", script);
+    click(cx, window, "run-shell").await;
+    wait_for_label(cx, window, "show-results", "Results, 2").await;
+
+    // Its script ends on the server too.
+    let ended = |ended: u32| {
+        for _ in 0..200 {
+            if env.fake.with(|fake| fake.shells_ended) == ended {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the shell goes on");
+    };
+    write_in(cx, window, "shell-script", "while (true) sleep(50)");
+    click(cx, window, "run-shell").await;
+    click(cx, window, "stop-shell").await;
+    ended(1);
+    wait_for_label(cx, window, "shell-status", ready).await;
+
+    // Why it ended is told.
+    env.fake
+        .with(|fake| (fake.shell_program, fake.shell_start_failure) = (None, true));
+    click(cx, window, "restart-shell").await;
+    let why = "mongosh: connection refused";
+    wait_for_label(cx, window, "shell-error", why).await;
+    ended(2);
+}
+
+#[gpui_kit::test]
 async fn a_server_dumps_and_restores_with_its_own_tools(cx: &mut TestAppContext) {
     use mqlens_core::server::pb::mqlens::v1 as pb;
     cx.executor().allow_parking();

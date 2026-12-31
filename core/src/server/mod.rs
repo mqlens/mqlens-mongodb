@@ -10,4 +10,5 @@ pub(crate) mod jobs;
 pub mod pb;
 pub mod session;
 pub mod shared;
+pub(crate) mod shell;
 pub mod signed_in;

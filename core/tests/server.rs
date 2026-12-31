@@ -23,7 +23,8 @@ use mqlens_core::server::signed_in::{providers, SignedIn};
 use mqlens_core::server::{accounts, session::AccountSession};
 use mqlens_core::users::RoleName;
 use mqlens_core::watch::Step;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[tokio::test]
 async fn a_password_shows_the_shared_connections() {
@@ -247,7 +248,6 @@ async fn what_a_server_does_not_do_yet_is_refused() {
         let error = done.expect_err(what);
         assert!(error.contains("through an MQLens Server"), "{what}: {error}");
     };
-    refused("shell", connection.shell("mongosh", "orders").await.map(drop));
     let role = RoleName { name: "auditor".into(), database: "admin".into() };
     refused("roles", connection.create_role(&role, "{}").await);
     assert_eq!(env.fake.with(|fake| (fake.data_calls, fake.writes.len())), (0, 0));
@@ -460,6 +460,28 @@ async fn real(name: &str) -> Option<(SignedIn, Connection)> {
     let listed = listed.iter().find(|shared| shared.name.contains(name)).unwrap();
     let connection = signed_in.open(listed).await.unwrap();
     Some((signed_in, connection))
+}
+
+#[tokio::test]
+async fn a_real_server_runs_the_shell() {
+    let Some((_signed_in, connection)) = real("production").await else { return };
+    let shell = connection.shell("", "shop").await.unwrap();
+    let said = Mutex::new(Vec::new());
+    let say = |line| said.lock().unwrap().push(line);
+    let script = "print(db.getName())\ndb.orders.find().limit(2)";
+    let ran = shell.run(script, None, &say).await.unwrap();
+    assert_eq!((ran.page.unwrap().documents.len(), ran.database), (2, "shop".into()));
+    assert_eq!(said.lock().unwrap()[1..], ["shop"]);
+    // One that went on would be one of the 16 a server allows.
+    for _ in 0..18 {
+        let shell = connection.shell("", "shop").await.unwrap();
+        let (ran, _) = tokio::join!(shell.run("while (true) sleep(50)", None, &|_| {}), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            shell.stop();
+        });
+        assert_eq!(ran.unwrap_err(), "The shell was stopped.");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// What the stand-in cannot tell. Needs a server at `MQLENS_TEST_SERVER` with

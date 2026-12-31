@@ -85,15 +85,20 @@ globalThis.__mqlens = {
     return '"documents":[' + texts.join() + '],"more":' + more + ',';
   },
 
-  // Runs the script in the file `path`, and leaves there what came of it.
-  run(path, at) {
+  // Runs the script in the file `path`, and leaves there what came of it. With
+  // a `mark`, that is told in lines that start with it, and the file goes as
+  // soon as the script starts: nobody could take it away later.
+  run(path, at, mark) {
     const fs = require('fs'), leave = [quit, exit], left = new Error('quit');
     let found = null, failed = true;
     this.value = undefined;
     // They would end the shell and not just the script.
     quit = exit = () => { throw left };
     try {
-      fs.writeFileSync(path, this.echoing(fs.readFileSync(path, 'utf8'), at));
+      const code = this.echoing(fs.readFileSync(path, 'utf8'), at);
+      const goes = mark && this.reads('(async()=>{' + code + '\n})');
+      this.starts = () => fs.rmSync(path);
+      fs.writeFileSync(path, (goes ? '__mqlens.starts();' : '') + code);
       load(path);
       found = this.documents(this.value);
       if (found === null && this.value !== undefined) print(this.value);
@@ -104,7 +109,12 @@ globalThis.__mqlens = {
       if (failed) throw e?.constructor?.name === 'Recoverable' ? e.err : e;
     } finally {
       [quit, exit] = leave;
-      fs.writeFileSync(path, '{' + (found ?? '') + '"failed":' + failed + ',"database":' + JSON.stringify(db.getName()) + '}');
+      const left = '{' + (found ?? '') + '"failed":' + failed + ',"database":' + JSON.stringify(db.getName()) + '}';
+      if (mark) {
+        fs.rmSync(path, { force: true });
+        const lines = Buffer.from(left).toString('base64').match(/.{1,16384}/g);
+        for (const line of lines) process.stdout.write(mark + line + '\n');
+      } else fs.writeFileSync(path, left);
     }
   },
 };

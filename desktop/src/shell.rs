@@ -78,7 +78,7 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let tool = cx.new(|cx| Tool::new("mongosh", cx));
+        let tool = cx.new(|cx| Tool::of("mongosh", &connection, cx));
         let script = cx.new(|cx| {
             let mut script =
                 EditorState::new(window, cx).placeholder("db.collection.find({}).limit(20)");
@@ -108,7 +108,8 @@ impl ShellView {
                 }
             }),
         ];
-        Self {
+        let theirs = connection.is_shared();
+        let mut this = Self {
             connection,
             start: database.into(),
             database: database.to_string().into(),
@@ -128,7 +129,12 @@ impl ShellView {
             took: None,
             error: None,
             _changes: changes,
+        };
+        // There is nothing to look for.
+        if theirs {
+            this.begin(window, cx);
         }
+        this
     }
 
     /// Ends the shell even if a script keeps it busy.
@@ -337,6 +343,10 @@ impl ShellView {
             (State::Ready(_), None) if asks => (
                 "Ready. Nothing asks before a script changes or deletes data.".into(),
                 cx.theme().warning,
+            ),
+            (State::Ready(_), None) if self.connection.is_shared() => (
+                "Ready. It runs on the MQLens Server, which is where its files are.".into(),
+                cx.theme().success,
             ),
             (State::Ready(_), None) => ("Ready".into(), cx.theme().success),
             _ => ("Starting mongosh".into(), cx.theme().muted_foreground),

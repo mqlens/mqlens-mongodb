@@ -219,6 +219,9 @@ pub struct FakeState {
     /// Fails a write of a staged script once it holds this many bytes, as a
     /// full temp dir would.
     pub shell_stage_room: Option<usize>,
+    /// Runs this mongosh with this address, as the server does, instead of the
+    /// fake one.
+    pub shell_program: Option<(String, String)>,
     pub shells_ended: u32,
     /// Ends every new shell at once with an error, as a mongosh that cannot
     /// start would.
@@ -549,6 +552,7 @@ impl Fake {
                 shell_input: Vec::new(),
                 shell_loaded: Vec::new(),
                 shell_stage_room: None,
+                shell_program: None,
                 shells_ended: 0,
                 shell_start_failure: false,
                 find_killed: false,
@@ -1916,6 +1920,73 @@ fn fake_load(script: &str, guarded: bool) -> Vec<ShellReply> {
     replies
 }
 
+/// Hands a real mongosh its input and what it says back, as long as both ends
+/// are there.
+async fn real_shell(
+    fake: Fake,
+    program: String,
+    uri: String,
+    first: MongoshClientMsg,
+    mut input: tonic::Streaming<MongoshClientMsg>,
+    tx: tokio::sync::mpsc::Sender<Result<MongoshServerMsg, Status>>,
+) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let connect = "db = connect(process.env.MQLENS_SHELL_URI); delete process.env.MQLENS_SHELL_URI; undefined";
+    let mut child = tokio::process::Command::new(program)
+        .args(["--nodb", "--quiet", "--shell", "--eval", connect])
+        .env("MQLENS_SHELL_URI", uri)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("mongosh starts");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let writes = async move {
+        stdin.write_all(&first.input).await.ok();
+        while let Ok(Some(message)) = input.message().await {
+            stdin.write_all(&message.input).await.ok();
+        }
+        // What runs may finish.
+        drop(stdin);
+        std::future::pending::<()>().await
+    };
+    let says = async {
+        let (mut out, mut err) = (vec![0; 32 * 1024], vec![0; 32 * 1024]);
+        let mut open = (true, true);
+        while open.0 || open.1 {
+            let message = tokio::select! {
+                read = stdout.read(&mut out), if open.0 => {
+                    let read = read.unwrap_or(0);
+                    open.0 = read > 0;
+                    MongoshServerMsg { output: out[..read].to_vec().into(), ..Default::default() }
+                }
+                read = stderr.read(&mut err), if open.1 => {
+                    let read = read.unwrap_or(0);
+                    open.1 = read > 0;
+                    let said = err[..read].to_vec().into();
+                    match first.separate_stderr {
+                        true => MongoshServerMsg { stderr: said, ..Default::default() },
+                        false => MongoshServerMsg { output: said, ..Default::default() },
+                    }
+                }
+            };
+            if tx.send(Ok(message)).await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        _ = writes => {}
+        _ = says => {}
+        _ = tx.closed() => {}
+    }
+    child.kill().await.ok();
+    fake.with(|s| s.shells_ended += 1);
+}
+
 #[tonic::async_trait]
 impl ShellService for Fake {
     type MongoshSessionStream = ShellOutput;
@@ -1939,6 +2010,12 @@ impl ShellService for Fake {
         }
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         let fake = self.clone();
+        if let Some((program, uri)) = self.with(|s| s.shell_program.clone()) {
+            tokio::spawn(real_shell(self.clone(), program, uri, first, input, tx));
+            return Ok(Response::new(Box::pin(
+                tokio_stream::wrappers::ReceiverStream::new(rx),
+            )));
+        }
         let fails_at_start = self.with(|s| s.shell_start_failure);
         tokio::spawn(async move {
             if fails_at_start {
