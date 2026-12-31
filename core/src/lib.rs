@@ -16,6 +16,7 @@ pub mod durable;
 pub mod edit;
 pub mod files;
 pub mod indexes;
+pub mod monitor;
 pub mod oidc;
 pub mod oidc_cache;
 pub mod oidc_login;

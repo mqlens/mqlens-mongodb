@@ -135,10 +135,7 @@ impl Change {
             let time = event.get_timestamp("clusterTime")?;
             Ok::<_, ValueAccessError>(DateTime::from_millis(i64::from(time.time) * 1000))
         });
-        let at = at.ok().and_then(|date| date.try_to_rfc3339_string().ok());
-        // To the second.
-        let at = at.as_ref().and_then(|date| date.get(..19));
-        let at = at.map(|date| format!("{} UTC", date.replace('T', " "))).unwrap_or_default();
+        let at = at.map(moment).unwrap_or_default();
         let (wrote, written) = if let Ok(document) = event.get_document("fullDocument") {
             ("Whole document".into(), document.clone())
         } else if let Ok(update) = event.get_document("updateDescription") {
@@ -172,7 +169,13 @@ impl Change {
     }
 }
 
-fn label(kind: &str) -> String {
+/// "2026-12-31 10:41:08 UTC"
+pub(crate) fn moment(date: DateTime) -> String {
+    let date = date.try_to_rfc3339_string().unwrap_or_default();
+    date.get(..19).map(|date| format!("{} UTC", date.replace('T', " "))).unwrap_or_default()
+}
+
+pub(crate) fn label(kind: &str) -> String {
     let mut label = String::new();
     for letter in kind.chars() {
         if label.is_empty() {
