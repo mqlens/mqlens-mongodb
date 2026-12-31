@@ -118,7 +118,7 @@ async fn documents_are_written_to_a_file() {
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     assert!(!db.list_collection_names().await.unwrap().contains(&"d".to_string()));
     let nowhere = connection.export(&whole, &folder.join("no/out"), &quiet).await.unwrap_err();
-    assert!(nowhere.contains("out"), "{nowhere}");
+    assert_eq!(nowhere, format!("There is no folder {}.", folder.join("no").display()));
 
     db.drop().await.unwrap();
     std::fs::remove_dir_all(&folder).unwrap();

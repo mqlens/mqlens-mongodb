@@ -7,6 +7,7 @@ use crate::document::{Place, unless_unsaved};
 use crate::engine;
 use crate::files::FilesView;
 use crate::monitor::MonitorView;
+use crate::tasks::Tasks;
 use crate::theme::danger_text;
 use crate::users::UsersView;
 use crate::watch::WatchView;
@@ -49,7 +50,9 @@ pub struct Workspace {
     expanded: HashSet<SharedString>,
     /// What is on show instead of the connection list.
     showing: Option<Showing>,
+    tasks: Entity<Tasks>,
     _tree_events: [Subscription; 2],
+    _tasks: Subscription,
 }
 
 struct Saved {
@@ -163,6 +166,7 @@ enum View {
     Files(Entity<FilesView>),
     Watch(Entity<WatchView>),
     Monitor(Entity<MonitorView>),
+    Tasks,
 }
 
 /// What a tree row stands for, written as its id: "0/shop/Collections/orders",
@@ -299,6 +303,8 @@ impl Workspace {
                 }
             }),
         ];
+        let tasks = Tasks::all(cx);
+        let watching = cx.observe(&tasks, |_, _, cx| cx.notify());
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |this, cx| this.may_close(window, cx))
@@ -317,7 +323,9 @@ impl Workspace {
             tree,
             expanded: HashSet::new(),
             showing: None,
+            tasks,
             _tree_events: events,
+            _tasks: watching,
         }
     }
 
@@ -720,11 +728,18 @@ impl Workspace {
                             .item(item("Drop database", What::Drop(whole), true).danger())
                     })
             }
-            Node::Collection(_, database, name) if writable => {
+            Node::Collection(_, database, name) => {
                 let (place, name) = (database.to_string(), name.to_string());
                 let group = id.strip_prefix(&format!("{ix}/{database}/"));
                 let group = group.and_then(|rest| rest.split('/').next());
-                match group {
+                let menu = menu.when(group != Some(BUCKETS), |menu| {
+                    let id = id.clone();
+                    let export = cx.listener(move |this: &mut Self, _, window, cx| {
+                        this.export(id.clone(), window, cx)
+                    });
+                    menu.item(PopupMenuItem::new("Export").on_click(export))
+                });
+                match group.filter(|_| writable) {
                     Some("Collections") => {
                         let thing = Thing::Collection(place, name.clone());
                         menu.item(item("New view", view(database, &name), false))
@@ -751,10 +766,27 @@ impl Workspace {
 
     /// Whether the window can go now. If not, the user is asked, and it closes
     /// when they agree.
+    /// Opens the collection of a tree row, to write it to a file.
+    fn export(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(id.clone(), window, cx);
+        // Unless what is unsaved elsewhere keeps it from opening.
+        if let Some(Showing {
+            node,
+            view: View::Collection(view),
+        }) = &self.showing
+            && *node == id
+        {
+            view.update(cx, |view, cx| view.show_export(window, cx));
+        }
+    }
+
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let unsaved = self.is_unsaved(cx);
+        // What still runs ends with the window.
+        let unsaved = self.is_unsaved(cx) || self.tasks.read(cx).running() > 0;
         if unsaved && !window.has_active_dialog(cx) {
-            self.leave(window, cx, |_, window, _| window.remove_window());
+            unless_unsaved(self, unsaved, window, cx, |_, window, _| {
+                window.remove_window()
+            });
         }
         !unsaved
     }
@@ -765,7 +797,7 @@ impl Workspace {
             View::Collection(view) => view.read(cx).is_unsaved(cx),
             View::Users(view) => view.read(cx).is_changed(cx),
             View::Files(view) => view.read(cx).is_changed(cx),
-            View::Watch(_) | View::Monitor(_) => false,
+            View::Watch(_) | View::Monitor(_) | View::Tasks => false,
         })
     }
 
@@ -904,6 +936,27 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.leave(window, cx, |this, _, cx| {
                             this.showing = None;
+                            this.select_shown(cx);
+                            cx.notify();
+                        });
+                    })),
+            )
+            .child(
+                Button::new("show-tasks")
+                    .ghost()
+                    .mx(px(8.))
+                    .mb(px(8.))
+                    .icon(IconName::ListTodo)
+                    .label(match self.tasks.read(cx).running() {
+                        0 => "Tasks".into(),
+                        running => format!("Tasks, {running} running"),
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.leave(window, cx, |this, _, cx| {
+                            // No row of the tree has this name.
+                            let node = "tasks".into();
+                            let view = View::Tasks;
+                            this.showing = Some(Showing { node, view });
                             this.select_shown(cx);
                             cx.notify();
                         });
@@ -1267,7 +1320,9 @@ impl Render for Workspace {
         h_flex()
             .size_full()
             .gap(px(8.))
-            .when(any_open, |row| row.child(self.render_sidebar(cx)))
+            .when(any_open || !self.tasks.read(cx).is_empty(), |row| {
+                row.child(self.render_sidebar(cx))
+            })
             .child(match &self.showing {
                 Some(showing) => div()
                     .flex_1()
@@ -1279,6 +1334,7 @@ impl Render for Workspace {
                         View::Files(view) => view.clone().into_any_element(),
                         View::Watch(view) => view.clone().into_any_element(),
                         View::Monitor(view) => view.clone().into_any_element(),
+                        View::Tasks => self.tasks.clone().into_any_element(),
                     })
                     .into_any_element(),
                 None => self.render_connections(cx),

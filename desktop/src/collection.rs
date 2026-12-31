@@ -4,6 +4,7 @@ use crate::completion::{Completion, Known};
 use crate::document::{DocumentEvent, DocumentView, Place, unless_unsaved};
 use crate::document_tree::OpenDocument;
 use crate::engine;
+use crate::export::{Choice, ExportView};
 use crate::highlight;
 use crate::indexes::IndexesView;
 use crate::many::{ManyEvent, ManyView};
@@ -31,6 +32,7 @@ use gpui_kit::{
 use mqlens_core::complete::{Place as Kind, ids_in_filter};
 use mqlens_core::connect::Find;
 use mqlens_core::edit::Opened;
+use mqlens_core::export::Source;
 use mqlens_core::query_text::leaves_out_g;
 use std::rc::Rc;
 
@@ -58,6 +60,8 @@ pub struct CollectionView {
     indexes: Option<Entity<IndexesView>>,
     /// On show instead of the documents.
     schema: Option<Entity<SchemaView>>,
+    /// On show instead of all else.
+    export: Option<Entity<ExportView>>,
     /// Kept, with what is typed in it, once opened.
     pipeline: Option<Entity<PipelineView>>,
     /// Whether the pipeline is on show instead of the documents.
@@ -86,6 +90,17 @@ struct Page {
     start: u64,
     skip: u64,
     more: bool,
+}
+
+fn whole() -> Choice {
+    Choice {
+        name: "Whole collection",
+        source: Source::Find {
+            query: Find::default(),
+            skip: 0,
+            most: None,
+        },
+    }
 }
 
 impl CollectionView {
@@ -154,6 +169,7 @@ impl CollectionView {
             beside: None,
             indexes: None,
             schema: None,
+            export: None,
             pipeline: None,
             aggregating: false,
             done: None,
@@ -288,17 +304,73 @@ impl CollectionView {
         if self.pipeline.is_none() {
             let place = self.place.clone();
             let pipeline = cx.new(|cx| PipelineView::new(place, window, cx));
-            cx.subscribe(&pipeline, |this, _, event, cx| match event {
-                PipelineEvent::Closed => {
-                    this.aggregating = false;
-                    cx.notify();
-                }
-                PipelineEvent::Save(text) => cx.emit(SaveView(text.clone())),
-            })
+            cx.subscribe_in(
+                &pipeline,
+                window,
+                |this, _, event, window, cx| match event {
+                    PipelineEvent::Closed => {
+                        this.aggregating = false;
+                        cx.notify();
+                    }
+                    PipelineEvent::Export(pipeline) => {
+                        let pipeline = Choice {
+                            name: "Everything the pipeline gives",
+                            source: Source::Pipeline(pipeline.clone()),
+                        };
+                        this.export(vec![pipeline, whole()], 0, window, cx);
+                    }
+                    PipelineEvent::Save(text) => cx.emit(SaveView(text.clone())),
+                },
+            )
             .detach();
             self.pipeline = Some(pipeline);
         }
         self.aggregating = true;
+        cx.notify();
+    }
+
+    /// Opens the form that writes these documents to a file.
+    pub fn show_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let read = self.results.read(cx).documents().to_vec();
+        let queried = self.query != Find::default() || self.start > 0;
+        let mut choices = Vec::new();
+        if !read.is_empty() {
+            choices.push(Choice {
+                name: "Current results",
+                source: Source::Documents(read),
+            });
+        }
+        if queried {
+            choices.push(Choice {
+                name: "Everything the query matches",
+                source: Source::Find {
+                    query: self.query.clone(),
+                    skip: self.start,
+                    most: None,
+                },
+            });
+        }
+        choices.push(whole());
+        // What was asked for last, and all of it.
+        let chosen = choices.len() - 1 - usize::from(queried);
+        self.export(choices, chosen, window, cx);
+    }
+
+    fn export(
+        &mut self,
+        choices: Vec<Choice>,
+        chosen: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let place = self.place.clone();
+        let export = cx.new(|cx| ExportView::new(place, choices, chosen, window, cx));
+        cx.subscribe(&export, |this, _, _, cx| {
+            this.export = None;
+            cx.notify();
+        })
+        .detach();
+        self.export = Some(export);
         cx.notify();
     }
 
@@ -716,6 +788,9 @@ impl CollectionView {
 
 impl Render for CollectionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(export) = &self.export {
+            return export.clone().into_any_element();
+        }
         if let Some(indexes) = &self.indexes {
             return indexes.clone().into_any_element();
         }
@@ -735,6 +810,16 @@ impl Render for CollectionView {
                     h_flex()
                         .flex_none()
                         .gap(px(12.))
+                        .child(
+                            Button::new("show-export")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Download)
+                                .label("Export")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.show_export(window, cx)),
+                                ),
+                        )
                         .child(
                             Button::new("show-pipeline")
                                 .ghost()

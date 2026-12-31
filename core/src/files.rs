@@ -108,6 +108,9 @@ pub(crate) fn replacing(path: &Path) -> Result<(tokio::fs::File, tempfile::TempP
     #[cfg(unix)]
     temporary.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
     let folder = path.parent().ok_or("Choose a file to write to.")?;
+    if !folder.is_dir() {
+        return Err(format!("There is no folder {}.", folder.display()));
+    }
     let (file, temporary) = temporary.tempfile_in(folder).map_err(|e| on_disk(path, e))?.into_parts();
     Ok((tokio::fs::File::from_std(file), temporary))
 }

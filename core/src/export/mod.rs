@@ -19,7 +19,7 @@ use tokio::io::{AsyncWriteExt, BufWriter};
 const SAMPLE: usize = 100;
 /// After how many documents it tells how far it is.
 const STEP: u64 = 100;
-const NO_TEXT: &str = "This kind of file is not text.";
+const NO_TEXT: &str = "This kind of file has no preview.";
 
 /// Which documents to write.
 #[derive(Clone, Debug)]

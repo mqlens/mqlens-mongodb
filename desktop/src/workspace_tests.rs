@@ -1913,8 +1913,12 @@ async fn open_menu(cx: &mut TestAppContext, window: AnyWindowHandle, row: &str) 
         .unwrap();
 }
 
-async fn wait_until_gone(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
-    let id = id.to_string();
+async fn wait_until_gone(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    id: impl Into<ElementId>,
+) {
+    let id = id.into();
     cx.wait_for(window, Duration::from_secs(3), move |window, _| {
         window.try_find(id.clone()).is_none()
     })
@@ -2027,7 +2031,7 @@ async fn collections_and_databases_can_be_made_renamed_and_dropped(cx: &mut Test
     fill(cx, window, "change-name", "sales").await;
     press(cx, window, "enter");
     wait_for(cx, window, at("Collections/sales")).await;
-    wait_until_gone(cx, window, &at("Collections/orders")).await;
+    wait_until_gone(cx, window, at("Collections/orders")).await;
     cx.wait_for(window, Duration::from_secs(3), |window, _| {
         let shown = window.try_find("documents");
         shown.is_some_and(|shown| shown.label().unwrap().ends_with(".sales"))
@@ -2051,17 +2055,17 @@ async fn collections_and_databases_can_be_made_renamed_and_dropped(cx: &mut Test
         .is_some()));
     choose_for(cx, window, &at("Collections/sales"), "Drop collection").await;
     click(cx, window, "apply-change").await;
-    wait_until_gone(cx, window, &at("Collections/sales")).await;
+    wait_until_gone(cx, window, at("Collections/sales")).await;
     assert!(look(cx, window, |window| window
         .try_find("documents")
         .is_none()));
 
     choose_for(cx, window, &at("Views/first"), "Drop view").await;
     click(cx, window, "apply-change").await;
-    wait_until_gone(cx, window, &at("Views/first")).await;
+    wait_until_gone(cx, window, at("Views/first")).await;
     choose_for(cx, window, &at("Views/second"), "Drop view").await;
     click(cx, window, "apply-change").await;
-    wait_until_gone(cx, window, &at("Views")).await;
+    wait_until_gone(cx, window, at("Views")).await;
 
     insert("fs.files");
     insert("fs.chunks");
@@ -2070,7 +2074,7 @@ async fn collections_and_databases_can_be_made_renamed_and_dropped(cx: &mut Test
     click(cx, window, at("GridFS buckets")).await;
     choose_for(cx, window, &bucket, "Drop bucket").await;
     click(cx, window, "apply-change").await;
-    wait_until_gone(cx, window, &bucket).await;
+    wait_until_gone(cx, window, bucket.clone()).await;
 
     // A database, too.
     let new = format!("{name}_new");
@@ -2078,7 +2082,7 @@ async fn collections_and_databases_can_be_made_renamed_and_dropped(cx: &mut Test
     fill(cx, window, "change-name", &new).await;
     click(cx, window, "apply-change").await;
     wait_for(cx, window, format!("0/{new}/Collections/customers")).await;
-    wait_until_gone(cx, window, &format!("0/{name}")).await;
+    wait_until_gone(cx, window, format!("0/{name}")).await;
 
     // A read-only connection only looks.
     click(cx, window, "show-connections").await;
@@ -2112,6 +2116,221 @@ async fn collections_and_databases_can_be_made_renamed_and_dropped(cx: &mut Test
     assert!(databases().contains(&new));
     fill(cx, window, "confirm-change", &new).await;
     click(cx, window, "apply-change").await;
-    wait_until_gone(cx, window, &format!("2/{new}")).await;
+    wait_until_gone(cx, window, format!("2/{new}")).await;
     assert!(!databases().contains(&new));
+}
+
+#[gpui_kit::test]
+async fn documents_can_be_exported_in_the_background(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_export_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = runtime
+        .block_on(mongodb::Client::with_uri_str(&uri))
+        .unwrap();
+    let db = client.database(&name);
+    let orders = db.collection("orders");
+    let add = orders.insert_many([
+        doc! { "_id": 1, "who": "Ada", "to": { "city": "Bern" }, "n": 5 },
+        doc! { "_id": 2, "who": "Bo, Jr", "to": { "city": "Oslo" }, "n": null },
+        doc! { "_id": 3, "who": "Cy", "n": 7 },
+    ]);
+    runtime.block_on(async { add.await }).unwrap();
+    let folder = std::env::temp_dir().join(&name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = |name: &str| folder.join(name);
+    let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+    async fn wait_for_preview(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        text: &'static str,
+    ) {
+        cx.wait_for(window, Duration::from_secs(6), move |window, _| {
+            let preview = window.try_find_by_label("Preview");
+            preview.is_some_and(|preview| preview.value().is_some_and(|value| value == text))
+        })
+        .await;
+    }
+
+    // Reading is all it does, so a read-only connection can.
+    let window = open(cx, &["mongodb://127.0.0.1:1", &uri]);
+    click(cx, window, ("connect", 1usize)).await;
+    click(cx, window, format!("1/{name}")).await;
+    let orders = format!("1/{name}/Collections/orders");
+    choose_for(cx, window, &orders, "Export").await;
+    let all = "_id,who,to,n\n1,Ada,\"{\"\"city\"\":\"\"Bern\"\"}\",5\n2,\"Bo, Jr\",\"{\"\"city\"\":\"\"Oslo\"\"}\",\n3,Cy,,7\n";
+    wait_for_preview(cx, window, all).await;
+    wait_for_label(
+        cx,
+        window,
+        ("what", 0usize),
+        "Whole collection, 3 documents",
+    )
+    .await;
+
+    // Some fields, one of them inside another, with other marks.
+    for (field, label) in [(0usize, "_id"), (2, "to"), (3, "to.city"), (4, "n")] {
+        assert_eq!(
+            look(cx, window, |window| window
+                .find(("field", field))
+                .label()
+                .unwrap()
+                .to_string()),
+            label
+        );
+    }
+    click(cx, window, ("field", 0usize)).await;
+    click(cx, window, ("field", 2usize)).await;
+    click(cx, window, ("field", 3usize)).await;
+    click(cx, window, "export-nulls").await;
+    click(cx, window, "export-separator").await;
+    choose(cx, window, "Semicolon").await;
+    let some = "who;to.city;n\nAda;Bern;5\nBo, Jr;Oslo;null\nCy;null;7\n";
+    wait_for_preview(cx, window, some).await;
+
+    fill(cx, window, "export-path", "orders.csv").await;
+    click(cx, window, "start-export").await;
+    wait_for_label(cx, window, "export-error", "Type the whole path").await;
+    click(cx, window, "export-browse").await;
+    let chosen = file("orders.csv");
+    cx.simulate_new_path_selection(|_| Some(chosen));
+    cx.run_until_parked();
+    click(cx, window, "start-export").await;
+    wait_for_label(cx, window, "export-status", "3 documents are in ").await;
+    assert_eq!(read("orders.csv"), some);
+
+    // What is there is not replaced without asking.
+    std::fs::write(file("orders.csv"), "mine").unwrap();
+    click(cx, window, "start-export").await;
+    click(cx, window, "cancel").await;
+    cx.executor().advance_clock(Duration::from_secs(1));
+    assert_eq!(read("orders.csv"), "mine");
+    click(cx, window, "start-export").await;
+    click(cx, window, "ok").await;
+    wait_for_label(cx, window, "export-status", "3 documents are in ").await;
+    assert_eq!(read("orders.csv"), some);
+    cx.executor().advance_clock(Duration::from_secs(1));
+
+    // The name goes with the kind of file.
+    click(cx, window, "export-format").await;
+    choose(cx, window, "JSON, a document on each line").await;
+    click(cx, window, "fields-all").await;
+    click(cx, window, "export-exact").await;
+    click(cx, window, "start-export").await;
+    wait_for_label(cx, window, "export-status", "3 documents are in ").await;
+    let first = "{\"_id\":{\"$numberInt\":\"1\"},\"who\":\"Ada\"";
+    assert!(
+        read("orders.ndjson").starts_with(first),
+        "{}",
+        read("orders.ndjson")
+    );
+
+    // What a query finds, and what is on the page.
+    click(cx, window, "close-export").await;
+    write_in(cx, window, "filter", "{ _id: { $gt: 1 } }");
+    click(cx, window, "run").await;
+    wait_for_summary(cx, window, "Showing 1 to 2 of 2").await;
+    click(cx, window, "show-export").await;
+    wait_for_label(
+        cx,
+        window,
+        ("what", 1usize),
+        "Everything the query matches, 2 documents",
+    )
+    .await;
+    for (ix, start) in [
+        "Current results, 2 documents",
+        "",
+        "Whole collection, 3 documents",
+    ]
+    .iter()
+    .enumerate()
+    {
+        wait_for_label(cx, window, ("what", ix), start).await;
+    }
+    fill(
+        cx,
+        window,
+        "export-path",
+        &file("one.csv").to_string_lossy(),
+    )
+    .await;
+    fill(cx, window, "export-most", "1").await;
+    click(cx, window, "start-export").await;
+    wait_for_label(cx, window, "export-status", "1 document is in ").await;
+    assert_eq!(read("one.csv").lines().count(), 2);
+    click(cx, window, ("what", 0usize)).await;
+    fill(
+        cx,
+        window,
+        "export-path",
+        &file("page.csv").to_string_lossy(),
+    )
+    .await;
+    click(cx, window, "start-export").await;
+    wait_for_label(cx, window, "export-status", "2 documents are in ").await;
+    assert_eq!(read("page.csv").lines().count(), 3);
+    click(cx, window, "close-export").await;
+
+    // What a pipeline gives. It goes on elsewhere, until it is stopped.
+    click(cx, window, "show-pipeline").await;
+    let slow = "[{ $match: { $expr: { $function: { body: 'function() { sleep(1500); return true }', args: [], lang: 'js' } } } }]";
+    write_in(cx, window, "pipeline", slow);
+    click(cx, window, "export-pipeline").await;
+    wait_for_label(
+        cx,
+        window,
+        ("what", 0usize),
+        "Everything the pipeline gives",
+    )
+    .await;
+    fill(
+        cx,
+        window,
+        "export-path",
+        &file("slow.csv").to_string_lossy(),
+    )
+    .await;
+    click(cx, window, "start-export").await;
+    wait_for_label(cx, window, "show-tasks", "Tasks, 1 running").await;
+    // The pipeline itself is not kept.
+    click(cx, window, "show-connections").await;
+    click(cx, window, "ok").await;
+    cx.executor().advance_clock(Duration::from_secs(1));
+    click(cx, window, "show-tasks").await;
+    let running = format!("Export {name}.orders to CSV, 0 documents");
+    wait_for_label(cx, window, ("task", 5usize), running.leak()).await;
+    // Closing the window would end it.
+    assert!(!VisualTestContext::from_window(window, cx).simulate_close());
+    click(cx, window, "cancel").await;
+    cx.executor().advance_clock(Duration::from_secs(1));
+    click(cx, window, ("stop-task", 5usize)).await;
+    let stopped = format!("Export {name}.orders to CSV, Stopped");
+    wait_for_label(cx, window, ("task", 5usize), stopped.leak()).await;
+    assert_eq!(label(cx, window, "show-tasks").unwrap(), "Tasks");
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!file("slow.csv").exists());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 4);
+
+    // One that fails says why, also when its form is gone.
+    choose_for(cx, window, &orders, "Export").await;
+    fill(
+        cx,
+        window,
+        "export-path",
+        &file("no").join("x.csv").to_string_lossy(),
+    )
+    .await;
+    click(cx, window, "start-export").await;
+    wait_for_label(cx, window, "export-error", "There is no folder ").await;
+    click(cx, window, "show-tasks").await;
+    wait_for_label(cx, window, ("task-error", 6usize), "There is no folder ").await;
+    click(cx, window, "clear-tasks").await;
+    wait_until_gone(cx, window, ("task", 0usize)).await;
+
+    runtime.block_on(async { db.drop().await }).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
 }

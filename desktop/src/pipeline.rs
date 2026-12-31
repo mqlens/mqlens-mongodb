@@ -67,6 +67,7 @@ pub enum PipelineEvent {
     Closed,
     /// To make a view of this pipeline.
     Save(String),
+    Export(Pipeline),
 }
 
 impl EventEmitter<PipelineEvent> for PipelineView {}
@@ -328,6 +329,20 @@ impl PipelineView {
                                         this.look(ix, window, cx)
                                     }))
                             })),
+                    )
+                    .children(
+                        self.typed
+                            .clone()
+                            .filter(|typed| typed.writes().is_none())
+                            .map(|typed| {
+                                Button::new("export-pipeline")
+                                    .outline()
+                                    .icon(IconName::Download)
+                                    .label("Export")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(PipelineEvent::Export(typed.clone()))
+                                    }))
+                            }),
                     )
                     .when(!self.place.connection.is_read_only(), |this| {
                         this.child(
