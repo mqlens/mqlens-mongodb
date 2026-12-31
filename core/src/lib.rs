@@ -37,6 +37,7 @@ pub mod pipeline;
 pub mod profiles;
 pub mod query_text;
 pub mod schema;
+pub mod server;
 pub mod share;
 pub mod settings;
 pub mod shell;

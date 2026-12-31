@@ -11,13 +11,13 @@ inputs:
 plugins:
   - remote: buf.build/community/neoeinstein-prost:v0.5.0
     revision: 2
-    out: src/server/pb
+    out: ../core/src/server/pb
     opt:
       # GridFS chunks and shell bytes are passed along without copying.
       - bytes=.
   - remote: buf.build/community/neoeinstein-tonic:v0.5.0
     revision: 4
-    out: src/server/pb
+    out: ../core/src/server/pb
     opt:
       # The server half is only used by the in-process fake server in tests.
-      - server_mod_attribute=.=#[cfg(test)]
+      - server_mod_attribute=.=#[cfg(feature = "test-support")]

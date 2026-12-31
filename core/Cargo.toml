@@ -10,7 +10,10 @@ publish = false
 [features]
 # The mock identity provider and test stand-ins, for the apps' own tests. Release
 # builds refuse it.
-test-support = ["dep:jsonwebtoken", "dep:rsa", "dep:rustls", "dep:tiny_http", "dep:tokio-rustls"]
+test-support = [
+    "dep:http-body", "dep:jsonwebtoken", "dep:rsa", "dep:rustls", "dep:tiny_http", "dep:tokio-rustls",
+    "dep:tokio-stream", "dep:tower", "tonic/router", "tonic/server",
+]
 
 # Versions match src-tauri/Cargo.toml, so the shipping app links one copy.
 [dependencies]
@@ -43,6 +46,13 @@ sha2 = "0.11.0"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
 rmcp = { version = "=3.17.0", features = ["server", "transport-streamable-http-server"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
+# The MQLens Server client. See src-tauri/Cargo.toml for why these features.
+tonic = { version = "0.14", default-features = false, features = ["codegen", "channel", "tls-ring", "tls-native-roots", "tls-webpki-roots"] }
+tonic-prost = "0.14"
+prost = "0.14"
+# Named to recognise a stream reset under a tonic status.
+h2 = "0.4"
+zeroize = "1"
 # RS256 signing for the mock OIDC provider in tests only (#430). Never a
 # runtime dependency: production never mints tokens, it only receives them.
 # 10.x makes the crypto backend a feature. aws_lc_rs is already built (via
@@ -55,6 +65,10 @@ rsa = { version = "=0.10.0", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 tiny_http = { version = "0.12.0", optional = true }
 tokio-rustls = { version = "0.26", default-features = false, optional = true }
+# The in-process fake MQLens Server.
+http-body = { version = "1", optional = true }
+tokio-stream = { version = "0.1", features = ["net"], optional = true }
+tower = { version = "0.5", default-features = false, features = ["util"], optional = true }
 
 [dev-dependencies]
 mqlens-core = { path = ".", features = ["test-support"] }

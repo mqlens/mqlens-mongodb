@@ -8,15 +8,15 @@ use std::time::Duration;
 use tonic::codegen::http::Uri;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 
-pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// HTTP/2 pings keep an idle channel, and a quiet shell stream, from being
 /// closed by proxies and load balancers between the desktop and the server.
-pub(crate) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
-pub(crate) const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
+pub const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+pub const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Largest message a client accepts. Find and Aggregate batches, GridFS chunks
 /// and export chunks all stay far below this; tonic's 4 MiB default does not
 /// leave room for a batch of large documents.
-pub(crate) const MAX_DECODE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_DECODE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Builds a generated gRPC client on a channel with `MAX_DECODE_BYTES` applied:
 /// `client!(DataServiceClient, channel)`.
@@ -25,6 +25,7 @@ pub(crate) const MAX_DECODE_BYTES: usize = 64 * 1024 * 1024;
 /// default and fails with `ResourceExhausted` on the first large batch or
 /// chunk, so `every_client_is_built_with_the_decode_limit` fails the tests if
 /// the hand-written server-mode code constructs one any other way.
+#[macro_export]
 macro_rules! client {
     ($client:ident, $channel:expr) => {
         $client::new($channel).max_decoding_message_size($crate::server::channel::MAX_DECODE_BYTES)
@@ -33,11 +34,11 @@ macro_rules! client {
 // For other modules to name it by path. This file reaches the macro through
 // textual scope, so the import itself looks unused from here.
 #[allow(unused_imports)]
-pub(crate) use client;
+pub use client;
 
 /// How to reach one MQLens Server.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ChannelConfig {
+pub struct ChannelConfig {
     pub url: String,
     /// Permit `http://` to a server that is not on this computer. Tokens and
     /// data then cross the network unencrypted, so this is an explicit opt-in.
@@ -48,7 +49,7 @@ pub(crate) struct ChannelConfig {
 
 /// Normalizes a server URL as the user typed it to `scheme://host[:port]`,
 /// rejecting anything a gRPC channel cannot use or should not be allowed to.
-pub(crate) fn normalize_url(input: &str, allow_insecure_http: bool) -> Result<String, String> {
+pub fn normalize_url(input: &str, allow_insecure_http: bool) -> Result<String, String> {
     let trimmed = input.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return Err("Enter the MQLens Server URL".to_string());
@@ -70,7 +71,7 @@ pub(crate) fn normalize_url(input: &str, allow_insecure_http: bool) -> Result<St
     let scheme = scheme.to_ascii_lowercase();
     match scheme.as_str() {
         "https" => {}
-        "http" if allow_insecure_http || mqlens_core::uri::is_loopback_host(host) => {}
+        "http" if allow_insecure_http || crate::uri::is_loopback_host(host) => {}
         "http" => {
             return Err(
                 "MQLens Server URL must use https:// unless the server runs on this computer"
@@ -87,7 +88,7 @@ pub(crate) fn normalize_url(input: &str, allow_insecure_http: bool) -> Result<St
 
 /// An extra CA certificate as the user pasted it: trimmed, `None` when blank,
 /// and refused unless it is PEM.
-pub(crate) fn normalize_extra_ca(pem: Option<&str>) -> Result<Option<String>, String> {
+pub fn normalize_extra_ca(pem: Option<&str>) -> Result<Option<String>, String> {
     match pem.map(str::trim).filter(|pem| !pem.is_empty()) {
         None => Ok(None),
         Some(pem) if pem.contains("-----BEGIN CERTIFICATE-----") => Ok(Some(pem.to_string())),
@@ -100,7 +101,7 @@ pub(crate) fn normalize_extra_ca(pem: Option<&str>) -> Result<Option<String>, St
 
 /// A lazily connecting channel to the server. Must be called inside a tokio
 /// runtime: the channel spawns its connection task there.
-pub(crate) fn channel(config: &ChannelConfig) -> Result<Channel, String> {
+pub fn channel(config: &ChannelConfig) -> Result<Channel, String> {
     let url = normalize_url(&config.url, config.allow_insecure_http)?;
     let mut endpoint = Endpoint::from_shared(url.clone())
         .map_err(|e| format!("Invalid MQLens Server URL: {e}"))?
@@ -368,10 +369,12 @@ mod tests {
             concat!("ServiceClient", "::with_origin("),
             concat!("ServiceClient", "::with_interceptor("),
         ];
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join("server");
-        let mut dirs = vec![root];
+        // Today's app has clients of its own beside the ones here.
+        let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut dirs = vec![
+            core.join("src").join("server"),
+            core.join("../src-tauri/src/server"),
+        ];
         let mut scanned = 0;
         let mut offenders = Vec::new();
         while let Some(dir) = dirs.pop() {

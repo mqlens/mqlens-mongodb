@@ -1046,7 +1046,7 @@ mod tests {
     // A procedure named here must exist in the vendored contract.
     #[test]
     fn every_procedure_routed_to_is_in_the_contract() {
-        let contract = include_str!("pb/mqlens/v1/mqlens.v1.tonic.rs");
+        let contract = include_str!("../../../core/src/server/pb/mqlens/v1/mqlens.v1.tonic.rs");
         for route in ROUTES {
             if let Serve::Rpc { procedures, .. } = route.serve {
                 for procedure in procedures {

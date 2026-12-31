@@ -612,7 +612,7 @@ pub mod admin_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod admin_service_server {
     #![allow(
         unused_variables,
@@ -2141,7 +2141,7 @@ pub mod auth_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod auth_service_server {
     #![allow(
         unused_variables,
@@ -2690,7 +2690,7 @@ pub mod capability_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod capability_service_server {
     #![allow(
         unused_variables,
@@ -2991,7 +2991,7 @@ pub mod change_stream_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod change_stream_service_server {
     #![allow(
         unused_variables,
@@ -3318,7 +3318,7 @@ pub mod connection_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod connection_service_server {
     #![allow(
         unused_variables,
@@ -3738,7 +3738,7 @@ pub mod data_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod data_service_server {
     #![allow(
         unused_variables,
@@ -4388,7 +4388,7 @@ pub mod ddl_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod ddl_service_server {
     #![allow(
         unused_variables,
@@ -5234,7 +5234,7 @@ pub mod deployment_user_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod deployment_user_service_server {
     #![allow(
         unused_variables,
@@ -5748,7 +5748,7 @@ pub mod export_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod export_service_server {
     #![allow(
         unused_variables,
@@ -6128,7 +6128,7 @@ pub mod grid_fs_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod grid_fs_service_server {
     #![allow(
         unused_variables,
@@ -6705,7 +6705,7 @@ pub mod metadata_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod metadata_service_server {
     #![allow(
         unused_variables,
@@ -7406,7 +7406,7 @@ pub mod monitoring_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod monitoring_service_server {
     #![allow(
         unused_variables,
@@ -8020,7 +8020,7 @@ pub mod schema_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod schema_service_server {
     #![allow(
         unused_variables,
@@ -8320,7 +8320,7 @@ pub mod shell_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod shell_service_server {
     #![allow(
         unused_variables,
@@ -8677,7 +8677,7 @@ pub mod stats_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod stats_service_server {
     #![allow(
         unused_variables,
@@ -9242,7 +9242,7 @@ pub mod task_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod task_service_server {
     #![allow(
         unused_variables,
@@ -10044,7 +10044,7 @@ pub mod write_service_client {
     }
 }
 /// Generated server implementations.
-#[cfg(test)]
+#[cfg(feature = "test-support")]
 pub mod write_service_server {
     #![allow(
         unused_variables,

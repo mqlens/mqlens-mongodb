@@ -11,7 +11,7 @@
 //! own to fill in: who it is comes from the server at each sign-in, and is
 //! stored with the session that sign-in got.
 
-use crate::connections::ConnectionMode;
+use crate::profiles::ConnectionMode;
 use crate::server::channel;
 use crate::server::session::KeySource;
 use serde::{Deserialize, Serialize};
@@ -20,20 +20,20 @@ use std::fs;
 use std::path::Path;
 
 /// File name of the accounts store in the app config directory.
-pub(crate) const ACCOUNTS_FILE_NAME: &str = "server_accounts.json.enc";
+pub const ACCOUNTS_FILE_NAME: &str = "server_accounts.json.enc";
 
 /// The vault's metadata file, which lives beside the accounts file in the app
 /// config directory (`connections::get_vault_meta_path`). Every MQLens process
 /// sees it, so it tells a process whether the vault it holds a key for still
 /// exists.
-pub(crate) fn vault_meta_path(accounts_path: &Path) -> std::path::PathBuf {
+pub fn vault_meta_path(accounts_path: &Path) -> std::path::PathBuf {
     accounts_path.with_file_name("vault.json")
 }
 
 /// How an account signs in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum AuthMethod {
+pub enum AuthMethod {
     #[default]
     Password,
     /// In the system browser, through one of the server's identity providers.
@@ -42,7 +42,7 @@ pub(crate) enum AuthMethod {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ServerAccount {
+pub struct ServerAccount {
     pub id: String,
     pub name: String,
     /// Normalized by `channel::normalize_url`.
@@ -86,7 +86,7 @@ impl std::fmt::Debug for ServerAccount {
 }
 
 impl ServerAccount {
-    pub(crate) fn channel_config(&self) -> channel::ChannelConfig {
+    pub fn channel_config(&self) -> channel::ChannelConfig {
         channel::ChannelConfig {
             url: self.url.clone(),
             allow_insecure_http: self.allow_insecure_http,
@@ -98,7 +98,7 @@ impl ServerAccount {
     /// user on the same server, reached and trusted the same way. Anything else
     /// signs in again, because the stored token belongs to another identity or
     /// was obtained over a connection the user has since changed.
-    pub(crate) fn same_identity(&self, other: &ServerAccount) -> bool {
+    pub fn same_identity(&self, other: &ServerAccount) -> bool {
         self.url == other.url
             && self.tenant == other.tenant
             && self.email.eq_ignore_ascii_case(&other.email)
@@ -107,7 +107,7 @@ impl ServerAccount {
             && self.extra_ca_pem == other.extra_ca_pem
     }
 
-    pub(crate) fn view(&self) -> ServerAccountView {
+    pub fn view(&self) -> ServerAccountView {
         ServerAccountView {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -127,7 +127,7 @@ impl ServerAccount {
 /// An account as the webview sees it: everything but the stored session.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ServerAccountView {
+pub struct ServerAccountView {
     pub id: String,
     pub name: String,
     pub url: String,
@@ -145,7 +145,7 @@ pub(crate) struct ServerAccountView {
 /// An account as the form submits it. `id` is absent for a new account.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ServerAccountInput {
+pub struct ServerAccountInput {
     #[serde(default)]
     pub id: Option<String>,
     pub name: String,
@@ -163,7 +163,7 @@ pub(crate) struct ServerAccountInput {
 
 impl ServerAccountInput {
     /// Validates and normalizes the form into an account with no session.
-    pub(crate) fn into_account(self) -> Result<ServerAccount, String> {
+    pub fn into_account(self) -> Result<ServerAccount, String> {
         let name = self.name.trim();
         if name.is_empty() {
             return Err("Enter a name for this MQLens Server account".to_string());
@@ -214,7 +214,7 @@ fn looks_like_email(s: &str) -> bool {
 }
 
 /// Every stored account. A missing or empty file is no accounts.
-pub(crate) fn load(path: &Path, key: &[u8; 32]) -> Result<Vec<ServerAccount>, String> {
+pub fn load(path: &Path, key: &[u8; 32]) -> Result<Vec<ServerAccount>, String> {
     if !path.exists() {
         return Ok(Vec::new());
     }
@@ -228,7 +228,7 @@ pub(crate) fn load(path: &Path, key: &[u8; 32]) -> Result<Vec<ServerAccount>, St
 
 /// Replaces the stored accounts. Atomic, like every other vault file: a
 /// truncated write would lose every account and every stored session.
-pub(crate) fn save(path: &Path, key: &[u8; 32], accounts: &[ServerAccount]) -> Result<(), String> {
+pub fn save(path: &Path, key: &[u8; 32], accounts: &[ServerAccount]) -> Result<(), String> {
     let json = serde_json::to_vec(accounts)
         .map_err(|e| format!("serialize MQLens Server accounts: {e}"))?;
     let blob = crate::vault::encrypt(key, &json)?;
@@ -239,23 +239,23 @@ pub(crate) fn save(path: &Path, key: &[u8; 32], accounts: &[ServerAccount]) -> R
 /// drops. Blocks while another holder, in this process or another MQLens,
 /// has it. The lock is a sidecar beside the file, as for settings; it is not
 /// re-entrant, so a holder must not take it again.
-pub(crate) fn lock(path: &Path) -> Result<fs::File, String> {
-    crate::connections::lock_settings_for_write(path)
+pub fn lock(path: &Path) -> Result<fs::File, String> {
+    crate::profiles::lock_settings_for_write(path)
 }
 
 /// `lock` for async code, waited for off the async workers. A holder can be a
 /// task awaiting the network, such as a refresh; blocking a worker on the lock
 /// could leave that task no worker to finish on.
-pub(crate) async fn lock_async(path: &Path) -> Result<fs::File, String> {
+pub async fn lock_async(path: &Path) -> Result<fs::File, String> {
     let path = path.to_path_buf();
     crate::server::session::blocking(move || lock(&path)).await
 }
 
-pub(crate) const VAULT_CHANGED: &str =
+pub const VAULT_CHANGED: &str =
     "The vault was locked or reset while this was in progress. Unlock it and try again.";
 
 /// Load, change and save the accounts under the file lock.
-pub(crate) fn update<T>(
+pub fn update<T>(
     path: &Path,
     key: &[u8; 32],
     change: impl FnOnce(&mut Vec<ServerAccount>) -> Result<T, String>,
@@ -269,7 +269,7 @@ pub(crate) fn update<T>(
 /// captured key would recreate the file under a key no vault uses any more.
 /// `current` covers this process; the vault metadata covers another MQLens
 /// process resetting the vault, which removes that file under this same lock.
-pub(crate) fn update_while<T>(
+pub fn update_while<T>(
     path: &Path,
     key: &[u8; 32],
     current: Option<&KeySource>,
@@ -279,10 +279,10 @@ pub(crate) fn update_while<T>(
     if let Some(current) = current {
         let here = matches!(current(), Ok(now) if now == *key);
         let everywhere = here
-            && crate::connections::read_vault_meta(&vault_meta_path(path))
+            && crate::profiles::read_vault_meta(&vault_meta_path(path))
                 .ok()
                 .flatten()
-                .is_some_and(|meta| crate::connections::key_matches_meta(&meta, key));
+                .is_some_and(|meta| crate::profiles::key_matches_meta(&meta, key));
         if !everywhere {
             return Err(VAULT_CHANGED.to_string());
         }
@@ -293,7 +293,7 @@ pub(crate) fn update_while<T>(
     Ok(out)
 }
 
-pub(crate) fn find(path: &Path, key: &[u8; 32], id: &str) -> Result<ServerAccount, String> {
+pub fn find(path: &Path, key: &[u8; 32], id: &str) -> Result<ServerAccount, String> {
     load(path, key)?
         .into_iter()
         .find(|a| a.id == id)
@@ -303,7 +303,7 @@ pub(crate) fn find(path: &Path, key: &[u8; 32], id: &str) -> Result<ServerAccoun
 /// Saves the form: a new account, or an edit that keeps the stored session
 /// only when the edit keeps `same_identity`. Returns the account as saved and
 /// the one it replaced.
-pub(crate) fn save_account(
+pub fn save_account(
     path: &Path,
     key: &[u8; 32],
     input: ServerAccountInput,
@@ -312,7 +312,7 @@ pub(crate) fn save_account(
 }
 
 /// `save_account`, refused if the vault stopped using `key` (see `update_while`).
-pub(crate) fn save_account_while(
+pub fn save_account_while(
     path: &Path,
     key: &[u8; 32],
     current: Option<&KeySource>,
@@ -349,7 +349,7 @@ pub(crate) fn save_account_while(
 }
 
 /// Removes an account, returning it, or `None` if there was no such account.
-pub(crate) fn delete_account(
+pub fn delete_account(
     path: &Path,
     key: &[u8; 32],
     id: &str,
@@ -358,7 +358,7 @@ pub(crate) fn delete_account(
 }
 
 /// `delete_account`, refused if the vault stopped using `key` (see `update_while`).
-pub(crate) fn delete_account_while(
+pub fn delete_account_while(
     path: &Path,
     key: &[u8; 32],
     current: Option<&KeySource>,

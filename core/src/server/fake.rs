@@ -104,11 +104,11 @@ use tonic::codegen::{http, Body, Bytes};
 use tonic::{Code, Request, Response, Status};
 use tower::util::MapResponseLayer;
 
-pub(crate) const TENANT: &str = "acme";
-pub(crate) const EMAIL: &str = "ops@acme.test";
-pub(crate) const PASSWORD: &str = "correct horse battery staple";
-pub(crate) const OIDC_EMAIL: &str = "sso.user@acme.test";
-pub(crate) const KEY: [u8; 32] = [7; 32];
+pub const TENANT: &str = "acme";
+pub const EMAIL: &str = "ops@acme.test";
+pub const PASSWORD: &str = "correct horse battery staple";
+pub const OIDC_EMAIL: &str = "sso.user@acme.test";
+pub const KEY: [u8; 32] = [7; 32];
 
 struct RefreshRecord {
     family: u64,
@@ -121,7 +121,7 @@ struct AccessRecord {
     revoked: bool,
 }
 
-pub(crate) struct FakeState {
+pub struct FakeState {
     next: u64,
     refresh: HashMap<String, RefreshRecord>,
     access: HashMap<String, AccessRecord>,
@@ -372,7 +372,7 @@ impl FakeState {
     }
 
     /// Families that could still be refreshed.
-    pub(crate) fn live_families(&self) -> usize {
+    pub fn live_families(&self) -> usize {
         self.refresh
             .values()
             .filter(|r| !r.used && !r.revoked)
@@ -401,7 +401,7 @@ fn principal() -> Principal {
 }
 
 #[derive(Clone)]
-pub(crate) struct Fake {
+pub struct Fake {
     state: Arc<Mutex<FakeState>>,
 }
 
@@ -430,7 +430,7 @@ impl Body for Resettable {
 }
 
 impl Fake {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(FakeState {
                 next: 0,
@@ -731,7 +731,7 @@ impl Fake {
     }
 
     /// Serves on a loopback port and returns its `http://` URL.
-    pub(crate) async fn serve(&self) -> String {
+    pub async fn serve(&self) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let fake = self.clone();
@@ -768,17 +768,17 @@ impl Fake {
         format!("http://{addr}")
     }
 
-    pub(crate) fn with<T>(&self, f: impl FnOnce(&mut FakeState) -> T) -> T {
+    pub fn with<T>(&self, f: impl FnOnce(&mut FakeState) -> T) -> T {
         f(&mut self.state.lock().unwrap())
     }
 
     /// Refuses every access token issued so far.
-    pub(crate) fn revoke_access_tokens(&self) {
+    pub fn revoke_access_tokens(&self) {
         self.with(|s| s.access.values_mut().for_each(|a| a.revoked = true));
     }
 
     /// Forgets every session, as if each had been revoked on the server.
-    pub(crate) fn forget_sessions(&self) {
+    pub fn forget_sessions(&self) {
         self.with(|s| {
             s.refresh.clear();
             s.access.values_mut().for_each(|a| a.revoked = true);
@@ -1106,7 +1106,7 @@ impl MetadataService for Fake {
 
 /// A GridFS download or delete the fake received.
 #[derive(Clone, Debug)]
-pub(crate) enum FakeGridFs {
+pub enum FakeGridFs {
     Download(DownloadFileRequest),
     Delete(DeleteFileRequest),
 }
@@ -1205,7 +1205,7 @@ fn index_spec(spec: Document) -> prost::bytes::Bytes {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum FakeWrite {
+pub enum FakeWrite {
     Insert(InsertDocumentRequest),
     Update(UpdateDocumentRequest),
     Replace(ReplaceDocumentRequest),
@@ -1543,7 +1543,7 @@ impl MonitoringService for Fake {
 
 /// An admin monitoring call the fake received.
 #[derive(Clone, Debug)]
-pub(crate) enum FakeAdmin {
+pub enum FakeAdmin {
     KillOp(KillOpRequest),
     SetProfilingLevel(SetProfilingLevelRequest),
     ReadProfile(ReadProfileRequest),
@@ -1732,7 +1732,7 @@ impl DeploymentUserService for Fake {
 }
 
 /// A fake server with one saved account for it, in a temporary accounts file.
-pub(crate) struct Env {
+pub struct Env {
     pub fake: Fake,
     pub path: PathBuf,
     pub account: ServerAccount,
@@ -1740,12 +1740,12 @@ pub(crate) struct Env {
 }
 
 impl Env {
-    pub(crate) async fn new() -> Self {
+    pub async fn new() -> Self {
         Self::with_sign_in(AuthMethod::Password, EMAIL).await
     }
 
     /// `new`, for an account that signs in through an identity provider.
-    pub(crate) async fn oidc() -> Self {
+    pub async fn oidc() -> Self {
         Self::with_sign_in(AuthMethod::Oidc, "").await
     }
 
@@ -1778,26 +1778,26 @@ impl Env {
         }
     }
 
-    pub(crate) fn store(&self) -> Arc<dyn TokenStore> {
+    pub fn store(&self) -> Arc<dyn TokenStore> {
         file_store(&self.path)
     }
 
     /// The account as it is on disk now.
-    pub(crate) fn stored_account(&self) -> ServerAccount {
+    pub fn stored_account(&self) -> ServerAccount {
         accounts::find(&self.path, &KEY, &self.account.id).unwrap()
     }
 
-    pub(crate) fn stored_token(&self) -> Option<String> {
+    pub fn stored_token(&self) -> Option<String> {
         self.stored_account().refresh_token
     }
 }
 
 /// Writes, beside an accounts file, the vault metadata of a vault whose key is
 /// `key`, as the real vault keeps it in the same config directory.
-pub(crate) fn write_vault_meta(accounts_path: &Path, key: &[u8; 32]) {
+pub fn write_vault_meta(accounts_path: &Path, key: &[u8; 32]) {
     use base64::Engine;
     let verifier = crate::vault::encrypt(key, crate::vault::VERIFIER_PLAINTEXT).unwrap();
-    let meta = crate::connections::VaultMeta {
+    let meta = crate::profiles::VaultMeta {
         version: 1,
         kdf_alg: "argon2id".to_string(),
         kdf_m_kib: 8,
@@ -1806,17 +1806,17 @@ pub(crate) fn write_vault_meta(accounts_path: &Path, key: &[u8; 32]) {
         salt: base64::engine::general_purpose::STANDARD.encode([0u8; 16]),
         verifier: base64::engine::general_purpose::STANDARD.encode(verifier),
     };
-    crate::connections::write_vault_meta(&accounts::vault_meta_path(accounts_path), &meta).unwrap();
+    crate::profiles::write_vault_meta(&accounts::vault_meta_path(accounts_path), &meta).unwrap();
 }
 
-pub(crate) fn file_store(path: &Path) -> Arc<dyn TokenStore> {
+pub fn file_store(path: &Path) -> Arc<dyn TokenStore> {
     Arc::new(FileTokenStore::new(
         path.to_path_buf(),
         Arc::new(|| Ok(KEY)),
     ))
 }
 
-pub(crate) async fn list_connections(
+pub async fn list_connections(
     session: &AccountSession,
 ) -> Result<Vec<ConnectionRef>, String> {
     session

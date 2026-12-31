@@ -10,19 +10,16 @@
 // routed (accounts, sessions, remote connections), only tests reach it.
 #![cfg_attr(not(test), allow(dead_code, unused_macros))]
 
-pub(crate) mod accounts;
-pub(crate) mod channel;
 pub(crate) mod commands;
 mod e2e_tests;
 pub(crate) mod ejson;
-pub(crate) mod errors;
-#[cfg(test)]
-pub(crate) mod fake;
 pub(crate) mod ops;
-pub(crate) mod pb;
 pub(crate) mod remote;
 pub(crate) mod routes;
-pub(crate) mod session;
+
+#[cfg(test)]
+pub(crate) use mqlens_core::server::fake;
+pub(crate) use mqlens_core::server::{accounts, channel, errors, pb, session};
 
 use session::{AccountSession, KeySource, TokenStore};
 use std::collections::HashMap;

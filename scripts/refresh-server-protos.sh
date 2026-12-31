@@ -3,7 +3,7 @@
 #
 #   src-tauri/proto/mqlens/v1/*.proto          verbatim copy of the server's protos
 #   src-tauri/proto/SOURCE                     the server commit they came from
-#   src-tauri/src/server/pb/mqlens/            Rust client generated from them
+#   core/src/server/pb/mqlens/                 Rust client generated from them
 #   src-tauri/src/server/testdata/server_ejson_fixture.jsonl
 #                                              Extended JSON golden corpus
 #
@@ -46,7 +46,7 @@ commit: $commit
 EOF
 
 echo "Generating the Rust client"
-rm -rf "$tauri/src/server/pb/mqlens"
+rm -rf "$repo_root/core/src/server/pb/mqlens"
 (cd "$tauri" && buf generate)
 
 echo "Writing the Extended JSON fixture"

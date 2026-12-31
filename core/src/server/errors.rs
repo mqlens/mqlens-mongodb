@@ -12,14 +12,14 @@ use tonic::{Code, Status};
 
 /// The metadata key the server sends its correlation id under. gRPC metadata
 /// keys are lowercase on the wire; the server spells it `X-Correlation-Id`.
-pub(crate) const CORRELATION_KEY: &str = "x-correlation-id";
+pub const CORRELATION_KEY: &str = "x-correlation-id";
 
 /// Longest correlation id worth showing. The server's ids are far shorter; a
 /// longer value is not one of them and is left out rather than echoed.
 const MAX_CORRELATION_ID_LEN: usize = 128;
 
 /// The user-facing message for a status returned by MQLens Server.
-pub(crate) fn describe(status: &Status) -> String {
+pub fn describe(status: &Status) -> String {
     let message = status.message().trim();
     let text = match status.code() {
         Code::Unauthenticated => format!("MQLens Server sign-in is required{}", detail(message)),
@@ -53,7 +53,7 @@ pub(crate) fn describe(status: &Status) -> String {
 }
 
 /// `text`, followed by the server's correlation id when the status carries one.
-pub(crate) fn with_correlation(text: String, status: &Status) -> String {
+pub fn with_correlation(text: String, status: &Status) -> String {
     match correlation_id(status) {
         Some(id) => format!("{text} (MQLens Server correlation id: {id})"),
         None => text,
@@ -62,7 +62,7 @@ pub(crate) fn with_correlation(text: String, status: &Status) -> String {
 
 /// The correlation id the server attached to a status, if it is one worth
 /// showing: printable ASCII, no spaces, and of a sane length.
-pub(crate) fn correlation_id(status: &Status) -> Option<String> {
+pub fn correlation_id(status: &Status) -> Option<String> {
     let id = status
         .metadata()
         .get(CORRELATION_KEY)?
@@ -77,7 +77,7 @@ pub(crate) fn correlation_id(status: &Status) -> Option<String> {
 
 /// True when the server refused the call because the session is not signed in
 /// or its access token is no longer accepted.
-pub(crate) fn is_unauthenticated(status: &Status) -> bool {
+pub fn is_unauthenticated(status: &Status) -> bool {
     status.code() == Code::Unauthenticated
 }
 

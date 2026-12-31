@@ -128,10 +128,7 @@ jobs:
         run: bash scripts/oidc-percona-fixture.sh start >> "$GITHUB_ENV"
       - name: Backend tests with coverage
         # Fail the build if line coverage drops below 70% (the agreed target floor).
-        # The generated MQLens Server client (src/server/pb) is excluded: it is
-        # produced by buf, not written here, and most of it is client methods a
-        # given build never calls.
-        run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only --fail-under-lines 70 --ignore-filename-regex 'src-tauri/src/((lib|main)\.rs|server/pb/)'
+        run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only --fail-under-lines 70 --ignore-filename-regex 'src-tauri/src/(lib|main)\.rs'
       # The vault and the durable writer live in core/, and the writer has a Unix path.
       - name: Shared engine tests
         run: cargo test --locked --manifest-path core/Cargo.toml

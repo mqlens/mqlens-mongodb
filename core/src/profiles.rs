@@ -281,6 +281,37 @@ pub fn load_profiles_encrypted(path: &Path, key: &[u8; 32]) -> Result<Vec<Connec
     Ok(load_encrypted_profiles(path, key)?.profiles)
 }
 
+/// Hold the cross-process settings lock for a whole load–merge–save.
+///
+/// `AppState::settings_write` orders writers inside one process and says nothing
+/// about a second MQLens: two processes could each read the same settings image,
+/// merge a different field into it and save, and the later rename would silently
+/// discard the earlier patch — a provider just added, or another window's theme
+/// change. This is the advisory lock the audit log already uses, on a sidecar
+/// beside the settings file.
+///
+/// It blocks rather than failing: a settings patch that waits a moment is right,
+/// one that gives up because another window was saving is not. The lock is
+/// released when the returned handle drops, so callers hold it in a `let _guard`
+/// for the whole sequence.
+pub fn lock_settings_for_write(settings_path: &Path) -> Result<fs::File, String> {
+    let mut name = settings_path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    let lock_path = settings_path.with_file_name(name);
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("open {}: {e}", lock_path.display()))?;
+    file.lock().map_err(|e| format!("lock {}: {e}", lock_path.display()))?;
+    Ok(file)
+}
+
 /// Cross-process lock for vault lifecycle changes and every vault-backed
 /// writer. Unlike the per-file locks, this serializes reset/initialization
 /// with all files that share vault.json as their key authority.

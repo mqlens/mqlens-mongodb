@@ -45,10 +45,10 @@ use zeroize::Zeroizing;
 
 /// An access token with less validity left than this is refreshed before use,
 /// so a call does not set out with a token that expires on the way.
-pub(crate) const REFRESH_MARGIN_SECS: i64 = 60;
+pub const REFRESH_MARGIN_SECS: i64 = 60;
 const AUTH_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// Deadline for a call through `AccountSession::call`.
-pub(crate) const CALL_TIMEOUT: Duration = if cfg!(test) {
+pub const CALL_TIMEOUT: Duration = if cfg!(feature = "test-support") {
     Duration::from_secs(2)
 } else {
     Duration::from_secs(30)
@@ -57,13 +57,13 @@ const LOGOUT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a stream may go without the server answering: to open, or
 /// between batches. Not a limit on the whole stream, which a long query
 /// legitimately takes.
-pub(crate) const STREAM_IDLE_TIMEOUT: Duration = if cfg!(test) {
+pub const STREAM_IDLE_TIMEOUT: Duration = if cfg!(feature = "test-support") {
     Duration::from_secs(2)
 } else {
     Duration::from_secs(300)
 };
 
-pub(crate) const SESSION_ENDED: &str = "Your MQLens Server session has ended. Sign in again.";
+pub const SESSION_ENDED: &str = "Your MQLens Server session has ended. Sign in again.";
 
 /// Where a session's refresh token is kept.
 ///
@@ -73,7 +73,7 @@ pub(crate) const SESSION_ENDED: &str = "Your MQLens Server session has ended. Si
 /// the stored account is still that identity (`ServerAccount::same_identity`).
 /// Otherwise `read` finds nothing, storing a token fails, and clearing one
 /// does nothing, since the token there now belongs to someone else.
-pub(crate) trait TokenStore: Send + Sync + 'static {
+pub trait TokenStore: Send + Sync + 'static {
     /// Blocks until the caller holds the store's cross-process lock; released
     /// when the returned guard drops. Not re-entrant.
     fn lock(&self) -> Result<Box<dyn Send>, String>;
@@ -98,28 +98,28 @@ pub(crate) trait TokenStore: Send + Sync + 'static {
 }
 
 /// What a sign-in presents. No `Debug`, so neither can reach a log by accident.
-pub(crate) enum Credentials<'a> {
+pub enum Credentials<'a> {
     Local(&'a str),
     /// What a browser brought back from an identity provider.
     OidcCode(OidcCode),
 }
 
-pub(crate) const SIGNS_IN_WITH_PASSWORD: &str =
+pub const SIGNS_IN_WITH_PASSWORD: &str =
     "This MQLens Server account signs in with a password";
-pub(crate) const ACCOUNT_CHANGED: &str =
+pub const ACCOUNT_CHANGED: &str =
     "This MQLens Server account was changed to another server or user. Sign in again.";
 
 /// The vault key, or why it is not available.
-pub(crate) type KeySource = Arc<dyn Fn() -> Result<[u8; 32], String> + Send + Sync>;
+pub type KeySource = Arc<dyn Fn() -> Result<[u8; 32], String> + Send + Sync>;
 
 /// The accounts file as a token store.
-pub(crate) struct FileTokenStore {
+pub struct FileTokenStore {
     path: PathBuf,
     key: KeySource,
 }
 
 impl FileTokenStore {
-    pub(crate) fn new(path: PathBuf, key: KeySource) -> Self {
+    pub fn new(path: PathBuf, key: KeySource) -> Self {
         Self { path, key }
     }
 }
@@ -129,7 +129,7 @@ impl TokenStore for FileTokenStore {
         // Match the lifecycle-before-file lock order used by reset and vault
         // rotation, so vault_lock cannot clear the key midway through token
         // rotation and leave only a spent refresh token on disk.
-        let vault_lock = crate::connections::lock_vault_for_write(
+        let vault_lock = crate::profiles::lock_vault_for_write(
             &accounts::vault_meta_path(&self.path),
         )?;
         let accounts_lock = accounts::lock(&self.path)?;
@@ -201,7 +201,7 @@ struct Tokens {
     refresh: Option<Zeroizing<String>>,
 }
 
-pub(crate) struct AccountSession {
+pub struct AccountSession {
     /// The account as it was when the session started, without its token. The
     /// session only ever serves that identity.
     account: ServerAccount,
@@ -217,18 +217,18 @@ pub(crate) struct AccountSession {
 /// server upgrade, a connection made before it and one made after can have
 /// agreed different ones.
 #[derive(Clone)]
-pub(crate) struct Speaking {
+pub struct Speaking {
     session: Arc<AccountSession>,
     version: u32,
 }
 
 impl Speaking {
-    pub(crate) fn new(session: Arc<AccountSession>, version: u32) -> Self {
+    pub fn new(session: Arc<AccountSession>, version: u32) -> Self {
         Self { session, version }
     }
 
     /// `AccountSession::call`, speaking this version.
-    pub(crate) async fn call<M, R, F, Fut>(&self, message: M, rpc: F) -> Result<R, String>
+    pub async fn call<M, R, F, Fut>(&self, message: M, rpc: F) -> Result<R, String>
     where
         M: Clone,
         F: Fn(Channel, Request<M>) -> Fut,
@@ -240,7 +240,7 @@ impl Speaking {
     }
 
     /// `AccountSession::open_stream`, speaking this version.
-    pub(crate) async fn open_stream<M, T, F, Fut>(
+    pub async fn open_stream<M, T, F, Fut>(
         &self,
         message: M,
         rpc: F,
@@ -256,7 +256,7 @@ impl Speaking {
     }
 
     /// `AccountSession::call_unbounded`, speaking this version.
-    pub(crate) async fn call_unbounded<M, R, F, Fut>(&self, message: M, rpc: F) -> Result<R, String>
+    pub async fn call_unbounded<M, R, F, Fut>(&self, message: M, rpc: F) -> Result<R, String>
     where
         M: Clone,
         F: Fn(Channel, Request<M>) -> Fut,
@@ -291,38 +291,38 @@ impl AccountSession {
         })
     }
 
-    pub(crate) fn account_id(&self) -> &str {
+    pub fn account_id(&self) -> &str {
         &self.account.id
     }
 
     /// Who this session is signed in as.
-    pub(crate) fn email(&self) -> &str {
+    pub fn email(&self) -> &str {
         &self.account.email
     }
 
     /// Whether this session belongs to `account` as it is now: the same
     /// account, still pointing at the same server and user.
-    pub(crate) fn serves(&self, account: &ServerAccount) -> bool {
+    pub fn serves(&self, account: &ServerAccount) -> bool {
         self.account.id == account.id && self.account.same_identity(account)
     }
 
     /// True once the session can no longer make calls: signed out, or its
     /// stored token was refused or could not be kept.
-    pub(crate) fn is_ended(&self) -> bool {
+    pub fn is_ended(&self) -> bool {
         self.ended.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn displaced_session_warning(&self) -> Option<&str> {
+    pub fn displaced_session_warning(&self) -> Option<&str> {
         self.displaced_session_warning.as_deref()
     }
 
-    pub(crate) async fn principal(&self) -> Option<Principal> {
+    pub async fn principal(&self) -> Option<Principal> {
         self.tokens.lock().await.principal.clone()
     }
 
     /// A session for an account's stored token. Makes no call: the first call
     /// through it refreshes. Must run inside a tokio runtime.
-    pub(crate) fn resume(
+    pub fn resume(
         account: &ServerAccount,
         store: Arc<dyn TokenStore>,
     ) -> Result<Arc<Self>, String> {
@@ -331,7 +331,7 @@ impl AccountSession {
 
     /// Signs in with `credentials`, storing the new session's refresh token
     /// over any stored before.
-    pub(crate) async fn sign_in_with(
+    pub async fn sign_in_with(
         account: &ServerAccount,
         credentials: Credentials<'_>,
         store: Arc<dyn TokenStore>,
@@ -341,7 +341,7 @@ impl AccountSession {
 
     /// Signs in with the account's email and `password`, storing the new
     /// session's refresh token over any stored before.
-    pub(crate) async fn sign_in(
+    pub async fn sign_in(
         account: &ServerAccount,
         password: &str,
         store: Arc<dyn TokenStore>,
@@ -352,7 +352,7 @@ impl AccountSession {
     /// Signs in while the caller holds `vault-operation.lock` across the
     /// login and token commit. Only the commit's file-lock acquisition uses
     /// that fact; the returned session continues to use normal lifecycle locks.
-    pub(crate) async fn sign_in_with_vault_operation_lock_held(
+    pub async fn sign_in_with_vault_operation_lock_held(
         account: &ServerAccount,
         credentials: Credentials<'_>,
         store: Arc<dyn TokenStore>,
@@ -454,7 +454,7 @@ impl AccountSession {
     /// window or process signed out, deleted the account or changed who it
     /// signs in as. `Some(false)` means another sign-in stored its own.
     /// Checks the stored token while the caller holds `vault-operation.lock`.
-    pub(crate) async fn stored_token_is_ours_with_vault_operation_lock_held(
+    pub async fn stored_token_is_ours_with_vault_operation_lock_held(
         &self,
     ) -> Option<bool> {
         let ours = self.tokens.lock().await.refresh.clone();
@@ -484,7 +484,7 @@ impl AccountSession {
     /// Makes one unary call with the session's access token. A call refused as
     /// unauthenticated refreshes once, unless another task already has, and is
     /// retried once; refused again, the session ends.
-    pub(crate) async fn call<M, R, F, Fut>(&self, message: M, rpc: F) -> Result<R, String>
+    pub async fn call<M, R, F, Fut>(&self, message: M, rpc: F) -> Result<R, String>
     where
         M: Clone,
         F: Fn(Channel, Request<M>) -> Fut,
@@ -497,7 +497,7 @@ impl AccountSession {
     /// deadline covers the whole stream, which a long query legitimately
     /// takes: opening waits at most `STREAM_IDLE_TIMEOUT`, and `next_message`
     /// bounds each wait for a batch.
-    pub(crate) async fn open_stream<M, T, F, Fut>(
+    pub async fn open_stream<M, T, F, Fut>(
         &self,
         message: M,
         rpc: F,
@@ -513,7 +513,7 @@ impl AccountSession {
 /// Makes one call with no deadline, refreshing and retrying once like
     /// `call`: for a client stream as long as the file it sends, which the
     /// caller bounds by its own progress instead.
-    pub(crate) async fn call_unbounded<M, R, F, Fut>(&self, message: M, rpc: F) -> Result<R, String>
+    pub async fn call_unbounded<M, R, F, Fut>(&self, message: M, rpc: F) -> Result<R, String>
     where
         M: Clone,
         F: Fn(Channel, Request<M>) -> Fut,
@@ -697,7 +697,7 @@ impl AccountSession {
     /// Signs out: ends the session on the server when it can be reached, and
     /// always here. Returns false only when a stored session may still be
     /// usable on the server because the server could not confirm its end.
-    pub(crate) async fn sign_out(&self) -> Result<bool, String> {
+    pub async fn sign_out(&self) -> Result<bool, String> {
         let mut tokens = self.tokens.lock().await;
         self.ended.store(true, Ordering::SeqCst);
         let store = self.store.clone();
@@ -771,7 +771,7 @@ where
 
 /// The next message of a server stream, or `None` at its end. Gives up when
 /// the server sends nothing for `STREAM_IDLE_TIMEOUT`.
-pub(crate) async fn next_message<T>(stream: &mut Streaming<T>) -> Result<Option<T>, String> {
+pub async fn next_message<T>(stream: &mut Streaming<T>) -> Result<Option<T>, String> {
     match tokio::time::timeout(STREAM_IDLE_TIMEOUT, stream.message()).await {
         Ok(Ok(message)) => Ok(message),
         Ok(Err(status)) => Err(errors::describe(&status)),
@@ -799,7 +799,7 @@ fn authorized<M>(message: M, access_token: &str, api_version: u32) -> Result<Req
     Ok(request)
 }
 
-pub(crate) async fn refresh_rpc(
+pub async fn refresh_rpc(
     channel: &Channel,
     refresh_token: &str,
 ) -> Result<LoginResponse, Status> {
@@ -833,7 +833,7 @@ async fn logout(channel: &Channel, access_token: &str, refresh_token: &str) -> R
 /// Ends the server session behind `refresh_token` for an account that no
 /// longer stores it, such as one just deleted. Best effort; returns whether the
 /// server confirmed.
-pub(crate) async fn revoke(account: &ServerAccount, refresh_token: &str) -> bool {
+pub async fn revoke(account: &ServerAccount, refresh_token: &str) -> bool {
     match channel::channel(&account.channel_config()) {
         Ok(channel) => logout_with_refresh_token(&channel, refresh_token).await,
         Err(_) => false,
@@ -881,7 +881,7 @@ fn oidc_call_error(status: &Status) -> String {
 
 /// The identity providers of the account's tenant. Needs no session and no API
 /// version, like `Login`.
-pub(crate) async fn list_oidc_providers(
+pub async fn list_oidc_providers(
     account: &ServerAccount,
 ) -> Result<Vec<OidcProvider>, String> {
     let channel = channel::channel(&account.channel_config())?;
@@ -898,7 +898,7 @@ pub(crate) async fn list_oidc_providers(
 
 /// Asks the server to start a sign-in through `provider_id`. Its answer holds
 /// the page to open and the `state` the provider must send back.
-pub(crate) async fn start_oidc_login(
+pub async fn start_oidc_login(
     account: &ServerAccount,
     provider_id: &str,
     redirect_uri: &str,
@@ -920,7 +920,7 @@ pub(crate) async fn start_oidc_login(
 }
 
 /// Runs file and lock work off the async executor.
-pub(crate) async fn blocking<T: Send + 'static>(
+pub async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tokio::task::spawn_blocking(work)
@@ -928,7 +928,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
         .map_err(|e| format!("MQLens Server session task failed: {e}"))?
 }
 
-pub(crate) fn unix_now() -> i64 {
+pub fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -1342,7 +1342,7 @@ mod tests {
     async fn vault_lock_waits_for_refresh_to_finish_rotating_its_token() {
         let env = Env::new().await;
         let meta_path = accounts::vault_meta_path(&env.path);
-        let vault_lock = blocking(move || crate::connections::lock_vault_for_write(&meta_path))
+        let vault_lock = blocking(move || crate::profiles::lock_vault_for_write(&meta_path))
             .await
             .unwrap();
         let session = AccountSession::sign_in_with_vault_operation_lock_held(
@@ -1382,7 +1382,7 @@ mod tests {
             let lock_acquired = lock_acquired.clone();
             tokio::spawn(async move {
                 let lock = blocking(move || {
-                    crate::connections::lock_vault_for_write(&meta_path)
+                    crate::profiles::lock_vault_for_write(&meta_path)
                 })
                 .await
                 .unwrap();
