@@ -26,6 +26,8 @@ fn the_existing_password_opens_the_existing_connections() {
     let vault = ConfigFolder::new(fixture()).unlock("fixture-password").expect("unlock");
     let profiles = vault.profiles().expect("profiles");
     let names: Vec<_> = profiles.iter().map(|p| p.name.as_str()).collect();
+    // It never saved any settings.
+    assert_eq!(vault.settings().unwrap().ai_provider, "anthropic");
     assert_eq!(names, ["Local demo", "Orders, production", "Behind a tunnel", "Company sign-in"]);
     assert_eq!(profiles[1].connection_mode, ConnectionMode::ReadOnly);
     assert!(profiles[1].mcp_enabled);

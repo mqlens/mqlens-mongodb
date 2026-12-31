@@ -5,7 +5,7 @@ use crate::document::Place;
 use crate::engine;
 use crate::highlight;
 use crate::results::{Results, json};
-use crate::workspace::{alert, bar, panel, title};
+use crate::workspace::{alert, bar, beside, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -85,7 +85,10 @@ impl PipelineView {
             InputEvent::Change => {
                 this.typed = Pipeline::read(&text.read(cx).value()).ok();
                 // Nothing but what is typed can be confirmed.
-                if matches!(this.beside, Some(Beside::Write { .. })) && !this.writing {
+                if let Some(Beside::Write { pipeline, .. }) = &this.beside
+                    && this.typed.as_ref() != Some(pipeline)
+                    && !this.writing
+                {
                     this.beside = None;
                 }
                 cx.notify();
@@ -115,8 +118,22 @@ impl PipelineView {
         self.writing || self.text.read(cx).value() != NEW_PIPELINE
     }
 
+    /// Whether something is open beside the results.
+    pub fn has_beside(&self) -> bool {
+        self.beside.is_some()
+    }
+
+    /// Replaces what is typed, which undo brings back.
+    pub fn insert(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.writing {
+            self.beside = None;
+            self.text
+                .update(cx, |typed, cx| typed.replace_all(text, window, cx));
+        }
+    }
+
     /// Runs what is typed, or asks first if it writes.
-    fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.writing {
             return;
         }
@@ -530,7 +547,7 @@ fn expected(to: &Target) -> SharedString {
 }
 
 impl Render for PipelineView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let views = Results::render_views(&self.results, cx);
         let main = panel(cx)
             .flex_1()
@@ -571,13 +588,7 @@ impl Render for PipelineView {
                             .child(self.summary.clone()),
                     ),
             );
-        h_flex()
-            .size_full()
-            .gap(px(8.))
-            .child(main)
-            .children(self.beside.as_ref().map(|beside| {
-                let beside = self.render_beside(beside, cx);
-                div().w(px(420.)).flex_none().h_full().child(beside)
-            }))
+        let open = self.beside.as_ref();
+        beside(main, open.map(|open| self.render_beside(open, cx)), window)
     }
 }

@@ -9,6 +9,7 @@ compile_error!("the test-support feature must never be in a release build");
 
 pub mod ai;
 pub mod ai_providers;
+pub mod assistant;
 pub mod browse;
 pub mod collections;
 pub mod compare;

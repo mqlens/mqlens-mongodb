@@ -1486,6 +1486,35 @@ pub fn panel(cx: &App) -> gpui_kit::Div {
     v_flex().h_full().rounded(px(12.)).bg(cx.theme().group_box)
 }
 
+/// `main`, and what is open beside it. A narrow window has room for one.
+pub fn beside(
+    main: impl IntoElement,
+    open: Option<impl IntoElement>,
+    window: &Window,
+) -> gpui_kit::Div {
+    let narrow = is_narrow(window);
+    h_flex()
+        .size_full()
+        .gap(px(8.))
+        .when(!narrow || open.is_none(), |this| this.child(main))
+        .children(open.map(|open| {
+            div()
+                .h_full()
+                .map(|this| {
+                    if narrow {
+                        this.flex_1().min_w_0()
+                    } else {
+                        this.w(px(420.)).flex_none()
+                    }
+                })
+                .child(open)
+        }))
+}
+
+pub fn is_narrow(window: &Window) -> bool {
+    window.viewport_size().width < px(1100.)
+}
+
 pub fn bar(cx: &App) -> gpui_kit::Div {
     h_flex()
         .h(px(52.))

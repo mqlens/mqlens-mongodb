@@ -1,5 +1,6 @@
 //! One collection: a query, and a page of the documents it finds.
 
+use crate::assistant::{AssistantEvent, AssistantView};
 use crate::completion::{Completion, Known};
 use crate::diff::{self, Compared};
 use crate::document::{DocumentEvent, DocumentView, Place, unless_unsaved};
@@ -14,7 +15,7 @@ use crate::many::{ManyEvent, ManyView};
 use crate::pipeline::{PipelineEvent, PipelineView};
 use crate::results::Results;
 use crate::schema::SchemaView;
-use crate::workspace::{alert, bar, panel, title};
+use crate::workspace::{alert, bar, beside, is_narrow, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -32,6 +33,7 @@ use gpui_kit::{
     Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable as _, IntoElement, Role,
     SharedString, Subscription, Task, Window, div, px,
 };
+use mqlens_core::assistant::Query;
 use mqlens_core::complete::{Place as Kind, ids_in_filter};
 use mqlens_core::connect::Find;
 use mqlens_core::edit::Opened;
@@ -73,6 +75,10 @@ pub struct CollectionView {
     generate: Option<Entity<GenerateView>>,
     /// Kept, with what is typed in it, once opened.
     pipeline: Option<Entity<PipelineView>>,
+    /// Kept, with what was said, once opened.
+    assistant: Option<Entity<AssistantView>>,
+    /// Whether the assistant is open, though a document may be in its place.
+    asking: bool,
     /// Whether the pipeline is on show instead of the documents.
     aggregating: bool,
     /// What a change to many documents did, or what running left out.
@@ -183,6 +189,8 @@ impl CollectionView {
             import: None,
             generate: None,
             pipeline: None,
+            assistant: None,
+            asking: false,
             aggregating: false,
             done: None,
             _opening: Task::ready(()),
@@ -310,6 +318,88 @@ impl CollectionView {
             Some(Beside::Many(many)) => many.read(cx).is_changed(cx),
             None => false,
         }
+    }
+
+    fn show_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.assistant.is_none() {
+            let (place, known) = (self.place.clone(), self.known.clone());
+            let assistant = cx.new(|cx| AssistantView::new(place, known, window, cx));
+            cx.subscribe_in(&assistant, window, |this, _, event, window, cx| {
+                match event {
+                    AssistantEvent::Closed => this.asking = false,
+                    AssistantEvent::Use { query, run } => {
+                        this.insert_query(query, *run, window, cx)
+                    }
+                }
+                cx.notify();
+            })
+            .detach();
+            self.assistant = Some(assistant);
+        }
+        unless_unsaved(
+            self,
+            self.is_beside_unsaved(cx),
+            window,
+            cx,
+            |this, window, cx| {
+                this.beside = None;
+                this.asking = true;
+                if let Some(assistant) = &this.assistant {
+                    assistant.update(cx, |assistant, cx| assistant.focus(window, cx));
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Puts `query` where it can be changed and run.
+    fn insert_query(
+        &mut self,
+        query: &Query,
+        run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if is_narrow(window) {
+            self.asking = false;
+        }
+        match query {
+            Query::Find { filter, sort } => {
+                self.aggregating = false;
+                let typed = [
+                    (&self.filter, filter.as_str()),
+                    (&self.sort, sort),
+                    (&self.fields, ""),
+                ];
+                for (input, text) in typed {
+                    let text = text.to_string();
+                    input.update(cx, |input, cx| input.replace_all(text, window, cx));
+                }
+                self.skip
+                    .update(cx, |skip, cx| skip.set_value("", window, cx));
+                if run {
+                    self.run(window, cx);
+                }
+            }
+            Query::Pipeline(text) => {
+                self.show_pipeline(window, cx);
+                if let Some(pipeline) = &self.pipeline {
+                    pipeline.update(cx, |pipeline, cx| {
+                        pipeline.insert(text.clone(), window, cx);
+                        if run {
+                            pipeline.run(window, cx);
+                        }
+                    });
+                }
+            }
+            // Only a shell is given one.
+            Query::Script(_) => {}
+        }
+    }
+
+    fn render_assistant(&self) -> Option<AnyElement> {
+        let assistant = self.assistant.clone().filter(|_| self.asking)?;
+        Some(assistant.into_any_element())
     }
 
     fn show_pipeline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -911,7 +1001,10 @@ impl Render for CollectionView {
             return schema.clone().into_any_element();
         }
         if let Some(pipeline) = self.pipeline.as_ref().filter(|_| self.aggregating) {
-            return pipeline.clone().into_any_element();
+            let alone = !pipeline.read(cx).has_beside();
+            let main = div().flex_1().min_w_0().h_full().child(pipeline.clone());
+            let open = self.render_assistant().filter(|_| alone);
+            return beside(main, open, window).into_any_element();
         }
         let name = self.place.to_string();
         let page = self.page.as_ref().map(|_| self.results.clone());
@@ -932,6 +1025,21 @@ impl Render for CollectionView {
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.show_export(window, cx)),
                                 ),
+                        )
+                        .child(
+                            Button::new("ask-ai")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Sparkles)
+                                .accessibility_label("Ask AI")
+                                .tooltip("Ask AI")
+                                // The others would not fit beside a document.
+                                .when(self.beside.is_none() && !self.asking, |this| {
+                                    this.label("Ask AI")
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.show_assistant(window, cx)
+                                })),
                         )
                         .child(
                             Button::new("show-pipeline")
@@ -979,17 +1087,11 @@ impl Render for CollectionView {
             )
             .child(div().flex_1().min_h_0().children(page))
             .child(self.render_footer(cx));
-        h_flex()
-            .size_full()
-            .gap(px(8.))
-            .child(results)
-            .children(self.beside.as_ref().map(|beside| {
-                let beside = match beside {
-                    Beside::Document(document) => document.clone().into_any_element(),
-                    Beside::Many(many) => many.clone().into_any_element(),
-                };
-                div().w(px(420.)).flex_none().h_full().child(beside)
-            }))
-            .into_any_element()
+        let open = match &self.beside {
+            Some(Beside::Document(document)) => Some(document.clone().into_any_element()),
+            Some(Beside::Many(many)) => Some(many.clone().into_any_element()),
+            None => self.render_assistant(),
+        };
+        beside(results, open, window).into_any_element()
     }
 }

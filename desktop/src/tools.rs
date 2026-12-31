@@ -74,7 +74,6 @@ impl Tool {
         }
     }
 
-    /// Looks in `chosen` first, if it is given, and remembers it if it is there.
     /// What it comes with, as today's app names the folder, and where to get it.
     fn package(&self) -> (&'static str, &'static str) {
         match self.name {
@@ -86,6 +85,7 @@ impl Tool {
         }
     }
 
+    /// Looks in `chosen` first, if it is given, and remembers it if it is there.
     fn look(&mut self, chosen: Option<PathBuf>, cx: &mut Context<Self>) {
         self.error = None;
         let (name, folders) = (self.name, cx.default_global::<Folders>().clone());

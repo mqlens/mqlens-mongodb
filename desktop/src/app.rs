@@ -1,5 +1,6 @@
 //! The main window: the vault gate, then the saved connections.
 
+use crate::assistant;
 use crate::theme::danger_text;
 use crate::workspace::Workspace;
 use gpui_kit::TestSupportExt as _;
@@ -78,12 +79,16 @@ impl MqLens {
         cx.notify();
 
         let folder = self.folder.clone();
-        let opened = cx.background_spawn(async move { folder.unlock(&password)?.profiles() });
+        let opened = cx.background_spawn(async move {
+            let vault = folder.unlock(&password)?;
+            Ok::<_, String>((vault.profiles()?, vault.settings()))
+        });
         cx.spawn_in(window, async move |this, cx| {
             let opened = opened.await;
             this.update_in(cx, |this, window, cx| {
                 match opened {
-                    Ok(profiles) => {
+                    Ok((profiles, settings)) => {
+                        assistant::init(settings, cx);
                         this.screen =
                             Screen::Unlocked(cx.new(|cx| Workspace::new(profiles, window, cx)));
                     }

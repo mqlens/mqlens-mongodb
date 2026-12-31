@@ -1,3 +1,4 @@
+use crate::assistant;
 use crate::workspace::Workspace;
 use gpui_kit::ClipboardItem;
 use gpui_kit::test::{
@@ -11,6 +12,8 @@ use mongodb::bson::{Document, doc};
 use mqlens_core::oidc::mock_idp::MockIdp;
 use mqlens_core::oidc::test_support::{browse, oidc_mongod};
 use mqlens_core::profiles::ConnectionProfile;
+use mqlens_core::settings::AppSettings;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn open(cx: &mut TestAppContext, uris: &[&str]) -> AnyWindowHandle {
@@ -30,7 +33,7 @@ fn open(cx: &mut TestAppContext, uris: &[&str]) -> AnyWindowHandle {
         .collect();
     // Tall, since rows out of sight are not there to click, and tests that run
     // at the same time add databases.
-    let window = cx.open_window(size(px(1200.), px(2000.)), |window, cx| {
+    let window = cx.open_window(size(px(1200.), px(4000.)), |window, cx| {
         let workspace = cx.new(|cx| Workspace::new(profiles, window, cx));
         Root::new(workspace, window, cx)
     });
@@ -1118,7 +1121,15 @@ async fn pipelines_can_be_run_and_looked_into(cx: &mut TestAppContext) {
     .await;
     click(cx, window, "run-pipeline").await;
     let what = format!("This replaces everything in {name}.made with the results.");
-    wait_for_label(cx, window, "write-target", what.leak()).await;
+    let what: &'static str = what.leak();
+    wait_for_label(cx, window, "write-target", what).await;
+
+    // It asks about what was typed, not about what is typed next.
+    write_in(cx, window, "pipeline", "[ { $out: 'other' } ]");
+    wait_until_gone(cx, window, "write-target").await;
+    write_in(cx, window, "pipeline", "[ { $out: 'made' } ]");
+    click(cx, window, "run-pipeline").await;
+    wait_for_label(cx, window, "write-target", what).await;
     assert_eq!(made(), 0);
     assert!(look(cx, window, |window| window
         .try_find("confirm-target")
@@ -3413,4 +3424,210 @@ async fn scripts_run_in_a_shell(cx: &mut TestAppContext) {
     std::fs::remove_file(&file).unwrap();
     click(cx, window, "close-shell").await;
     runtime.block_on(async { db.drop().await.unwrap() });
+}
+
+/// A stand-in for an AI provider: gives `answers` in turn, and keeps what it
+/// was asked.
+fn provider(answers: &[&str]) -> (AppSettings, Arc<Mutex<Vec<serde_json::Value>>>) {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mine = serde_json::json!({
+        "id": "mine", "name": "Stand-in", "kind": "openai-compatible", "model": "small",
+        "base_url": format!("http://{}/v1", listener.local_addr().unwrap()),
+    });
+    let settings = AppSettings {
+        ai_provider: "mine".into(),
+        ai_providers: vec![serde_json::from_value(mine).unwrap()],
+        ..Default::default()
+    };
+    let answers: Vec<_> = answers.iter().map(|text| text.to_string()).collect();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let keep = asked.clone();
+    std::thread::spawn(move || {
+        for answer in answers {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (mut read, mut chunk) = (Vec::new(), [0; 4096]);
+            let question = loop {
+                let n = stream.read(&mut chunk).unwrap();
+                read.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&read);
+                let sent = text.split_once("\r\n\r\n");
+                if let Some(Ok(sent)) = sent.map(|(_, sent)| serde_json::from_str(sent)) {
+                    break sent;
+                }
+            };
+            keep.lock().unwrap().push(question);
+            if answer.is_empty() {
+                // Never answers.
+                std::mem::forget(stream);
+                continue;
+            }
+            let body = serde_json::json!({ "choices": [{ "message": { "content": answer } }] });
+            let body = body.to_string();
+            let head = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length:";
+            write!(stream, "{head} {}\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    (settings, asked)
+}
+
+#[gpui_kit::test]
+async fn an_assistant_writes_queries(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_ai_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+        let db = client.database(&name);
+        let people = (0..5).map(|i| doc! { "_id": i, "secret": format!("s{i}"), "a": i % 2 });
+        db.collection("people").insert_many(people).await.unwrap();
+        db
+    });
+    let (settings, asked) = provider(&[
+        r#"{"explanation":"Odd ones, last first.","queryType":"find","filter":{"a":1},"sort":{"_id":-1}}"#,
+        "I cannot do that.",
+        r#"Counting.
+{"explanation":"How many of each.","queryType":"aggregate","pipeline":[{"$match":{"a":0}},{"$count":"n"}]}"#,
+        r#"{"explanation":"Copies them.","queryType":"aggregate","pipeline":[{"$out":"made"}]}"#,
+        "",
+    ]);
+    let window = open(cx, &[&uri]);
+    cx.update(|cx| assistant::init(Ok(settings), cx));
+    click(cx, window, ("connect", 0usize)).await;
+    let database = format!("0/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/people")).await;
+    wait_for_summary(cx, window, "Showing 1 to 5 of 5").await;
+    click(cx, window, "ask-ai").await;
+    let sent = "Your question and the names of the fields go to Stand-in, but no documents.";
+    wait_for_label(cx, window, "assistant-note", sent).await;
+    // Ready to type.
+    cx.update_window(window, |_, window, cx| window.input("odd ones", cx))
+        .unwrap();
+    press(cx, window, "enter");
+    wait_for_label(cx, window, ("answer", 0usize), "Odd ones, last first.").await;
+    let typed = |cx: &mut TestAppContext, id: &'static str| {
+        look(cx, window, |window| {
+            window.find_by_label(id).value().map(str::to_string)
+        })
+    };
+    assert_eq!(typed(cx, "Question").as_deref(), Some(""));
+    // Nothing runs by itself.
+    assert_eq!(typed(cx, "Filter").as_deref(), Some(""));
+    write_in(cx, window, "fields", "{ a: 1 }");
+    click(cx, window, ("run-answer", 0usize)).await;
+    wait_for_summary(cx, window, "Showing 1 to 2 of 2").await;
+    assert_eq!(first_row(cx, window), "3, s3, 1");
+    assert_eq!(typed(cx, "Filter").as_deref(), Some("{ a: 1 }"));
+    assert_eq!(typed(cx, "Sort").as_deref(), Some("{ _id: -1 }"));
+
+    // What went out has names and no values.
+    let first = asked.lock().unwrap()[0].to_string();
+    assert!(
+        first.contains("_id, a, secret") && !first.contains("s3"),
+        "{first}"
+    );
+
+    write_in(cx, window, "question", "paint it");
+    click(cx, window, "send").await;
+    let why = "Model response contained no JSON object";
+    wait_for_label(cx, window, "assistant-error", why).await;
+    // Still there to be changed.
+    assert_eq!(typed(cx, "Question").as_deref(), Some("paint it"));
+
+    write_in(cx, window, "question", "count them");
+    click(cx, window, "send").await;
+    wait_for_label(cx, window, ("answer", 1usize), "How many of each.").await;
+    click(cx, window, ("show-thoughts", 1usize)).await;
+    wait_for_label(cx, window, ("thoughts", 1usize), "Counting.").await;
+    assert!(label(cx, window, "assistant-error").is_none());
+    // It is told what it said, but not of what went wrong.
+    let third = asked.lock().unwrap()[2]["messages"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let said: Vec<_> = third[1..]
+        .iter()
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        (said.len(), said[0], said[2]),
+        (3, "odd ones", "count them")
+    );
+    assert!(said[1].contains(r#""filter":{"a":1}"#), "{said:?}");
+
+    // Into the pipeline, with the assistant still beside it.
+    click(cx, window, ("use-answer", 1usize)).await;
+    wait_for_label(cx, window, ("stage", 1usize), "Look at stage 2, $count").await;
+    assert_eq!(label(cx, window, "pipeline-summary").as_deref(), Some(""));
+    click(cx, window, ("run-answer", 1usize)).await;
+    wait_for_label(cx, window, "pipeline-summary", "1 result").await;
+
+    // One that writes still asks.
+    write_in(cx, window, "question", "copy them");
+    click(cx, window, "send").await;
+    wait_for_label(cx, window, ("answer", 2usize), "Copies them.").await;
+    click(cx, window, ("run-answer", 2usize)).await;
+    wait_for(cx, window, "write-pipeline").await;
+    let made = runtime.block_on(async { db.list_collection_names().await.unwrap() });
+    assert_eq!(made, ["people"]);
+
+    // Closed and opened again it is as it was, and a new chat is empty.
+    click(cx, window, "show-documents").await;
+    click(cx, window, "close-assistant").await;
+    assert!(label(cx, window, ("answer", 0usize)).is_none());
+    click(cx, window, "ask-ai").await;
+    wait_for(cx, window, ("answer", 2usize)).await;
+    // In a narrow window there is room for one of the two.
+    let narrow = size(px(900.), px(2000.));
+    VisualTestContext::from_window(window, cx).simulate_resize(narrow);
+    assert!(label(cx, window, "results-summary").is_none());
+    click(cx, window, ("run-answer", 0usize)).await;
+    wait_for_summary(cx, window, "Showing 1 to 2 of 2").await;
+    assert!(label(cx, window, ("answer", 0usize)).is_none());
+    click(cx, window, "ask-ai").await;
+    click(cx, window, ("use-answer", 1usize)).await;
+    click(cx, window, ("stage", 0usize)).await;
+    wait_for(cx, window, "stage-in").await;
+    assert!(label(cx, window, "pipeline-summary").is_none());
+    click(cx, window, "close-beside").await;
+    click(cx, window, "show-documents").await;
+    let wide = size(px(1200.), px(2000.));
+    VisualTestContext::from_window(window, cx).simulate_resize(wide);
+    click(cx, window, "ask-ai").await;
+    write_in(cx, window, "question", "slow one");
+    click(cx, window, "send").await;
+    click(cx, window, "stop-asking").await;
+    assert_eq!(typed(cx, "Question").as_deref(), Some("slow one"));
+    click(cx, window, "new-chat").await;
+    assert!(label(cx, window, ("answer", 0usize)).is_none());
+
+    runtime.block_on(async { db.drop().await.unwrap() });
+}
+
+#[gpui_kit::test]
+async fn a_provider_is_chosen_from_those_set_up(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let window = open(cx, &[&uri]);
+    // The one saved has no key.
+    cx.update(|cx| assistant::init(Ok(AppSettings::default()), cx));
+    click(cx, window, ("connect", 0usize)).await;
+    click(cx, window, "0/admin").await;
+    click(cx, window, "0/admin/System").await;
+    click(cx, window, "0/admin/System/system.version").await;
+    click(cx, window, "ask-ai").await;
+    wait_for_label(cx, window, "assistant-note", "Choose who is to answer.").await;
+    click(cx, window, "choose-provider").await;
+    choose(cx, window, "Codex, on this computer").await;
+    let sent = "Your question and the names of the fields go to Codex, on this computer,";
+    wait_for_label(cx, window, "assistant-note", sent).await;
+
+    cx.update(|cx| assistant::init(Err("They are damaged.".into()), cx));
+    click(cx, window, "new-chat").await;
+    let why = "MQLens could not read the AI settings. They are damaged.";
+    wait_for_label(cx, window, "assistant-note", why).await;
 }

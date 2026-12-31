@@ -4,6 +4,7 @@
 //! at once, and only the shipping app may write to this folder.
 
 use crate::profiles::{self, ConnectionProfile, VaultStatus};
+use crate::settings::{self, AppSettings};
 use std::path::{Path, PathBuf};
 
 /// `identifier` in `src-tauri/tauri.conf.json`. Tauri names the folder after it,
@@ -64,5 +65,10 @@ pub struct UnlockedVault {
 impl UnlockedVault {
     pub fn profiles(&self) -> Result<Vec<ConnectionProfile>, String> {
         profiles::load_profiles_encrypted(&self.dir.join("connections.json.enc"), &self.key)
+    }
+
+    /// They hold keys, so never show or log them whole.
+    pub fn settings(&self) -> Result<AppSettings, String> {
+        settings::load_settings_encrypted(&self.dir.join("settings.json.enc"), &self.key)
     }
 }

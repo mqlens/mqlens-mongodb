@@ -32,6 +32,11 @@ impl Fields {
         self.learn_below("", document);
     }
 
+    /// Those of inner fields have the way to them, as in `address.city`.
+    pub fn names(&self) -> Vec<String> {
+        self.0.keys().cloned().collect()
+    }
+
     fn learn_below(&mut self, parent: &str, document: &Document) {
         for (name, value) in document {
             if self.0.len() >= MOST_FIELDS {
