@@ -4912,7 +4912,15 @@ async fn sign_in_providers_are_managed(cx: &mut TestAppContext) {
     click_row(cx, window, "Okta").await;
     click(cx, window, "manage-try").await;
     wait_for_label(cx, window, "manage-note", "The server can reach it").await;
-    fill(cx, window, "provider-viewer", "support; sales, east").await;
+    fill(cx, window, "provider-viewer", "support\nsales, east").await;
+    // A name may hold any sign, also when others are added to it.
+    fill(
+        cx,
+        window,
+        "provider-admin",
+        "CN=dba; DC=acme\nCN=ops; DC=acme",
+    )
+    .await;
     click(cx, window, "provider-jit").await;
     click(cx, window, "manage-save").await;
     wait_for_label(cx, window, "manage-summary", "Saved Okta").await;
@@ -4928,6 +4936,7 @@ async fn sign_in_providers_are_managed(cx: &mut TestAppContext) {
     // What was not changed is as it was.
     let expected = [
         "/CN=dba; DC=acme/admin",
+        "/CN=ops; DC=acme/admin",
         "/sales, east/viewer",
         "/support/viewer",
         "team/data/viewer",
@@ -4943,6 +4952,14 @@ async fn sign_in_providers_are_managed(cx: &mut TestAppContext) {
     click(cx, window, "manage-save").await;
     wait_for_label(cx, window, "manage-error", "Type the hours").await;
     fill(cx, window, "provider-hours", "8").await;
+    // The server gives it to all of them, not only to those without a group.
+    wait_for_label(
+        cx,
+        window,
+        "provider-role",
+        "Everyone who signs in gets at least",
+    )
+    .await;
     click(cx, window, "provider-role").await;
     choose(cx, window, "Viewer").await;
     click(cx, window, "manage-save").await;

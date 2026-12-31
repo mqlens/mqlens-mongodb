@@ -4,6 +4,7 @@
 use super::*;
 use gpui_kit::component::{
     checkbox::Checkbox,
+    input::{Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
 };
 use gpui_kit::{ClipboardItem, FontWeight};
@@ -31,6 +32,8 @@ pub(super) struct Beside {
     /// What is typed, and what is picked, each by its id.
     inputs: BTreeMap<&'static str, Entity<InputState>>,
     picks: BTreeMap<&'static str, String>,
+    /// The names of groups, one in a line.
+    groups: BTreeMap<&'static str, Entity<TextareaState>>,
     /// All of it as it was at first.
     was: BTreeMap<&'static str, String>,
     note: Option<SharedString>,
@@ -64,9 +67,6 @@ pub(super) fn kind_of(principal: &str) -> &'static str {
     }
 }
 
-/// Between the names of groups, which may hold commas.
-const BETWEEN: &str = "; ";
-
 /// The groups that get `role`, by the claim that all groups come in.
 fn groups<'a>(
     settings: &'a OidcSettings,
@@ -85,7 +85,9 @@ impl Beside {
         let typed = self.inputs.iter();
         let typed = typed.map(|(id, input)| (*id, input.read(cx).value().to_string()));
         let picked = self.picks.iter().map(|(id, picked)| (*id, picked.clone()));
-        typed.chain(picked).collect()
+        let groups = self.groups.iter();
+        let groups = groups.map(|(id, input)| (*id, input.read(cx).value().to_string()));
+        typed.chain(picked).chain(groups).collect()
     }
 
     pub(super) fn is_changed(&self, cx: &App) -> bool {
@@ -124,6 +126,7 @@ impl ManageView {
     pub(super) fn open(&mut self, what: Option<What>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(what) = what else { return };
         self.done.clear();
+        let mut lines: Vec<Value> = Vec::new();
         let (typed, picked): (Vec<Value>, Vec<Value>) = match &what {
             What::NewPerson => (
                 vec![
@@ -156,7 +159,7 @@ impl ManageView {
                     ..Default::default()
                 });
                 let issuer = before.as_ref().map(|before| before.issuer.clone());
-                let mut typed = vec![
+                let typed = vec![
                     ("provider-issuer", issuer.unwrap_or_default()),
                     ("provider-name", of.name.clone()),
                     ("provider-client", of.client_id.clone()),
@@ -165,9 +168,10 @@ impl ManageView {
                     ("provider-scopes", of.scopes.join(" ")),
                     ("provider-hours", of.session_hours.to_string()),
                 ];
-                typed.extend(GROUPS.map(|(id, role, _)| {
+                lines.extend(GROUPS.map(|(id, role, _)| {
+                    // Names may hold any other sign.
                     let names = groups(&of, role).map(|one| one.value.as_str());
-                    (id, names.collect::<Vec<_>>().join(BETWEEN))
+                    (id, names.collect::<Vec<_>>().join("\n"))
                 }));
                 let picked = vec![
                     ("provider-role", of.default_role.clone()),
@@ -190,20 +194,36 @@ impl ManageView {
                 (id, input)
             })
             .collect();
-        let typing = inputs.values().map(|input| {
-            cx.subscribe(input, |this, _, event: &InputEvent, cx| {
-                // It was about what was typed before.
-                if let (InputEvent::Change, Some(beside)) = (event, &mut this.beside) {
-                    beside.note = None;
-                }
-                cx.notify();
+        let groups: BTreeMap<_, _> = lines
+            .into_iter()
+            .map(|(id, value)| {
+                let input = cx.new(|cx| {
+                    let mut input = TextareaState::new(window, cx).default_value(value);
+                    input.set_auto_grow(1, 5, cx);
+                    input
+                });
+                (id, input)
             })
-        });
-        let _typing = typing.collect();
+            .collect();
+        let typed = |this: &mut Self, event: &InputEvent, cx: &mut Context<Self>| {
+            // It was about what was typed before.
+            if let (InputEvent::Change, Some(beside)) = (event, &mut this.beside) {
+                beside.note = None;
+            }
+            cx.notify();
+        };
+        let mut _typing = Vec::new();
+        for input in inputs.values() {
+            _typing.push(cx.subscribe(input, move |this, _, event, cx| typed(this, event, cx)));
+        }
+        for input in groups.values() {
+            _typing.push(cx.subscribe(input, move |this, _, event, cx| typed(this, event, cx)));
+        }
         let mut beside = Beside {
             what,
             inputs,
             picks: picked.into_iter().collect(),
+            groups,
             was: BTreeMap::new(),
             note: None,
             _typing,
@@ -318,7 +338,7 @@ impl ManageView {
                         role_mappings.extend(groups(&old, role).cloned());
                         continue;
                     }
-                    let names = typed.split(BETWEEN.trim()).map(str::trim);
+                    let names = typed.lines().map(str::trim);
                     role_mappings.extend(names.filter(|name| !name.is_empty()).map(|name| {
                         OidcRoleMapping {
                             claim: String::new(),
@@ -859,7 +879,10 @@ impl ManageView {
                 },
             ),
         };
-        let mut roles = vec![(String::new(), "Nobody: they are refused".to_string())];
+        let mut roles = vec![(
+            String::new(),
+            "Nothing, only what their groups get".to_string(),
+        )];
         roles.extend(
             ROLES[..3]
                 .iter()
@@ -872,15 +895,38 @@ impl ManageView {
             self.field("provider-secret", secret, about, cx),
         ];
         parts.extend(GROUPS.map(|(id, _, name)| {
-            let hint = if id == GROUPS[2].0 {
-                "Separate groups with a semicolon."
-            } else {
-                ""
-            };
-            self.field(id, name, hint, cx)
+            let input = self
+                .beside
+                .as_ref()
+                .and_then(|beside| beside.groups.get(id));
+            let input = input.map(|input| {
+                let input = Textarea::new(input).aria_label(name);
+                div()
+                    .id(id)
+                    .test_support()
+                    .child(input.disabled(self.working.is_some()))
+            });
+            v_flex()
+                .flex_none()
+                .gap(px(6.))
+                .child(name)
+                .children(input)
+                .into_any_element()
         }));
+        parts.push(
+            div()
+                .text_size(px(12.5))
+                .text_color(cx.theme().muted_foreground)
+                .child("One group in a line, exactly as your provider writes it.")
+                .into_any_element(),
+        );
         parts.extend([
-            self.choice("provider-role", "Without a group, people become", roles, cx),
+            self.choice(
+                "provider-role",
+                "Everyone who signs in gets at least",
+                roles,
+                cx,
+            ),
             self.field("provider-claim", "Groups come from the claim", "", cx),
             self.field(
                 "provider-scopes",
