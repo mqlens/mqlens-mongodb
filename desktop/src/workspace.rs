@@ -5,6 +5,7 @@ use crate::collection::CollectionView;
 use crate::document::{Place, unless_unsaved};
 use crate::engine;
 use crate::theme::danger_text;
+use crate::users::UsersView;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
@@ -36,7 +37,7 @@ pub struct Workspace {
     saved: Vec<Saved>,
     tree: Entity<TreeState>,
     expanded: HashSet<SharedString>,
-    /// The collection on show instead of the connection list.
+    /// What is on show instead of the connection list.
     showing: Option<Showing>,
     _tree_events: [Subscription; 2],
 }
@@ -143,16 +144,23 @@ enum Load<T> {
 
 struct Showing {
     node: SharedString,
-    view: Entity<CollectionView>,
+    view: View,
 }
 
-/// What a tree row stands for, written as its id: "0/shop/Collections/orders".
+enum View {
+    Collection(Entity<CollectionView>),
+    Users(Entity<UsersView>),
+}
+
+/// What a tree row stands for, written as its id: "0/shop/Collections/orders",
+/// or "0//users", for no database has an empty name.
 /// A collection's name may hold a slash, a database's may not.
 #[derive(Debug, PartialEq)]
 enum Node<'a> {
     Connection(usize),
     Database(usize, &'a str),
     Collection(usize, &'a str, &'a str),
+    Users(usize),
     Other,
 }
 
@@ -164,6 +172,7 @@ impl<'a> Node<'a> {
         };
         match (parts.next(), parts.next(), parts.next()) {
             (None, ..) => Node::Connection(ix),
+            (Some(""), Some("users"), None) => Node::Users(ix),
             (Some(database), None, _) => Node::Database(ix, database),
             (Some(database), Some(_), Some(collection)) => {
                 Node::Collection(ix, database, collection)
@@ -466,9 +475,9 @@ impl Workspace {
         self.rebuild_tree(cx);
     }
 
-    /// Opens a collection, if `id` is one.
+    /// Opens a collection, or the users and roles, if `id` is one of them.
     fn show(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(Node::parse(&id), Node::Collection(..)) {
+        if !matches!(Node::parse(&id), Node::Collection(..) | Node::Users(_)) {
             return;
         }
         if self
@@ -482,21 +491,31 @@ impl Workspace {
             self.select_shown(cx);
         }
         self.leave(window, cx, move |this, window, cx| {
-            let Node::Collection(ix, database, collection) = Node::parse(&id) else {
-                return;
+            let view = match Node::parse(&id) {
+                Node::Collection(ix, database, collection) => {
+                    let Some(open) = this.open_mut(ix) else {
+                        return;
+                    };
+                    let is_view = id.starts_with(&format!("{ix}/{database}/Views/"));
+                    let place = Place {
+                        writable: !open.connection.is_read_only() && !is_view,
+                        is_view,
+                        connection: open.connection.clone(),
+                        database: database.into(),
+                        collection: collection.into(),
+                    };
+                    View::Collection(cx.new(|cx| CollectionView::new(place, window, cx)))
+                }
+                Node::Users(ix) => {
+                    let server = this.saved[ix].row.name.clone();
+                    let Some(open) = this.open_mut(ix) else {
+                        return;
+                    };
+                    let connection = open.connection.clone();
+                    View::Users(cx.new(|cx| UsersView::new(connection, server, window, cx)))
+                }
+                _ => return,
             };
-            let Some(open) = this.open_mut(ix) else {
-                return;
-            };
-            let is_view = id.starts_with(&format!("{ix}/{database}/Views/"));
-            let place = Place {
-                writable: !open.connection.is_read_only() && !is_view,
-                is_view,
-                connection: open.connection.clone(),
-                database: database.into(),
-                collection: collection.into(),
-            };
-            let view = cx.new(|cx| CollectionView::new(place, window, cx));
             let node = id.clone();
             this.showing = Some(Showing { node, view });
             this.select_shown(cx);
@@ -516,10 +535,13 @@ impl Workspace {
 
     fn is_unsaved(&self, cx: &App) -> bool {
         let showing = self.showing.as_ref();
-        showing.is_some_and(|showing| showing.view.read(cx).is_unsaved(cx))
+        showing.is_some_and(|showing| match &showing.view {
+            View::Collection(view) => view.read(cx).is_unsaved(cx),
+            View::Users(view) => view.read(cx).is_changed(cx),
+        })
     }
 
-    /// Goes on with `then`, which leaves the collection on show.
+    /// Goes on with `then`, which leaves what is on show.
     fn leave(
         &mut self,
         window: &mut Window,
@@ -530,7 +552,7 @@ impl Workspace {
         unless_unsaved(self, unsaved, window, cx, then);
     }
 
-    /// Selects the collection on show in the tree.
+    /// Selects what is on show in the tree.
     fn select_shown(&self, cx: &mut Context<Self>) {
         let node = self.showing.as_ref().map(|showing| showing.node.clone());
         self.tree.update(cx, |tree, cx| {
@@ -549,12 +571,13 @@ impl Workspace {
                     return None;
                 };
                 let id = ix.to_string();
-                let children = open.databases.items(&id, |names| {
+                let mut children = open.databases.items(&id, |names| {
                     names
                         .iter()
                         .map(|name| self.database_item(&id, name, open))
                         .collect()
                 });
+                children.insert(0, TreeItem::new(format!("{id}//users"), "Users and roles"));
                 Some(self.folder(id, saved.row.name.clone(), children))
             })
             .collect();
@@ -647,6 +670,7 @@ impl Workspace {
                         Node::Database(..) => Some(IconName::Database),
                         Node::Collection(..) if item.id.contains("/Views/") => Some(IconName::Eye),
                         Node::Collection(..) => Some(IconName::Layers),
+                        Node::Users(_) => Some(IconName::Users),
                         Node::Other => Some(IconName::Folder),
                     };
                     let chevron = if entry.is_expanded() {
@@ -986,7 +1010,10 @@ impl Render for Workspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(showing.view.clone())
+                    .child(match &showing.view {
+                        View::Collection(view) => view.clone().into_any_element(),
+                        View::Users(view) => view.clone().into_any_element(),
+                    })
                     .into_any_element(),
                 None => self.render_connections(cx),
             })

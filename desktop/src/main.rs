@@ -17,6 +17,7 @@ mod pipeline;
 mod results;
 mod schema;
 mod theme;
+mod users;
 mod workspace;
 #[cfg(test)]
 mod workspace_tests;

@@ -181,8 +181,10 @@ impl Connection {
         let all = doc! { "rolesInfo": 1, "showBuiltinRoles": true };
         let (all, _) = self.ask_each(&databases, "roles", all).await;
         let built_in = all.iter().filter(|role| role.get_bool("isBuiltin").unwrap_or(false));
-        // Every database but admin tells the same.
         let mut built_in: Vec<_> = built_in.map(|role| RoleName::read(role, "role")).collect();
+        // Those are for servers among themselves.
+        built_in.retain(|role| !role.name.starts_with("__"));
+        // Every database but admin tells the same.
         built_in.sort_by(|a, b| (a.database == "admin", &a.name).cmp(&(b.database == "admin", &b.name)));
         built_in.dedup_by_key(|role| (role.database == "admin", role.name.clone()));
         Ok(Access { users, roles: made.iter().map(Role::read).collect(), built_in, unread: unread.or(unread_roles) })

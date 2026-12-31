@@ -1289,3 +1289,122 @@ async fn a_schema_is_shown_and_rules_can_be_changed(cx: &mut TestAppContext) {
         .try_find("apply-rules")
         .is_none()));
 }
+
+#[gpui_kit::test]
+async fn users_and_roles_can_be_managed(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_AUTH_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_users_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+        client.database(&name)
+    });
+    let can_sign_in = |password: &str| {
+        let host = uri.rsplit('@').next().unwrap();
+        let uri = format!("mongodb://ann:{password}@{host}/?authSource={name}");
+        runtime.block_on(async {
+            let client = mongodb::Client::with_uri_str(uri).await.unwrap();
+            let admin = client.database("admin");
+            admin.run_command(doc! { "ping": 1 }).await.is_ok()
+        })
+    };
+    let window = open(cx, &[&uri, &uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    click(cx, window, "0//users").await;
+    wait_for_label(cx, window, "access-summary", "1 user").await;
+
+    // A user is made, with roles picked from those there are.
+    click(cx, window, "add").await;
+    fill(cx, window, "access-name", "ann").await;
+    fill(cx, window, "access-database", &name).await;
+    fill(cx, window, "password", "fixture-password").await;
+    fill(cx, window, "role-database", &name).await;
+    click(cx, window, "add-role").await;
+    choose(cx, window, "readWrite").await;
+    click(cx, window, "add-role").await;
+    choose(cx, window, "dbAdmin").await;
+    click(cx, window, ("remove-role", 0usize)).await;
+    // What is typed is not lost by looking elsewhere.
+    click(cx, window, "show-roles").await;
+    click(cx, window, "cancel").await;
+    click(cx, window, "save-access").await;
+    wait_for_label(cx, window, "access-summary", "Saved ann. 2 users").await;
+    assert!(can_sign_in("fixture-password"));
+
+    // Found again, and given another password and role.
+    fill(cx, window, "access-filter", "dbadmin on mqlens_desktop").await;
+    wait_for_label(cx, window, "access-summary", "Saved ann. 1 of 2 users").await;
+    let row = format!("ann, {name}, dbAdmin on {name}, SCRAM-SHA-1, SCRAM-SHA-256");
+    let row: &'static str = row.leak();
+    click_row(cx, window, row).await;
+    wait_for(cx, window, "password").await;
+    let disabled = |cx: &mut TestAppContext, id: &'static str| {
+        look(cx, window, |window| window.find(id).disabled()) == Some(true)
+    };
+    assert!(disabled(cx, "save-access"));
+    // Nobody can be renamed.
+    fill(cx, window, "access-name", "bo").await;
+    assert!(disabled(cx, "save-access"));
+    fill(cx, window, "password", "another-fixture").await;
+    let shown = look(cx, window, |window| {
+        let elements = window.elements();
+        elements.iter().any(|e| {
+            [e.label(), e.value()]
+                .into_iter()
+                .flatten()
+                .any(|text| text.contains("another-fixture"))
+        })
+    });
+    assert!(!shown, "the password can be read");
+    click(cx, window, "save-access").await;
+    wait_for_label(cx, window, "access-summary", "Saved ann. 1 of 2 users").await;
+    assert!(!can_sign_in("fixture-password") && can_sign_in("another-fixture"));
+    fill(cx, window, "access-filter", "").await;
+
+    // A role made here, which a user can then be given.
+    click(cx, window, "show-roles").await;
+    wait_for_label(cx, window, "access-summary", "No roles made here").await;
+    click(cx, window, "add").await;
+    fill(cx, window, "access-name", "clerk").await;
+    fill(cx, window, "access-database", &name).await;
+    write_in(cx, window, "role-text", "{ roles: ['nobody'] }");
+    click(cx, window, "save-access").await;
+    wait_for_label(cx, window, "access-error", "The server refused this").await;
+    write_in(cx, window, "role-text", "{ roles: ['read'] }");
+    click(cx, window, "save-access").await;
+    wait_for_label(cx, window, "access-summary", "Saved clerk. 1 role").await;
+    click(cx, window, "show-users").await;
+    click_row(cx, window, row).await;
+    fill(cx, window, "role-database", &name).await;
+    click(cx, window, "add-role").await;
+    choose(cx, window, "clerk").await;
+    click(cx, window, "save-access").await;
+    wait_for_label(cx, window, "access-summary", "Saved ann. 2 users").await;
+    click(cx, window, "show-roles").await;
+    let clerk = format!("clerk, {name}, read on {name}, 1 user");
+    click_row(cx, window, clerk.leak()).await;
+
+    // Dropping waits for the name.
+    wait_for(cx, window, "drop-access").await;
+    assert!(disabled(cx, "drop-access"));
+    fill(cx, window, "confirm-access", "clerk").await;
+    click(cx, window, "drop-access").await;
+    wait_for_label(cx, window, "access-summary", "Dropped clerk. No roles").await;
+
+    // On a read-only connection they can only be looked at.
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 1usize)).await;
+    click(cx, window, "1//users").await;
+    click_row(cx, window, row).await;
+    wait_for_label(cx, window, "roles", "dbAdmin on ").await;
+    for id in ["add", "save-access", "password", "add-role", "drop-access"] {
+        assert!(look(cx, window, |window| window.try_find(id).is_none()));
+    }
+    runtime.block_on(async {
+        db.run_command(doc! { "dropAllUsersFromDatabase": 1 })
+            .await
+            .unwrap()
+    });
+}

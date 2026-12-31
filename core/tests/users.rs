@@ -102,6 +102,8 @@ async fn users_and_roles_are_made_changed_and_dropped() {
     assert!(["clerk", "read", "userAdmin"].iter().all(|role| here.iter().any(|name| name == role)), "{here:?}");
     assert!(!here.iter().any(|name| name == "clusterAdmin"));
     assert!(access.roles_of("admin").iter().any(|name| name == "clusterAdmin"));
+    // Those are for servers among themselves.
+    assert!(!access.roles_of("admin").iter().any(|name| name.starts_with("__")));
     assert!(access.roles_of("not_there_yet").iter().any(|name| name == "readWrite"));
 
     // One who sees a single database is shown what there is in it.
