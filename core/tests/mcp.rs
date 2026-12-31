@@ -325,11 +325,16 @@ async fn a_person_decides_each_write() {
             let write = asked(&mut events).await;
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert!(!matches!(events.try_recv(), Ok(Event::Write(_))));
+            // Counted when it is shown, for much may have changed by then.
+            people.insert_one(doc! { "_id": 9, "a": 1 }).await.unwrap();
             write.answer.send(false).unwrap();
-            asked(&mut events).await.answer.send(false).unwrap();
+            let write = asked(&mut events).await;
+            assert_eq!(write.affects, Affects::About(3));
+            write.answer.send(false).unwrap();
         }
     );
     assert!(first.is_err() && other.is_err());
+    people.delete_one(doc! { "_id": 9 }).await.unwrap();
 
     // The person is told when nobody knows how much it is, and types the name
     // where the connection asks for that.

@@ -18,6 +18,7 @@ use axum::http::{
 use axum::middleware::{from_fn, Next};
 use axum::response::IntoResponse as _;
 use base64::Engine as _;
+use futures::future::{ready, BoxFuture, FutureExt as _};
 use mongodb::bson::{doc, Bson, Document};
 use rand::RngExt as _;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -308,7 +309,7 @@ impl Session {
         let _asking = self.agents.asking.lock().await;
         let (answer, answered) = oneshot::channel();
         let Asked { connection, namespace, what, affects, type_name } = asked;
-        let what = to_text(&what);
+        let (what, affects) = (to_text(&what), affects.await);
         let write = Write { tool, connection, namespace: namespace.into(), what, affects, type_name, answer };
         let sent = self.agents.events.send(Event::Write(write));
         sent.map_err(|_| format!("{tool} needs the user's confirmation and MQLens could not ask for it."))?;
@@ -331,7 +332,8 @@ struct Asked<'a> {
     connection: String,
     namespace: &'a str,
     what: Document,
-    affects: Affects,
+    /// Counts when it is awaited, so that the person sees how it is then.
+    affects: BoxFuture<'a, Affects>,
     type_name: Option<String>,
 }
 
@@ -576,7 +578,7 @@ impl Session {
                 connection: name,
                 namespace: at,
                 what: document.clone(),
-                affects: Affects::New,
+                affects: ready(Affects::New).boxed(),
                 type_name: None,
             };
             self.allowed("insert_one", asked).await?;
@@ -602,7 +604,7 @@ impl Session {
                 connection: name,
                 namespace: at,
                 what: doc! { "filter": query.filter.clone(), "update": shown },
-                affects: affected(&connection, &args.database, &args.collection, &query).await,
+                affects: affected(&connection, &args.database, &args.collection, &query).boxed(),
                 type_name: connection.asks_for_name().then(|| args.collection.clone()),
             };
             self.allowed("update_many", asked).await?;
@@ -625,7 +627,7 @@ impl Session {
                 connection: name,
                 namespace: at,
                 what: doc! { "filter": query.filter.clone() },
-                affects: affected(&connection, &args.database, &args.collection, &query).await,
+                affects: affected(&connection, &args.database, &args.collection, &query).boxed(),
                 type_name: connection.asks_for_name().then(|| args.collection.clone()),
             };
             self.allowed("delete_many", asked).await?;
@@ -656,7 +658,13 @@ impl Session {
             let text = to_text(&index);
             self.allowed(
                 "create_index",
-                Asked { connection: name, namespace: at, what: index, affects: Affects::New, type_name: None },
+                Asked {
+                    connection: name,
+                    namespace: at,
+                    what: index,
+                    affects: ready(Affects::New).boxed(),
+                    type_name: None,
+                },
             )
             .await?;
             let name = connection.create_index(&args.database, &args.collection, &text).await?;
