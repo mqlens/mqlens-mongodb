@@ -849,8 +849,7 @@ impl Workspace {
             return menu;
         };
         let direct = !open.connection.is_shared();
-        // The rest does not go through a server yet.
-        let writable = direct && !open.connection.is_read_only();
+        let writable = !open.connection.is_read_only();
         let shapes = open.connection.may_shape();
         let item = |name: &'static str, what: What, goes: bool| {
             let node = goes.then(|| id.clone());
@@ -890,7 +889,8 @@ impl Workspace {
             Node::Connection(ix) => menu
                 .item(again)
                 .when(direct, |menu| menu.item(dump))
-                .when(writable, |menu| {
+                // Dumps and the shell do not go through a server yet.
+                .when(direct && writable, |menu| {
                     let restore = cx.listener(move |this: &mut Self, _, window, cx| {
                         this.restore(ix, window, cx)
                     });
@@ -903,8 +903,9 @@ impl Workspace {
             Node::Database(_, database) => {
                 let whole = Thing::Database(database.into());
                 menu.item(again)
-                    .when(direct, |menu| menu.item(copy).item(dump))
-                    .when(writable, |menu| menu.item(shell))
+                    .item(copy)
+                    .when(direct, |menu| menu.item(dump))
+                    .when(direct && writable, |menu| menu.item(shell))
                     .when(shapes, |menu| {
                         let collection = What::Collection(Some(database.into()));
                         menu.item(item("New collection", collection, false))
@@ -940,34 +941,32 @@ impl Workspace {
                     });
                     menu.item(PopupMenuItem::new("Export").on_click(export))
                 });
-                let copies = direct && matches!(group, Some("Collections" | "Views"));
+                let copies = matches!(group, Some("Collections" | "Views"));
                 let menu = menu.when(copies, |menu| {
                     let id = id.clone();
                     let compare = cx.listener(move |this: &mut Self, _, window, cx| {
                         this.compare(id.clone(), window, cx)
                     });
                     menu.item(copy)
-                        .item(dump)
+                        .when(direct, |menu| menu.item(dump))
                         .item(PopupMenuItem::new("Compare with").on_click(compare))
+                });
+                let menu = menu.when(writable && group == Some("Collections"), |menu| {
+                    let there = id.clone();
+                    let import = cx.listener(move |this: &mut Self, _, window, cx| {
+                        this.open_page(there.clone(), window, cx, CollectionView::show_import)
+                    });
+                    let id = id.clone();
+                    let generate = cx.listener(move |this: &mut Self, _, window, cx| {
+                        this.open_page(id.clone(), window, cx, CollectionView::show_generate)
+                    });
+                    menu.item(PopupMenuItem::new("Import").on_click(import))
+                        .item(PopupMenuItem::new("Generate").on_click(generate))
                 });
                 match group.filter(|_| shapes) {
                     Some("Collections") => {
                         let thing = Thing::Collection(place, name.clone());
-                        let id = id.clone();
-                        let there = id.clone();
-                        let import = cx.listener(move |this: &mut Self, _, window, cx| {
-                            this.open_page(there.clone(), window, cx, CollectionView::show_import)
-                        });
-                        let id = id.clone();
-                        let generate = cx.listener(move |this: &mut Self, _, window, cx| {
-                            this.open_page(id.clone(), window, cx, CollectionView::show_generate)
-                        });
-                        let add = |menu: PopupMenu| {
-                            menu.item(PopupMenuItem::new("Import").on_click(import))
-                                .item(PopupMenuItem::new("Generate").on_click(generate))
-                        };
-                        menu.when(writable, add)
-                            .item(item("New view", view(database, &name), false))
+                        menu.item(item("New view", view(database, &name), false))
                             .separator()
                             .item(item("Rename", What::Rename(thing.clone()), true))
                             .item(item("Drop collection", What::Drop(thing), true).danger())
@@ -1190,11 +1189,7 @@ impl Workspace {
     }
 
     fn open_connections(&self) -> Vec<Target> {
-        // The pages these are for work without a server only.
-        let direct = self
-            .opens()
-            .filter(|(.., open)| !open.connection.is_shared());
-        let targets = direct.map(|(ix, name, open)| Target {
+        let targets = self.opens().map(|(ix, name, open)| Target {
             ix,
             name: name.clone(),
             connection: open.connection.clone(),

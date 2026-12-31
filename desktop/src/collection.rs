@@ -876,23 +876,19 @@ impl CollectionView {
                             })
                         }),
                 )
-                // There is no room for it beside a document, and no way through
-                // a server yet.
-                .when(
-                    self.beside.is_none() && !self.place.connection.is_shared(),
-                    |this| {
-                        this.child(
-                            Button::new("show-import")
-                                .outline()
-                                .small()
-                                .icon(IconName::Upload)
-                                .label("Import")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.show_import(window, cx)),
-                                ),
-                        )
-                    },
-                )
+                // There is no room for it beside a document.
+                .when(self.beside.is_none(), |this| {
+                    this.child(
+                        Button::new("show-import")
+                            .outline()
+                            .small()
+                            .icon(IconName::Upload)
+                            .label("Import")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.show_import(window, cx)),
+                            ),
+                    )
+                })
                 .child(
                     Button::new("insert")
                         .outline()

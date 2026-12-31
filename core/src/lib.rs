@@ -34,6 +34,7 @@ pub mod oidc;
 pub mod oidc_cache;
 pub mod oidc_login;
 pub mod pipeline;
+mod place;
 pub mod profiles;
 pub mod query_text;
 pub mod schema;

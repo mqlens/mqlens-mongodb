@@ -57,7 +57,7 @@ impl Opened {
 
 /// The update that makes `old` into `new`, or nothing if they are the same. An
 /// MQLens Server loses the order of the fields in a document sent whole.
-fn changes(old: &Document, new: &Document) -> Result<Document, String> {
+pub(crate) fn changes(old: &Document, new: &Document) -> Result<Document, String> {
     let kept = |one: &Document, other: &Document| -> Vec<String> {
         one.keys().filter(|name| other.contains_key(name)).cloned().collect()
     };

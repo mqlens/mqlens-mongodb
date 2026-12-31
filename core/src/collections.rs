@@ -56,6 +56,9 @@ impl Connection {
 
     /// A collection or a view as the server lists it, if there is one.
     pub(crate) async fn described(&self, database: &str, name: &str) -> Result<Option<Document>, String> {
+        if let Some(shared) = self.shared() {
+            return shared.described(database, name).await;
+        }
         let command = doc! { "listCollections": 1, "filter": { "name": name } };
         let failed = |e| refusal_of("read about", name, e);
         let mut found = self.client()?.database(database).run_cursor_command(command).await.map_err(failed)?;

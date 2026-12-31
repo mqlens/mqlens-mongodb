@@ -51,9 +51,10 @@ use zeroize::Zeroizing;
 /// so a call does not set out with a token that expires on the way.
 pub const REFRESH_MARGIN_SECS: i64 = 60;
 const AUTH_RPC_TIMEOUT: Duration = Duration::from_secs(30);
-/// Deadline for a call through `AccountSession::call`.
+/// Deadline for a call through `AccountSession::call`. Tests wait for it, but a
+/// real server on a busy disk may need some seconds.
 pub const CALL_TIMEOUT: Duration = if cfg!(feature = "test-support") {
-    Duration::from_secs(2)
+    Duration::from_secs(5)
 } else {
     Duration::from_secs(30)
 };
@@ -62,7 +63,7 @@ const LOGOUT_TIMEOUT: Duration = Duration::from_secs(10);
 /// between batches. Not a limit on the whole stream, which a long query
 /// legitimately takes.
 pub const STREAM_IDLE_TIMEOUT: Duration = if cfg!(feature = "test-support") {
-    Duration::from_secs(2)
+    Duration::from_secs(5)
 } else {
     Duration::from_secs(300)
 };

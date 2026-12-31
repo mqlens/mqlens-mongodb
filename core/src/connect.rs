@@ -36,7 +36,7 @@ pub struct Connection {
 enum Link {
     Direct(Direct),
     /// Opened by an MQLens Server, which has the address and the password.
-    Shared(Shared),
+    Shared(Arc<Shared>),
 }
 
 pub(crate) struct Direct {
@@ -115,7 +115,7 @@ impl Connection {
     }
 
     pub(crate) fn through(shared: Shared, mode: ConnectionMode) -> Self {
-        Self { link: Link::Shared(shared), mode }
+        Self { link: Link::Shared(Arc::new(shared)), mode }
     }
 
     /// The way to the server itself. All that has no way through an MQLens
@@ -131,7 +131,7 @@ impl Connection {
         Ok(&self.direct()?.client)
     }
 
-    pub(crate) fn shared(&self) -> Option<&Shared> {
+    pub(crate) fn shared(&self) -> Option<&Arc<Shared>> {
         match &self.link {
             Link::Direct(_) => None,
             Link::Shared(shared) => Some(shared),

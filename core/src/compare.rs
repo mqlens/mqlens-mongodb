@@ -6,12 +6,12 @@
 //! exact document just read.
 
 use crate::connect::{cell, Connection};
+use crate::edit::WRITE;
 use crate::files::Progress;
+use crate::place::{Failed, Place};
 use crate::profiles::CONFIRM_MSG;
 use futures::stream::TryStreamExt;
 use mongodb::bson::{doc, Bson, Document, RawDocumentBuf};
-use mongodb::error::{Error, ErrorKind, WriteFailure};
-use mongodb::Collection;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -29,7 +29,6 @@ const FIELDS: usize = 20;
 /// How many failures are told one by one.
 const FAILURES: usize = 20;
 
-type Raw = Collection<RawDocumentBuf>;
 type Hash = [u8; 32];
 
 #[derive(Clone)]
@@ -40,12 +39,11 @@ pub struct Side {
 }
 
 impl Side {
-    /// Raw, because `Collection<Document>` rewrites some documents.
-    fn open(&self) -> Result<Raw, String> {
-        Ok(self.connection.client()?.database(&self.database).collection(&self.collection))
+    fn open(&self) -> Result<Place, String> {
+        self.connection.place(&self.database)
     }
 
-    fn unread(&self, e: Error) -> String {
+    fn unread(&self, e: String) -> String {
         format!("Could not read {self}: {e}")
     }
 }
@@ -340,7 +338,7 @@ fn file_under(
 
 /// The documents whose `field` is one of `keys`, by that field.
 async fn lookup(
-    collection: &Raw,
+    place: &Place,
     side: &Side,
     field: &str,
     keys: Vec<Bson>,
@@ -350,7 +348,8 @@ async fn lookup(
         return Ok(found);
     }
     let wanted = keys.iter().map(lookup_key).collect::<Result<HashSet<_>, _>>()?;
-    let mut cursor = collection.find(doc! { field: { "$in": keys } }).await.map_err(|e| side.unread(e))?;
+    let wants = doc! { field: { "$in": keys } };
+    let mut cursor = place.read(&side.collection, &wants).await.map_err(|e| side.unread(e))?;
     while let Some(document) = cursor.try_next().await.map_err(|e| side.unread(e))? {
         file_under(&mut found, &wanted, stored(&document)?, field, side)?;
     }
@@ -358,20 +357,17 @@ async fn lookup(
 }
 
 /// Finds a key that two documents share before anything is matched by it.
-async fn refuse_shared(collection: &Raw, side: &Side, key: &str) -> Result<(), String> {
+async fn refuse_shared(place: &Place, side: &Side, key: &str) -> Result<(), String> {
     if key == "_id" {
         return Ok(());
     }
-    let mut cursor = collection
-        .aggregate([
-            doc! { "$match": { key: { "$ne": Bson::Null } } },
-            doc! { "$group": { "_id": format!("${key}"), "n": { "$sum": 1 } } },
-            doc! { "$match": { "n": { "$gt": 1 } } },
-            doc! { "$limit": 1 },
-        ])
-        .allow_disk_use(true)
-        .await
-        .map_err(|e| side.unread(e))?;
+    let stages = vec![
+        doc! { "$match": { key: { "$ne": Bson::Null } } },
+        doc! { "$group": { "_id": format!("${key}"), "n": { "$sum": 1 } } },
+        doc! { "$match": { "n": { "$gt": 1 } } },
+        doc! { "$limit": 1 },
+    ];
+    let mut cursor = place.aggregate(&side.collection, stages).await.map_err(|e| side.unread(e))?;
     match cursor.try_next().await.map_err(|e| side.unread(e))? {
         Some(_) => Err(shared_key(key, side)),
         None => Ok(()),
@@ -381,8 +377,8 @@ async fn refuse_shared(collection: &Raw, side: &Side, key: &str) -> Result<(), S
 struct Comparer<'a> {
     request: &'a Request,
     ignore: Vec<String>,
-    source: Raw,
-    target: Raw,
+    source: Place,
+    target: Place,
     counts: Counts,
     differences: Vec<Difference>,
 }
@@ -439,7 +435,9 @@ impl Comparer<'_> {
             let unread = |e| request.source.unread(e);
             let ids: Vec<Bson> = others.values().filter_map(|other| other.get("_id").cloned()).collect();
             let both = doc! { "$and": [{ "_id": { "$in": ids } }, request.filter.clone()] };
-            let mut cursor = self.source.find(both).projection(doc! { "_id": 1 }).await.map_err(unread)?;
+            let only_id = doc! { "_id": 1 };
+            let ids = self.source.read_fields(&request.source.collection, &both, &only_id);
+            let mut cursor = ids.await.map_err(unread)?;
             while let Some(document) = cursor.try_next().await.map_err(unread)? {
                 done.insert(lookup_key(stored(&document)?.get("_id").unwrap_or(&Bson::Null))?);
             }
@@ -493,9 +491,9 @@ pub async fn compare(mut request: Request, progress: Progress<'_>) -> Result<Com
     }
     let mut read = 0;
     for from_source in [true, false] {
-        let (collection, side) = if from_source { (&comparer.source, source) } else { (&comparer.target, target) };
-        let collection = &collection.clone();
-        let mut cursor = collection.find(request.filter.clone()).await.map_err(|e| side.unread(e))?;
+        let (place, side) = if from_source { (&comparer.source, source) } else { (&comparer.target, target) };
+        let place = &place.clone();
+        let mut cursor = place.read(&side.collection, &request.filter).await.map_err(|e| side.unread(e))?;
         loop {
             let (mut batch, mut keys, mut bytes) = (Vec::new(), Vec::new(), 0);
             while batch.len() < BATCH && bytes < BATCH_BYTES {
@@ -510,7 +508,7 @@ pub async fn compare(mut request: Request, progress: Progress<'_>) -> Result<Com
             }
             if !request.filter.is_empty() && request.key != "_id" {
                 // The rest of this side, filtered out or not, must not share a key with these.
-                lookup(collection, side, &request.key, keys.clone()).await?;
+                lookup(place, side, &request.key, keys.clone()).await?;
             }
             read += batch.len() as u64;
             if from_source {
@@ -525,20 +523,10 @@ pub async fn compare(mut request: Request, progress: Progress<'_>) -> Result<Com
     Ok(Comparison { request, counts, differences })
 }
 
-/// MongoDB would not take this one document: a duplicate key, or a failed
-/// validation rule. A find-and-replace reports these as command errors.
-fn refused(e: &Error) -> bool {
-    match &*e.kind {
-        ErrorKind::Write(WriteFailure::WriteError(_)) => true,
-        ErrorKind::Command(e) => matches!(e.code, 11000 | 121),
-        _ => false,
-    }
-}
-
 impl Synced {
     /// Counts one write. A document that MongoDB refuses is noted and the sync
     /// goes on; anything else, such as a lost connection, ends it.
-    fn note(&mut self, difference: &Difference, written: Result<bool, Error>) -> Result<(), String> {
+    fn note(&mut self, difference: &Difference, written: Result<bool, Failed>) -> Result<(), String> {
         match written {
             Ok(false) => self.skipped += 1,
             Ok(true) => {
@@ -548,8 +536,8 @@ impl Synced {
                     Kind::Removed => &mut self.deleted,
                 } += 1
             }
-            Err(e) if refused(&e) => self.fail(difference, e.to_string()),
-            Err(e) => return Err(e.to_string()),
+            Err(Failed::Refused(why)) => self.fail(difference, why),
+            Err(Failed::Broken(why)) => return Err(why),
         }
         Ok(())
     }
@@ -589,31 +577,32 @@ fn is_same(taken: &RawDocumentBuf, read: &Document) -> bool {
 ///
 /// ponytail: MongoDB before 7 may refuse a find-and-modify by `_id` alone on a
 /// sharded collection. The sync then stops with its error, before that write.
-async fn replace_exactly(target: &Raw, read: &Document, new: &Document) -> Result<bool, Error> {
-    let raw = RawDocumentBuf::from_document(new).map_err(Error::custom)?;
-    match target.find_one_and_replace(exactly(read), raw).await? {
+async fn replace_exactly(target: &Place, name: &str, read: &Document, new: Document) -> Result<bool, Failed> {
+    let new = target.in_place_of(read, new);
+    match target.take_for(name, exactly(read), read, &new).await? {
         None => Ok(false),
         Some(taken) if is_same(&taken, read) => Ok(true),
-        Some(taken) => match target.replace_one(exactly(new), taken).await {
-            Ok(back) if back.matched_count == 1 => Ok(false),
-            _ => Err(not_put_back()),
-        },
+        Some(taken) => {
+            let taken = stored(&taken).map_err(|_| not_put_back())?;
+            match target.take_for(name, exactly(&new), &new, &taken).await {
+                Ok(Some(_)) => Ok(false),
+                _ => Err(not_put_back()),
+            }
+        }
     }
 }
 
 /// Deletes the document that was read, under the same rule.
-async fn delete_exactly(target: &Raw, read: &Document) -> Result<bool, Error> {
-    match target.find_one_and_delete(exactly(read)).await? {
+async fn delete_exactly(target: &Place, name: &str, read: &Document) -> Result<bool, Failed> {
+    match target.take(name, exactly(read)).await? {
         None => Ok(false),
         Some(taken) if is_same(&taken, read) => Ok(true),
-        Some(taken) => target.insert_one(taken).await.map(|_| false).map_err(|_| not_put_back()),
+        Some(taken) => target.add_one(name, taken).await.map(|_| false).map_err(|_| not_put_back()),
     }
 }
 
-fn not_put_back() -> Error {
-    // `Error::custom` would not show its text.
-    std::io::Error::other("A document changed while it was being synced, and its new version could not be put back")
-        .into()
+fn not_put_back() -> Failed {
+    Failed::Broken("A document changed while it was being synced, and its new version could not be put back".into())
 }
 
 /// The document, if it still is what was compared.
@@ -635,8 +624,7 @@ impl Comparison {
             let (side, id) = (side.clone(), seen.map(|seen| seen.id.clone()));
             async move {
                 let Some(id) = id else { return Ok(None) };
-                let found = side.open()?.find_one(doc! { "_id": { "$eq": id } }).await.map_err(|e| side.unread(e))?;
-                found.as_ref().map(stored).transpose()
+                side.open()?.find_id(&side.collection, &id).await.map_err(|e| side.unread(e))
             }
         };
         let difference = self.differences.get(ix).ok_or("This difference is gone.")?;
@@ -661,7 +649,11 @@ impl Comparison {
         progress: Progress<'_>,
     ) -> Result<Synced, String> {
         let to = &self.request.target;
-        let target = to.connection.writable(&to.database, &to.collection)?;
+        to.connection.may(WRITE)?;
+        if let Some(shared) = to.connection.shared() {
+            shared.tells_before()?;
+        }
+        let target = to.open()?;
         // Deletes come last, so a sync that stops early has not lost anything.
         let chosen = [(choice.insert, Kind::Added), (choice.update, Kind::Changed), (choice.delete, Kind::Removed)];
         let wanted = chosen.map(|(chosen, kind)| {
@@ -689,7 +681,12 @@ impl Comparison {
         work.await.map_err(|e| format!("Failed to sync: {e}"))?
     }
 
-    async fn write(&self, target: &Raw, wanted: [Vec<usize>; 3], tell: UnboundedSender<u64>) -> Result<Synced, String> {
+    async fn write(
+        &self,
+        target: &Place,
+        wanted: [Vec<usize>; 3],
+        tell: UnboundedSender<u64>,
+    ) -> Result<Synced, String> {
         let mut synced = Synced::default();
         let mut inserts_skipped = false;
         for list in wanted {
@@ -716,7 +713,7 @@ impl Comparison {
     /// writes if syncs over slow links matter.
     async fn write_all(
         &self,
-        target: &Raw,
+        target: &Place,
         kind: Kind,
         list: &[usize],
         synced: &mut Synced,
@@ -725,6 +722,7 @@ impl Comparison {
         let request = &self.request;
         let source = request.source.open()?;
         let ignore = left_out(request);
+        let name = &request.target.collection;
         for batch in list.chunks(BATCH) {
             let batch: Vec<&Difference> = batch.iter().map(|ix| &self.differences[*ix]).collect();
             let ids = |side: fn(&Difference) -> Option<&Seen>| {
@@ -747,15 +745,15 @@ impl Comparison {
                 let to = unchanged(&targets, difference.target.as_ref(), &ignore)?;
                 let written = match (kind, from, to) {
                     _ if appeared.contains_key(&lookup_key(&difference.key)?) => Ok(false),
-                    (Kind::Added, Some(from), _) => target.insert_one(raw(from)?).await.map(|_| true),
+                    (Kind::Added, Some(from), _) => target.add_one(name, raw(from)?).await.map(|_| true),
                     (Kind::Changed, Some(from), Some(to)) => match replacement(from, to, &ignore) {
-                        Ok(new) => replace_exactly(target, to, &new).await,
+                        Ok(new) => replace_exactly(target, name, to, new).await,
                         Err(why) => {
                             synced.fail(difference, why);
                             continue;
                         }
                     },
-                    (Kind::Removed, _, Some(to)) => delete_exactly(target, to).await,
+                    (Kind::Removed, _, Some(to)) => delete_exactly(target, name, to).await,
                     _ => Ok(false),
                 };
                 synced.note(difference, written)?;
@@ -828,23 +826,23 @@ mod tests {
         let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
         let db = client.database(&format!("mqlens_core_compare_back_{}", std::process::id()));
         db.run_command(doc! { "create": "c", "collation": { "locale": "en", "strength": 2 } }).await.unwrap();
-        let (all, target) = (db.collection::<Document>("c"), db.collection::<RawDocumentBuf>("c"));
+        let (all, target) = (db.collection::<Document>("c"), Place::Direct(db.clone()));
         let one = |v: Bson| doc! { "_id": 1, "v": v };
         for (read, now) in [(one(1.into()), one(1.0.into())), (one("a".into()), one("A".into()))] {
             all.insert_one(&now).await.unwrap();
-            assert!(!replace_exactly(&target, &read, &one(5.into())).await.unwrap());
+            assert!(!replace_exactly(&target, "c", &read, one(5.into())).await.unwrap());
             assert_eq!(all.find_one(doc! {}).await.unwrap(), Some(now.clone()));
-            assert!(!delete_exactly(&target, &read).await.unwrap());
+            assert!(!delete_exactly(&target, "c", &read).await.unwrap());
             assert_eq!(all.find_one(doc! {}).await.unwrap(), Some(now.clone()));
-            assert!(delete_exactly(&target, &now).await.unwrap());
+            assert!(delete_exactly(&target, "c", &now).await.unwrap());
         }
         // The server fills in an empty timestamp, so what was written cannot be
         // found again to undo it. That is told, not counted as skipped.
         all.insert_one(one(1.0.into())).await.unwrap();
         let new = one(mongodb::bson::Timestamp { time: 0, increment: 0 }.into());
         let new = doc! { "_id": 1, "at": new.get("v").unwrap() };
-        let lost = replace_exactly(&target, &one(1.into()), &new).await.unwrap_err();
-        assert!(lost.to_string().contains("could not be put back"), "{lost}");
+        let lost = replace_exactly(&target, "c", &one(1.into()), new).await.unwrap_err();
+        assert!(matches!(&lost, Failed::Broken(why) if why.contains("could not be put back")), "{lost:?}");
 
         // Taken for a missing one, the other side's document would be deleted.
         all.drop().await.unwrap();

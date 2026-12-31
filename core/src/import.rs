@@ -1,10 +1,9 @@
 //! Reading documents from a file or a text, and adding them to a collection.
 
-use crate::connect::{refusal, Connection};
+use crate::connect::Connection;
 use crate::files::Progress;
-use mongodb::bson::{doc, oid::ObjectId, Bson, DateTime, Document, RawDocumentBuf};
-use mongodb::error::{ErrorKind, InsertManyError};
-use mongodb::Collection;
+use crate::place::{self, Refused};
+use mongodb::bson::{oid::ObjectId, Bson, DateTime, Document, RawDocumentBuf};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs::File;
@@ -570,46 +569,34 @@ impl Import {
     }
 }
 
-/// Adds `documents`, and to `done` what became of them.
+/// Adds `documents` to the collection `name`, and to `done` what became of them.
 pub(crate) async fn add(
-    collection: &Collection<RawDocumentBuf>,
+    to: &place::Place,
+    name: &str,
     documents: &[RawDocumentBuf],
     existing: Existing,
     done: &mut Done,
 ) -> Result<(), String> {
-    let stops = existing == Existing::Stop;
-    let Err(error) = collection.insert_many(documents).ordered(stops).await else {
-        done.added += documents.len() as u64;
-        return Ok(());
-    };
-    let errors = match error.kind.as_ref() {
-        ErrorKind::InsertMany(InsertManyError { write_errors: Some(errors), .. }) if !errors.is_empty() => errors,
-        _ => return Err(refusal("add", error)),
-    };
-    done.added += match stops {
-        true => errors[0].index,
-        false => documents.len() - errors.len(),
-    } as u64;
+    let (added, refused) = to.add(name, documents, existing == Existing::Stop).await?;
+    done.added += added;
     // Only the server knows which ids are the same: 7.0 is 7.
-    for error in errors {
-        let document = &documents[error.index];
+    for Refused { index, code, message } in refused {
+        let document = &documents[index];
         let id = document.get("_id").ok().flatten().and_then(|id| Bson::try_from(id).ok());
         let same = match &id {
-            Some(id) if error.code == 11000 => {
-                error.message.contains(" index: _id_ ")
-                    || collection.find_one(doc! { "_id": id }).await.is_ok_and(|found| found.is_some())
+            Some(id) if code == 11000 => {
+                message.contains(" index: _id_ ") || to.find_id(name, id).await.is_ok_and(|found| found.is_some())
             }
             _ => false,
         };
         let id = id.unwrap_or(Bson::Null);
         match existing {
-            _ if !same => return Err(format!("The server refused this: {}.", error.message.trim_end_matches('.'))),
+            _ if !same => return Err(format!("The server refused this: {}.", message.trim_end_matches('.'))),
             Existing::Stop => return Err(format!("A document with the _id {id} is there already.")),
             Existing::Skip => done.skipped += 1,
             // ponytail: one after another, as the same id may come twice.
             Existing::Replace => {
-                let replaced = collection.replace_one(doc! { "_id": id }, document).await;
-                replaced.map_err(|error| refusal("replace", error))?;
+                to.replace(name, id, document).await?;
                 done.replaced += 1;
             }
         }
@@ -630,7 +617,7 @@ impl Connection {
         progress: Progress<'_>,
     ) -> Result<Done, String> {
         self.may_at_once(confirmed || existing != Existing::Replace)?;
-        let collection = self.writable(database, collection)?;
+        let to = self.place(database)?;
         let import = import.clone();
         let mut reader = spawn_blocking(move || import.open()).await.map_err(unread)??;
         let mut done = Done::default();
@@ -645,7 +632,7 @@ impl Connection {
             .map_err(unread)?;
             let mut end = end;
             if !batch.is_empty() {
-                let added = add(&collection, &batch, existing, &mut done).await;
+                let added = add(&to, collection, &batch, existing, &mut done).await;
                 read += batch.len() as u64;
                 progress(read);
                 end = added.err().map(Err).or(end);

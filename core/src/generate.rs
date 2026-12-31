@@ -14,6 +14,7 @@
 //! `bson::Uuid::from_bytes`), keeping everything downstream of one seed.
 
 use crate::connect::Connection;
+use crate::edit::WRITE;
 use crate::files::Progress;
 use crate::import::{add, Done, Existing, BATCH, BATCH_BYTES};
 use crate::schema::{SchemaReport, TypeCount};
@@ -682,7 +683,8 @@ impl Connection {
         seed: u64,
         progress: Progress<'_>,
     ) -> Result<u64, String> {
-        let collection = self.writable(database, collection)?;
+        self.may(WRITE)?;
+        let to = self.place(database)?;
         reject_huge(template)?;
         let (mut rng, now) = (StdRng::seed_from_u64(seed), bson::DateTime::now());
         let mut done = Done::default();
@@ -697,7 +699,7 @@ impl Connection {
                 // Others get their turn, and this can be stopped.
                 tokio::task::yield_now().await;
             }
-            if let Err(error) = add(&collection, &batch, Existing::Stop, &mut done).await {
+            if let Err(error) = add(&to, collection, &batch, Existing::Stop, &mut done).await {
                 let before = match done.added {
                     0 => "Nothing was added.".into(),
                     1 => "1 document was added before that.".into(),

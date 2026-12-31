@@ -1,15 +1,15 @@
 //! Copying collections to another database, on this server or another one.
 
 use crate::collections::own;
-use crate::connect::{refusal, refusal_of, Connection};
+use crate::connect::Connection;
+use crate::edit::{SHAPE, WRITE};
 use crate::files::Progress;
 use crate::import::{add, Done, Existing, BATCH, BATCH_BYTES};
-use crate::indexes::{create_indexes_command, is_set, list};
+use crate::indexes::is_set;
+use crate::place::Place;
 use crate::profiles::CONFIRM_MSG;
 use futures::stream::TryStreamExt;
-use mongodb::bson::{doc, oid::ObjectId, Document, RawDocumentBuf};
-use mongodb::error::{CommandError, ErrorKind};
-use mongodb::Database;
+use mongodb::bson::{oid::ObjectId, Document};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 /// What to do with a collection that is there already.
@@ -80,9 +80,9 @@ type Moved = (Done, u64, u64);
 /// One collection on its way. Owns all it needs, to clean up after itself also
 /// when nobody waits for it anymore.
 struct Move {
-    from: Database,
+    from: Place,
     name: String,
-    to: Database,
+    to: Place,
     /// Where it is written to.
     into: String,
     /// What it takes the place of in the end.
@@ -99,7 +99,7 @@ impl Move {
     async fn run(self) -> Result<Moved, String> {
         let done = self.fill().await;
         if done.is_err() && self.replaces.is_some() {
-            self.to.collection::<Document>(&self.into).drop().await.ok();
+            self.to.drop_collection(&self.into).await.ok();
         }
         done
     }
@@ -113,32 +113,28 @@ impl Move {
     }
 
     async fn fill(&self) -> Result<Moved, String> {
-        let mut rules = doc! { "collMod": &self.into };
+        let mut rules = Document::new();
         if let Some(options) = &self.options {
-            let mut command = doc! { "create": &self.into };
+            let mut others = Document::new();
             for (name, value) in options {
                 // Documents may be older than the rules, so these come last.
                 let rule = ["validator", "validationLevel", "validationAction"].contains(&name.as_str());
-                if rule { &mut rules } else { &mut command }.insert(name, value);
+                if rule { &mut rules } else { &mut others }.insert(name, value);
             }
-            let made = self.to.run_command(command).await;
-            made.map_err(|e| refusal_of("create", "the collection", e))?;
+            self.to.create(&self.into, others).await?;
         }
         let mut done = Done::default();
-        let failed = |e| refusal("read", e);
-        let source = self.from.collection::<RawDocumentBuf>(&self.name);
-        let target = self.to.collection::<RawDocumentBuf>(&self.into);
-        let mut found = source.find(self.filter.clone()).await.map_err(failed)?;
+        let mut found = self.from.read(&self.name, &self.filter).await?;
         let (mut batch, mut bytes, mut read) = (Vec::new(), 0, 0);
         loop {
-            let next = found.try_next().await.map_err(failed)?;
+            let next = found.try_next().await?;
             let ends = next.is_none();
             if let Some(document) = next {
                 bytes += document.as_bytes().len();
                 batch.push(document);
             }
             if !batch.is_empty() && (ends || batch.len() == BATCH || bytes >= BATCH_BYTES) {
-                add(&target, &batch, Existing::Skip, &mut done).await?;
+                add(&self.to, &self.into, &batch, Existing::Skip, &mut done).await?;
                 read += batch.len() as u64;
                 self.tell.send(read).ok();
                 (batch, bytes) = (Vec::new(), 0);
@@ -149,26 +145,21 @@ impl Move {
             }
         }
         let (made, expiring) = if self.indexes { self.copy_indexes().await? } else { (0, 0) };
-        if rules.len() > 1 {
-            self.to.run_command(rules).await.map_err(|e| refusal_of("copy", "the rules", e))?;
+        if !rules.is_empty() {
+            self.to.set_rules(&self.into, rules).await?;
         }
         self.stopped()?;
         if let Some(name) = &self.replaces {
-            let full = |name| format!("{}.{name}", self.to.name());
-            let command = doc! { "renameCollection": full(&self.into), "to": full(name), "dropTarget": true };
-            let swapped = self.to.client().database("admin").run_command(command).await;
-            swapped.map_err(|e| refusal_of("replace", "the collection", e))?;
+            self.to.swap(&self.into, name).await?;
         }
         Ok((done, made, expiring))
     }
 
     async fn copy_indexes(&self) -> Result<(u64, u64), String> {
-        let specs = list(&self.from, &self.name).await.map_err(|e| refusal_of("read", "the indexes", e))?;
         let (mut made, mut expiring) = (0, 0);
-        for mut spec in specs {
-            let name = spec.get_str("name").unwrap_or_default().to_string();
+        for mut spec in self.from.indexes(&self.name).await? {
             // Comes with the collection.
-            if name == "_id_" || is_set(&spec, "clustered") {
+            if spec.get_str("name") == Ok("_id_") || is_set(&spec, "clustered") {
                 continue;
             }
             // It would delete old documents that were there before.
@@ -179,14 +170,7 @@ impl Move {
             self.stopped()?;
             // Old servers tell which collection it is of.
             spec.remove("ns");
-            match self.to.run_command(create_indexes_command(&self.into, spec, None)).await {
-                Ok(told) => made += u64::from(told.get("numIndexesBefore") != told.get("numIndexesAfter")),
-                Err(error) => match error.kind.as_ref() {
-                    // One like it is there already, and stays.
-                    ErrorKind::Command(CommandError { code: 85 | 86, .. }) => {}
-                    _ => return Err(refusal_of("create", &format!("the index {name}"), error)),
-                },
-            }
+            made += u64::from(self.to.create_index(&self.into, spec).await?);
         }
         Ok((made, expiring))
     }
@@ -205,7 +189,7 @@ impl Connection {
         confirmed: bool,
         progress: Progress<'_>,
     ) -> Result<Copied, String> {
-        to.may_write()?;
+        to.may(WRITE)?;
         if ["config", "local"].contains(&to_database) {
             return Err(own(to_database));
         }
@@ -285,22 +269,30 @@ impl Connection {
             known(there.get_document("options").cloned().unwrap_or_default())?;
         }
         let options = known(here.get_document("options").cloned().unwrap_or_default())?;
-        let target = to.client()?.database(to_database);
+        let target = to.place(to_database)?;
+        if there.is_none() || copy.indexes || copy.there == There::Replace {
+            let adds = there.is_some() && copy.there == There::Keep;
+            let hint = if adds { " Copy it without its indexes." } else { "" };
+            to.may(SHAPE).map_err(|why| format!("{why}{hint}"))?;
+        }
         if what == "a view" {
             let replaces = there.is_some();
             if replaces && copy.there == There::Keep {
                 return Ok(None);
             }
-            let mut command = doc! { if replaces { "collMod" } else { "create" }: name };
-            // The order of a view cannot be changed.
-            command.extend(options.into_iter().filter(|(option, _)| !replaces || option != "collation"));
-            target.run_command(command).await.map_err(|e| refusal_of("create", "the view", e))?;
+            if replaces {
+                // The order of a view cannot be changed.
+                let options = options.into_iter().filter(|(option, _)| option != "collation");
+                target.change_view(name, options.collect()).await?;
+            } else {
+                target.create(name, options).await?;
+            }
             return Ok(Some((Done::default(), 0, 0)));
         }
         let replaces = there.is_some() && copy.there == There::Replace;
         let (tell, mut told) = unbounded_channel();
         let work = Move {
-            from: self.client()?.database(from_database),
+            from: self.place(from_database)?,
             name: from.into(),
             to: target,
             into: if replaces { format!("tmp_mqlens_copy_{}", ObjectId::new()) } else { name.into() },
@@ -322,6 +314,7 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mongodb::bson::doc;
 
     /// The source server says what they are, and must not say more than that.
     #[test]

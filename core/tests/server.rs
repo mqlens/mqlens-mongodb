@@ -2,9 +2,13 @@
 //! without writing to the files both share.
 use mongodb::bson::{bson, doc, Bson, Document};
 use mqlens_core::collections::Kind;
+use mqlens_core::compare::{self, Choice, Counts, Side, Synced};
 use mqlens_core::connect::{Connection, Find};
+use mqlens_core::copy::{Copied, Copy, There};
 use mqlens_core::dump::Dump;
 use mqlens_core::export::{Export, Format, Source};
+use mqlens_core::generate::parse_template;
+use mqlens_core::import::{self, Done, Existing, Import, Input};
 use mqlens_core::monitor::Cluster;
 use mqlens_core::oidc::{BrowserOpener, OidcError};
 use mqlens_core::pipeline::Pipeline;
@@ -585,7 +589,6 @@ async fn files_go_through_the_server() {
 #[tokio::test]
 async fn changes_are_followed_through_the_server() {
     let env = Env::new().await;
-    let bytes = |document: Document| mongodb::bson::to_vec(&document).unwrap();
     let event = |kind: &str, token: &str| {
         let event = doc! {
             "_id": { "_data": token }, "operationType": kind,
@@ -885,4 +888,419 @@ async fn a_real_server_keeps_files_and_tells_what_goes_on() {
     connection.change_user(bo, "", &[]).await.unwrap();
     connection.drop_user(bo).await.unwrap();
     connection.drop_database(database, false).await.unwrap();
+}
+
+fn import(text: &str) -> Import {
+    Import { input: Input::Text(text.into()), format: import::Format::Json, columns: Default::default() }
+}
+
+fn bytes(document: Document) -> Vec<u8> {
+    mongodb::bson::to_vec(&document).unwrap()
+}
+
+/// What was sent to be stored, by the collection it is for.
+fn sent(env: &Env) -> Vec<(String, Vec<Document>)> {
+    let writes = env.fake.with(|fake| std::mem::take(&mut fake.writes));
+    let batch = |write| match write {
+        FakeWrite::InsertMany(batch) => {
+            let read = |bytes: &prost::bytes::Bytes| mongodb::bson::from_slice(bytes).unwrap();
+            Some((batch.collection, batch.documents_bson.iter().map(read).collect()))
+        }
+        _ => None,
+    };
+    writes.into_iter().filter_map(batch).collect()
+}
+
+#[tokio::test]
+async fn documents_are_imported_and_generated_through_the_server() {
+    let env = Env::new().await;
+    env.fake.with(|fake| fake.max_api_version = 14);
+    let (_signed_in, connection) = shared(&env).await;
+    let three = import(r#"[{"_id": 1, "z": 1, "a": 2}, {"_id": 2, "z": 1, "a": 2}, {"_id": 3}]"#);
+    let run = |import: Import, existing| {
+        let connection = &connection;
+        async move { connection.import("orders", "customers", &import, existing, true, &|_| ()).await }
+    };
+    let done = run(three.clone(), Existing::Stop).await.unwrap();
+    assert_eq!(done, Done { added: 3, ..Default::default() });
+    let all = vec![doc! { "_id": 1, "z": 1, "a": 2 }, doc! { "_id": 2, "z": 1, "a": 2 }, doc! { "_id": 3 }];
+    assert_eq!(sent(&env), [("customers".into(), all)]);
+
+    // The second is there already.
+    let message = "E11000 duplicate key error collection: orders.customers index: _id_ dup key: { _id: 2 }".to_string();
+    env.fake.with(|fake| {
+        fake.insert_refusals = vec![InsertRefusal { index: 1, code: 11000, message }];
+        fake.documents = vec![doc! { "_id": 2, "z": 5, "gone": 1 }];
+        fake.write_result = WriteResult { matched_count: 1, modified_count: 1, ..Default::default() };
+    });
+    let done = run(three.clone(), Existing::Skip).await.unwrap();
+    assert_eq!(done, Done { added: 2, skipped: 1, ..Default::default() });
+    let error = run(three.clone(), Existing::Stop).await.unwrap_err();
+    assert_eq!(error, "A document with the _id 2 is there already. 2 documents were imported before that.");
+    let done = run(three.clone(), Existing::Replace).await.unwrap();
+    assert_eq!(done, Done { added: 2, replaced: 1, ..Default::default() });
+    let last = env.fake.with(|fake| std::mem::take(&mut fake.writes).pop());
+    let Some(FakeWrite::Update(update)) = last else { panic!("{last:?}") };
+    assert_eq!(read(&update.update_json), bson!({ "$set": { "z": 1, "a": 2 }, "$unset": { "gone": "" } }));
+    // Gone or changed in the meantime.
+    env.fake.with(|fake| fake.write_result = WriteResult::default());
+    let error = run(three.clone(), Existing::Replace).await.unwrap_err();
+    assert!(error.contains("changed by someone else"), "{error}");
+    env.fake.with(|fake| {
+        fake.insert_refusals = vec![InsertRefusal { index: 0, code: 121, message: "Document failed validation".into() }]
+    });
+    let error = run(three.clone(), Existing::Skip).await.unwrap_err();
+    assert!(error.starts_with("The server refused this: Document failed validation. 2 documents"), "{error}");
+
+    // Large ones do not go all at once, and each refusal is of the right one.
+    let large = "x".repeat(3_000_000);
+    let text = format!(r#"{{"_id": 1, "v": "{large}"}}{{"_id": 2, "v": "{large}"}}{{"_id": 3}}"#);
+    env.fake.with(|fake| {
+        fake.writes.clear();
+        let message = "index: _id_ dup key".into();
+        fake.insert_refusals = vec![InsertRefusal { index: 1, code: 11000, message }];
+    });
+    let done = run(import(&text), Existing::Skip).await.unwrap();
+    assert_eq!(done, Done { added: 2, skipped: 1, ..Default::default() });
+    let kept = env.fake.with(|fake| fake.writes.clone());
+    let error = run(import(&text), Existing::Stop).await.unwrap_err();
+    assert!(error.starts_with("A document with the _id 3 is there already."), "{error}");
+    env.fake.with(|fake| fake.writes = kept);
+    let ids = |batch: &(String, Vec<Document>)| batch.1.iter().map(|one| one.get_i32("_id").unwrap()).collect();
+    let batches: Vec<Vec<i32>> = sent(&env).iter().map(ids).collect();
+    assert_eq!(batches, [vec![1], vec![2, 3]]);
+
+    env.fake.with(|fake| fake.insert_refusals.clear());
+    let template = parse_template(r#"{ "n": { "$int": { "min": 1, "max": 5 } } }"#).unwrap();
+    assert_eq!(connection.generate("orders", "customers", &template, 700, 1, &|_| ()).await.unwrap(), 700);
+    let sizes: Vec<_> = sent(&env).iter().map(|batch| batch.1.len()).collect();
+    assert_eq!(sizes, [500, 200]);
+
+    env.fake.with(|fake| fake.connections[0].op_classes = vec!["read".into()]);
+    let (_signed_in, connection) = shared(&env).await;
+    let error = connection.import("orders", "customers", &three, Existing::Skip, true, &|_| ()).await.unwrap_err();
+    assert!(error.contains("Your role"), "{error}");
+    let error = connection.generate("orders", "customers", &template, 1, 1, &|_| ()).await.unwrap_err();
+    assert!(error.contains("Your role"), "{error}");
+    assert!(env.fake.with(|fake| fake.writes.is_empty()));
+}
+
+fn copies(names: &[(&str, &str)], there: There) -> Copy {
+    let names = names.iter().map(|(from, to)| (from.to_string(), to.to_string())).collect();
+    Copy { names, there, indexes: true, filter: Document::new() }
+}
+
+/// What the stand-in was asked to change, in words.
+fn acts(env: &Env) -> Vec<String> {
+    let writes = env.fake.with(|fake| std::mem::take(&mut fake.writes));
+    let word = |write| match write {
+        FakeWrite::CreateCollection(one) => format!("create {}", one.collection),
+        FakeWrite::InsertMany(one) => format!("add {} to {}", one.documents_bson.len(), one.collection),
+        FakeWrite::CreateIndex(one) => format!("index {}", one.collection),
+        FakeWrite::SetValidator(one) => format!("rules of {} {}", one.collection, one.validation_level),
+        FakeWrite::RenameCollection(one) => format!("rename {} to {}", one.collection, one.new_name),
+        FakeWrite::DropCollection(one) => format!("drop {}", one.collection),
+        FakeWrite::CreateView(one) => format!("view {} of {}", one.view, one.view_on),
+        other => format!("{other:?}"),
+    };
+    // A name made up on the way has a new end each time.
+    let tidy = |text: String| {
+        let words = text.split(' ').map(|word| match word.strip_prefix("tmp_mqlens_") {
+            Some(rest) => rest.split('_').next().unwrap_or_default(),
+            None => word,
+        });
+        words.collect::<Vec<_>>().join(" ")
+    };
+    writes.into_iter().map(word).map(tidy).collect()
+}
+
+#[tokio::test]
+async fn collections_are_copied_through_the_server() {
+    let (env, other) = (Env::new().await, Env::new().await);
+    let all = || vec!["read".to_string(), "write".into(), "ddl".into()];
+    other.fake.with(|fake| {
+        fake.max_api_version = 14;
+        fake.connections[0].op_classes = all();
+    });
+    env.fake.with(|fake| {
+        fake.max_api_version = 14;
+        fake.documents = vec![doc! { "_id": 1, "z": 1, "a": 2 }, doc! { "_id": 2 }];
+        let options = doc! { "validator": { "z": 1 }, "validationLevel": "moderate", "validationAction": "warn" };
+        fake.collection_options.options_bson = bytes(options).into();
+        let index = |name: &str, keys: Document| IndexInfo {
+            name: name.into(),
+            spec_bson: bytes(doc! { "v": 2, "key": keys, "name": name }).into(),
+            ..Default::default()
+        };
+        fake.indexes = vec![index("_id_", doc! { "_id": 1 }), index("z_1", doc! { "z": 1 })];
+    });
+    let (_signed_in, connection) = shared(&env).await;
+    let (_there, target) = shared(&other).await;
+    let run = |copy: Copy| {
+        let (connection, target) = (&connection, &target);
+        async move { connection.copy("orders", target, "sales", &copy, true, &|_| ()).await.unwrap() }
+    };
+    let done = run(copies(&[("customers", "new")], There::Keep)).await;
+    assert_eq!(done, Copied { collections: 1, added: 2, indexes: 1, ..Default::default() });
+    // Documents may be older than the rules, so these come last.
+    assert_eq!(acts(&other), ["create new", "add 2 to new", "index new", "rules of new moderate"]);
+
+    // What is replaced is there until all of the new one is.
+    let done = run(copies(&[("customers", "customers")], There::Replace)).await;
+    assert_eq!((done.collections, done.failed), (1, vec![]));
+    assert_eq!(
+        acts(&other),
+        [
+            "create copy",
+            "add 2 to copy",
+            "index copy",
+            "rules of copy moderate",
+            "rename customers to old",
+            "rename copy to customers",
+            "drop old",
+        ]
+    );
+    other
+        .fake
+        .with(|fake| fake.insert_refusals = vec![InsertRefusal { index: 0, code: 121, message: "too large".into() }]);
+    let done = run(copies(&[("customers", "customers")], There::Replace)).await;
+    assert!(done.failed[0].1.contains("too large"), "{done:?}");
+    assert_eq!(acts(&other), ["create copy", "add 2 to copy", "drop copy"]);
+    other.fake.with(|fake| fake.insert_refusals.clear());
+
+    // What a server cannot make is not made as something else.
+    let options = |options: Document| {
+        env.fake.with(|fake| fake.collection_options.options_bson = bytes(options).into());
+    };
+    options(doc! { "capped": true, "size": 4096 });
+    let done = run(copies(&[("customers", "new")], There::Keep)).await;
+    assert!(done.failed[0].1.contains("capped"), "{done:?}");
+    options(doc! { "viewOn": "customers", "pipeline": [], "collation": { "locale": "sv" } });
+    let view = env.fake.with(|fake| {
+        let is_view = |one: &&pb::CollectionInfo| one.r#type == "view";
+        fake.collections.iter().find(is_view).unwrap().name.clone()
+    });
+    let done = run(copies(&[(&view, "new")], There::Keep)).await;
+    assert!(done.failed[0].1.contains("collation"), "{done:?}");
+    assert!(acts(&other).is_empty());
+    options(doc! { "viewOn": "customers", "pipeline": [{ "$limit": 1 }] });
+    let done = run(copies(&[(&view, "new")], There::Keep)).await;
+    assert_eq!((done.collections, acts(&other)), (1, vec!["view new of customers".to_string()]));
+
+    // Writing documents is not enough to make a collection.
+    other.fake.with(|fake| fake.connections[0].op_classes = vec!["read".into(), "write".into()]);
+    let (_there, target) = shared(&other).await;
+    let copy = copies(&[("customers", "new")], There::Keep);
+    let done = connection.copy("orders", &target, "sales", &copy, true, &|_| ()).await.unwrap();
+    assert!(done.failed[0].1.contains("Your role"), "{done:?}");
+    // Nor an index, and that is not needed to add documents.
+    let copy = copies(&[("customers", "customers")], There::Keep);
+    let done = connection.copy("orders", &target, "sales", &copy, true, &|_| ()).await.unwrap();
+    assert!(done.failed[0].1.contains("Copy it without its indexes"), "{done:?}");
+    let copy = Copy { indexes: false, ..copy };
+    let done = connection.copy("orders", &target, "sales", &copy, true, &|_| ()).await.unwrap();
+    assert_eq!((done.added, acts(&other)), (2, vec!["add 2 to customers".to_string()]));
+}
+
+/// Between a server and a deployment reached without one, which is at
+/// `MQLENS_TEST_MONGO_URI`, both ways.
+#[tokio::test]
+async fn a_real_server_imports_and_copies() {
+    let Some((_signed_in, there)) = real("production").await else { return };
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else { return };
+    let profile = serde_json::json!({ "id": "p", "name": "Here", "uri": uri, "tag": null, "color": null });
+    let here = Connection::open(&serde_json::from_value(profile).unwrap(), Arc::new(|_| Ok(()))).await.unwrap();
+    // They may be the same deployment.
+    let [from, to, back] = ["a", "b", "c"].map(|end| format!("mqlens_core_copy_{end}_{}", std::process::id()));
+    let (from, to, back) = (from.as_str(), to.as_str(), back.as_str());
+    let run = |import: Import, existing| {
+        let there = &there;
+        async move { there.import(from, "people", &import, existing, true, &|_| ()).await }
+    };
+    let lines: String =
+        (0..1200).map(|id| format!(r#"{{"_id": {id}, "z": 1, "b": {{"y": 1, "a": 2}}, "a": 2}}"#)).collect();
+    assert_eq!(run(import(&lines), Existing::Stop).await.unwrap().added, 1200);
+    let some = import(r#"{"_id": 1199, "z": 2, "a": 3} {"_id": 1200, "z": 1}"#);
+    let done = run(some.clone(), Existing::Skip).await.unwrap();
+    assert_eq!((done.added, done.skipped), (1, 1));
+    let done = run(some.clone(), Existing::Replace).await.unwrap();
+    assert_eq!((done.added, done.replaced), (0, 2));
+    assert!(run(some, Existing::Stop).await.unwrap_err().contains("is there already"));
+    let whole = Find::read("{ _id: 1199 }", "", "").unwrap();
+    let page = there.find(from, "people", &whole, 0, 1).await.unwrap();
+    assert_eq!(page.documents, [doc! { "_id": 1199, "z": 2, "a": 3 }]);
+    assert_eq!(page.documents[0].keys().collect::<Vec<_>>(), ["_id", "z", "a"]);
+
+    there.create_index(from, "people", "{ key: { z: 1 }, sparse: true }").await.unwrap();
+    there.create_index(from, "people", "{ key: { a: 1 }, name: \"mine\" }").await.unwrap();
+    let rules = Rules { text: "{ z: { $gt: 1 } }".into(), level: "strict".into(), action: "error".into() };
+    there.set_rules(from, "people", &rules).await.unwrap();
+    there.create_view(from, "view", "people", "[{ $match: { z: 2 } }]").await.unwrap();
+    let all = Find::read("", "{ _id: 1 }", "").unwrap();
+    let both = [("people", "people"), ("view", "view")];
+    let same = async |connection: &Connection, database: &str, name: &str| {
+        for (name, copied) in [("people", name), ("view", "view")] {
+            let one = there.find(from, name, &all, 0, 2000).await.unwrap().documents;
+            assert_eq!(connection.find(database, copied, &all, 0, 2000).await.unwrap().documents, one);
+        }
+        let mut found: Vec<_> =
+            connection.indexes(database, name).await.unwrap().into_iter().map(|one| one.name).collect();
+        found.sort();
+        assert_eq!(found, ["_id_", "mine", "z_1"]);
+        assert_eq!(
+            connection.rules(database, name).await.unwrap().text,
+            there.rules(from, "people").await.unwrap().text
+        );
+    };
+    // To here, back to there beside the first, and over what is there.
+    let done = there.copy(from, &here, to, &copies(&both, There::Keep), true, &|_| ()).await.unwrap();
+    assert_eq!(done, Copied { collections: 2, added: 1201, indexes: 2, ..Default::default() });
+    same(&here, to, "people").await;
+    let done = here.copy(to, &there, back, &copies(&both, There::Keep), true, &|_| ()).await.unwrap();
+    assert_eq!(done, Copied { collections: 2, added: 1201, indexes: 2, ..Default::default() });
+    same(&there, back, "people").await;
+    // Its own indexes stay, and what is alike is no failure.
+    there.drop_index(back, "people", "mine").await.unwrap();
+    there.create_index(back, "people", "{ key: { a: 1 }, name: \"other\" }").await.unwrap();
+    // MongoDB asks these before it sees that a document is there.
+    there.set_rules(back, "people", &Rules { text: "{}".into(), ..rules.clone() }).await.unwrap();
+    let people = [("people", "people")];
+    let done = here.copy(to, &there, back, &copies(&people, There::Keep), true, &|_| ()).await.unwrap();
+    assert_eq!(done, Copied { collections: 1, kept: 1201, ..Default::default() });
+    let done = here.copy(to, &there, back, &copies(&people, There::Replace), true, &|_| ()).await.unwrap();
+    assert_eq!(done, Copied { collections: 1, added: 1201, indexes: 2, ..Default::default() });
+    same(&there, back, "people").await;
+    let mut held: Vec<_> = there.collections(back).await.unwrap().into_iter().map(|held| held.name).collect();
+    held.retain(|name| name != "system.views");
+    held.sort();
+    assert_eq!(held, ["people", "view"]);
+    for (connection, database) in [(&there, from), (&there, back), (&here, to)] {
+        connection.drop_database(database, true).await.unwrap();
+    }
+}
+
+fn side(connection: &Arc<Connection>, database: &str, collection: &str) -> Side {
+    Side { connection: connection.clone(), database: database.into(), collection: collection.into() }
+}
+
+fn by_id(source: Side, target: Side) -> compare::Request {
+    compare::Request { source, target, key: "_id".into(), filter: Document::new(), ignore: Vec::new() }
+}
+
+fn everything() -> Choice {
+    Choice { insert: true, update: true, delete: true, ..Default::default() }
+}
+
+#[tokio::test]
+async fn collections_are_compared_through_the_server() {
+    let (env, other) = (Env::new().await, Env::new().await);
+    let old = doc! { "_id": 2, "z": 1, "gone": 1, "a": { "x": 1, "y": 2 } };
+    env.fake.with(|fake| {
+        fake.max_api_version = 14;
+        // It gives all it has, whatever is asked for.
+        fake.documents = vec![doc! { "_id": 2, "new": 1, "a": { "y": 3, "x": 1 }, "z": 1 }];
+    });
+    other.fake.with(|fake| {
+        fake.max_api_version = 14;
+        fake.documents = vec![old.clone()];
+        fake.write_result =
+            WriteResult { matched_count: 1, before_bson: bytes(old.clone()).into(), ..Default::default() };
+    });
+    let ((_here, source), (_there, target)) = (shared(&env).await, shared(&other).await);
+    let (source, target) = (Arc::new(source), Arc::new(target));
+    let compared = async |target: &Arc<Connection>| {
+        let request = by_id(side(&source, "orders", "customers"), side(target, "sales", "customers"));
+        Arc::new(compare::compare(request, &|_| ()).await.unwrap())
+    };
+    let found = compared(&target).await;
+    assert_eq!((found.counts.same, found.counts.changed, found.differences.len()), (0, 1, 1));
+    assert_eq!(found.differences[0].fields(), ["new", "a.y", "gone"]);
+
+    let done = found.clone().sync(&everything(), true, &|_| ()).await.unwrap();
+    assert_eq!(done, Synced { updated: 1, ..Default::default() });
+    let next = || other.fake.with(|fake| fake.writes.pop());
+    let Some(FakeWrite::Update(sent)) = next() else { panic!("an update") };
+    let exact = doc! { "_id": { "$eq": 2 }, "$expr": { "$eq": ["$$ROOT", { "$literal": old.clone() }] } };
+    assert_eq!(read(&sent.filter_json), Bson::Document(exact));
+    // The order of fields is no difference, so they stay where they are.
+    let update = doc! { "$set": { "a": { "x": 1, "y": 3 }, "new": 1 }, "$unset": { "gone": "" } };
+    assert_eq!(read(&sent.update_json), Bson::Document(update));
+
+    // MongoDB also finds 1.0 for 1. That is another version, and is put back.
+    let newer = doc! { "_id": 2, "z": 1.0, "gone": 1, "a": { "x": 1, "y": 2 } };
+    other.fake.with(|fake| fake.write_result.before_bson = bytes(newer).into());
+    let done = found.clone().sync(&everything(), true, &|_| ()).await.unwrap();
+    assert_eq!(done, Synced { skipped: 1, ..Default::default() });
+    let Some(FakeWrite::Update(sent)) = next() else { panic!("an update back") };
+    let back = doc! { "$set": { "z": 1.0, "gone": 1, "a": { "x": 1, "y": 2 } }, "$unset": { "new": "" } };
+    assert_eq!(read(&sent.update_json), Bson::Document(back));
+    next();
+    // Changed since.
+    other.fake.with(|fake| fake.write_result = WriteResult::default());
+    let done = found.clone().sync(&everything(), true, &|_| ()).await.unwrap();
+    assert_eq!(done, Synced { skipped: 1, ..Default::default() });
+    next();
+
+    // An older server does not say which version it wrote over.
+    other.fake.with(|fake| fake.max_api_version = 13);
+    let signed_in = SignedIn::with_password(&other.account, PASSWORD).await.unwrap();
+    let older = signed_in.open(&signed_in.connections().await.unwrap()[0]).await.unwrap();
+    let error = compared(&Arc::new(older)).await.sync(&everything(), true, &|_| ()).await.unwrap_err();
+    assert!(error.contains("too old"), "{error}");
+    other.fake.with(|fake| fake.connections[0].op_classes = vec!["read".into()]);
+    let (_there, reads) = shared(&other).await;
+    let error = compared(&Arc::new(reads)).await.sync(&everything(), true, &|_| ()).await.unwrap_err();
+    assert!(error.contains("Your role"), "{error}");
+    assert!(next().is_none());
+}
+
+#[tokio::test]
+async fn a_real_server_compares() {
+    let Some((_signed_in, there)) = real("production").await else { return };
+    let there = Arc::new(there);
+    let database = format!("mqlens_core_server_compare_{}", std::process::id());
+    let database = database.as_str();
+    let fill = async |name: &str, text: String| {
+        there.import(database, name, &import(&text), Existing::Stop, true, &|_| ()).await.unwrap();
+    };
+    // 0 to 99 are to be added, 300 to 399 to go, and of the others some differ.
+    let one = |id: i32, v: i32| format!(r#"{{"_id": {id}, "z": {v}, "b": {{"y": 1, "a": 2}}, "a": 2}}"#);
+    fill("source", (0..300).map(|id| one(id, 1)).collect()).await;
+    let other = |id: i32| match id % 10 {
+        0 => format!(r#"{{"_id": {id}, "z": 2, "gone": 1, "a": 2}}"#),
+        // The order alone is no difference.
+        1 => format!(r#"{{"_id": {id}, "a": 2, "z": 1, "b": {{"a": 2, "y": 1}}}}"#),
+        _ => one(id, 1),
+    };
+    fill("target", (100..400).map(other).collect()).await;
+    let run = async || {
+        let request = by_id(side(&there, database, "source"), side(&there, database, "target"));
+        Arc::new(compare::compare(request, &|_| ()).await.unwrap())
+    };
+    let found = run().await;
+    let counts = Counts { added: 100, changed: 20, removed: 100, same: 180, cut: false };
+    assert_eq!(found.counts, counts);
+    // One was changed in the meantime, and is left alone.
+    let some = Find::read("{ _id: 110 }", "", "").unwrap();
+    there.update_many(database, "target", &some, "{ $set: { z: 7 } }", true).await.unwrap();
+    let done = found.sync(&everything(), true, &|_| ()).await.unwrap();
+    assert_eq!(done, Synced { inserted: 100, updated: 19, deleted: 100, skipped: 1, ..Default::default() });
+    let found = run().await;
+    assert_eq!(found.counts, Counts { changed: 1, same: 299, ..Default::default() });
+
+    // What MongoDB refuses is told, and nothing is deleted then.
+    let rules = Rules { text: "{ z: { $gt: 5 } }".into(), level: "strict".into(), action: "error".into() };
+    there.set_rules(database, "target", &rules).await.unwrap();
+    fill("source", one(500, 1)).await;
+    let some = Find::read("{ _id: 5 }", "", "").unwrap();
+    there.delete_many(database, "source", &some, true).await.unwrap();
+    let done = run().await.sync(&everything(), true, &|_| ()).await.unwrap();
+    assert_eq!((done.failed, done.skipped, done.deleted, done.held), (2, 1, 0, true), "{done:?}");
+    let by_key = compare::Request {
+        key: "a".into(),
+        ..by_id(side(&there, database, "source"), side(&there, database, "target"))
+    };
+    let error = compare::compare(by_key, &|_| ()).await.err().unwrap();
+    assert!(error.contains("share the same"), "{error}");
+    there.drop_database(database, true).await.unwrap();
 }

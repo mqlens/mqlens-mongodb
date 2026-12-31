@@ -4122,8 +4122,11 @@ async fn a_shared_connection_can_be_browsed(cx: &mut TestAppContext) {
         items
     };
     assert_eq!(menu(cx, "1").await, ["Read again"]);
-    assert_eq!(menu(cx, "1/orders").await, ["Read again"]);
-    assert_eq!(menu(cx, "1/orders/Collections/customers").await, ["Export"]);
+    let items = menu(cx, "1/orders").await;
+    assert_eq!(items, ["Read again", "Copy to", "Import", "Generate"]);
+    let items = menu(cx, "1/orders/Collections/customers").await;
+    let all = ["Export", "Copy to", "Compare with", "Import", "Generate"];
+    assert_eq!(items, all);
 
     choose_for(cx, window, "1/orders", "Read again").await;
     wait_for(cx, window, "1/orders/Collections/customers").await;
@@ -4136,7 +4139,6 @@ async fn a_shared_connection_can_be_browsed(cx: &mut TestAppContext) {
     // The role allows to write documents, and no more.
     assert!(label(cx, window, "writes-blocked").is_none());
     assert!(label(cx, window, "insert").is_some());
-    assert!(label(cx, window, "show-import").is_none());
     click(cx, window, "show-indexes").await;
     wait_for(cx, window, "show-documents").await;
     assert!(label(cx, window, "add-index").is_none());
@@ -4168,7 +4170,7 @@ async fn a_shared_connection_can_be_browsed(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn a_shared_connection_is_not_offered_to_compare_with(cx: &mut TestAppContext) {
+async fn documents_go_to_a_shared_connection_and_are_compared_there(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
@@ -4177,10 +4179,16 @@ async fn a_shared_connection_is_not_offered_to_compare_with(cx: &mut TestAppCont
     let client = runtime.block_on(mongodb::Client::with_uri_str(&uri));
     let db = client.unwrap().database(&name);
     let orders = db.collection("orders");
-    let added = async { orders.insert_one(doc! { "_id": 1 }).await };
+    let added = async { orders.insert_one(doc! { "_id": 1, "n": 1 }).await };
     runtime.block_on(added).unwrap();
     cx.executor().allow_parking();
     let env = engine::run(async { Ok(Env::new().await) }).await.unwrap();
+    let old = doc! { "_id": 1, "n": 2 };
+    env.fake.with(|fake| {
+        fake.max_api_version = 14;
+        fake.connections[0].op_classes = vec!["read".into(), "write".into(), "ddl".into()];
+        fake.documents = vec![old.clone()];
+    });
 
     let window = open_with(cx, &[&uri], vec![env.account.clone()]);
     click(cx, window, ("server-sign-in", 0usize)).await;
@@ -4191,11 +4199,80 @@ async fn a_shared_connection_is_not_offered_to_compare_with(cx: &mut TestAppCont
     click(cx, window, ("connect", 0usize)).await;
     click(cx, window, format!("0/{name}")).await;
     let orders = format!("0/{name}/Collections/orders");
+    choose_for(cx, window, &orders, "Copy to").await;
+    click(cx, window, "copy-to").await;
+    choose(cx, window, "Orders").await;
+    fill(cx, window, "copy-database", "sales").await;
+    wait_for_label(cx, window, "start-copy", "Copy 1 collection").await;
+    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+        window.find("start-copy").disabled() != Some(true)
+    })
+    .await;
+    click(cx, window, "start-copy").await;
+    let done = "1 collection copied, 1 document added";
+    wait_for_label(cx, window, "copy-status", done).await;
+    let writes = env.fake.with(|fake| std::mem::take(&mut fake.writes));
+    assert!(
+        matches!(&writes[0], FakeWrite::CreateCollection(made) if made.collection == "orders"),
+        "{writes:?}"
+    );
+    assert!(
+        matches!(&writes[1], FakeWrite::InsertMany(sent) if sent.documents_bson.len() == 1),
+        "{writes:?}"
+    );
+    click(cx, window, "close-copy").await;
+
     choose_for(cx, window, &orders, "Compare with").await;
-    wait_for(cx, window, "compare-connection").await;
-    let to = label(cx, window, "compare-connection").unwrap();
+    wait_for_label(cx, window, "compare-connection", "Connection, Orders").await;
+    click(cx, window, "compare-database").await;
+    choose(cx, window, "orders").await;
+    wait_for(cx, window, "compare-collection").await;
+    click(cx, window, "compare-collection").await;
+    choose(cx, window, "customers").await;
+    click(cx, window, "start-compare").await;
+    wait_for_label(cx, window, "compare-status", "1 difference").await;
+    env.fake.with(|fake| {
+        fake.write_result.matched_count = 1;
+        fake.write_result.before_bson = mongodb::bson::to_vec(&old).unwrap().into();
+    });
+    click(cx, window, "start-sync").await;
+    wait_for_label(cx, window, "compare-status", "1 document updated").await;
+    let sent = env.fake.with(|fake| fake.writes.pop());
     runtime.block_on(async { db.drop().await }).unwrap();
-    assert!(to.ends_with("Server 0"), "{to}");
+    assert!(
+        matches!(&sent, Some(FakeWrite::Update(sent)) if sent.collection == "customers"),
+        "{sent:?}"
+    );
+}
+
+/// Documents can be added without the right to change what holds them.
+#[gpui_kit::test]
+async fn documents_are_imported_and_generated_into_a_shared_collection(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let env = engine::run(async { Ok(Env::new().await) }).await.unwrap();
+    env.fake.with(|fake| fake.max_api_version = 14);
+    let window = open_with(cx, &[], vec![env.account.clone()]);
+    click(cx, window, ("server-sign-in", 0usize)).await;
+    fill(cx, window, "server-password", PASSWORD).await;
+    press(cx, window, "enter");
+    click(cx, window, "connect-shared/0/c1").await;
+    click(cx, window, "0/orders").await;
+    let customers = "0/orders/Collections/customers";
+    wait_for(cx, window, customers).await;
+    choose_for(cx, window, "0/orders", "Generate").await;
+    fill(cx, window, "generate-into", "made").await;
+    fill(cx, window, ("field-name", 0usize), "age").await;
+    fill(cx, window, "generate-count", "3").await;
+    click(cx, window, "start-generate").await;
+    wait_for_label(cx, window, "generate-status", "3 documents added").await;
+    let sent = env.fake.with(|fake| fake.writes.pop());
+    assert!(
+        matches!(&sent, Some(FakeWrite::InsertMany(sent)) if sent.collection == "made"),
+        "{sent:?}"
+    );
+    click(cx, window, customers).await;
+    click(cx, window, "show-import").await;
+    wait_for(cx, window, "close-import").await;
 }
 
 #[gpui_kit::test]
@@ -4238,14 +4315,27 @@ async fn a_role_decides_what_a_shared_connection_offers(cx: &mut TestAppContext)
     let items = menu(cx, "0/orders").await;
     let all = [
         "Read again",
+        "Copy to",
         "New collection",
+        "Import",
+        "Generate",
         "New view",
         "Rename",
         "Drop database",
     ];
     assert_eq!(items, all);
     let items = menu(cx, customers).await;
-    assert_eq!(items, ["Export", "New view", "Rename", "Drop collection"]);
+    let all = [
+        "Export",
+        "Copy to",
+        "Compare with",
+        "Import",
+        "Generate",
+        "New view",
+        "Rename",
+        "Drop collection",
+    ];
+    assert_eq!(items, all);
 
     // A server makes only one kind.
     choose_for(cx, window, "0/orders", "New collection").await;
@@ -4285,7 +4375,7 @@ async fn a_role_decides_what_a_shared_connection_offers(cx: &mut TestAppContext)
     click(cx, window, "1/orders").await;
     let customers = "1/orders/Collections/customers";
     wait_for(cx, window, customers).await;
-    assert_eq!(menu(cx, "1/orders").await, ["Read again"]);
+    assert_eq!(menu(cx, "1/orders").await, ["Read again", "Copy to"]);
     click(cx, window, customers).await;
     wait_for(cx, window, "writes-blocked").await;
 }

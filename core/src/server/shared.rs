@@ -4,6 +4,7 @@
 use crate::browse::{CollectionInfo, UNKNOWN_COLLECTION_TYPE};
 use crate::connect::Documents;
 use crate::files::{on_disk, Parts, Progress, PART};
+use crate::place::{Raws, Refused};
 use crate::server::channel::client;
 use crate::server::pb::mqlens::v1::capability_service_client::CapabilityServiceClient;
 use crate::server::pb::mqlens::v1::change_stream_service_client::ChangeStreamServiceClient;
@@ -25,6 +26,7 @@ use crate::server::pb::mqlens::v1::{
     MongoVersionRequest, ReadProfileRequest, RenameCollectionRequest, RenameDatabaseDetailedRequest,
     ReplSetStatusRequest, RoleSpec, ServerStatusRequest, SetProfilingLevelRequest, SetValidatorRequest,
     UpdateDeploymentUserRequest, UpdateDocumentRequest, UpdateManyRequest, UploadChunk, WatchRequest, WatchResponse,
+    WriteResult,
 };
 use crate::server::session::{next_message, AccountSession, Speaking, STREAM_IDLE_TIMEOUT};
 use crate::users::RoleName;
@@ -58,6 +60,9 @@ pub fn negotiate(server_min: u32, server_max: u32) -> Result<u32, String> {
         Err(format!("{speaks}, and this app speaks up to {max}. Update this app."))
     }
 }
+
+/// How many bytes of documents go to a server at once, unless one is larger.
+const MAX_SENT: usize = 4 << 20;
 
 /// Works through the server. What it refuses, it says in words already.
 pub(crate) struct Shared {
@@ -220,6 +225,22 @@ impl Shared {
             }
             return self.aggregate(database, collection, stages).await;
         }
+        Ok(documents(self.find_raw(database, collection, filter, sort, fields, skip, most).await?))
+    }
+
+    /// As `find`, in the order of one field at most.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn find_raw(
+        &self,
+        database: &str,
+        collection: &str,
+        filter: &Document,
+        sort: &Document,
+        fields: &Document,
+        skip: u64,
+        most: Option<u64>,
+    ) -> Result<Raws, String> {
+        let whole = |count| i64::try_from(count).unwrap_or(i64::MAX);
         let request = FindRequest {
             connection_id: self.id.clone(),
             database: database.into(),
@@ -234,7 +255,7 @@ impl Shared {
         let found = self.speaking.open_stream(request, |channel, request| async move {
             client!(DataServiceClient, channel).find(request).await
         });
-        Ok(documents(found.await?))
+        Ok(raws(found.await?))
     }
 
     pub(crate) async fn find_one(
@@ -255,25 +276,60 @@ impl Shared {
         collection: &str,
         mut document: Document,
     ) -> Result<Bson, String> {
-        self.needs(5, "adding documents")?;
         let id = document.entry("_id".into()).or_insert_with(|| ObjectId::new().into()).clone();
         // First, as a driver has it.
         let mut whole = doc! { "_id": id.clone() };
         whole.extend(document);
         let whole = RawDocumentBuf::from_document(&whole).map_err(|e| e.to_string())?;
-        let done = ask!(
-            self,
-            WriteServiceClient.insert_many,
-            InsertManyRequest {
-                database: database.into(),
-                collection: collection.into(),
-                documents_bson: vec![whole.into_bytes().into()],
-            }
-        )?;
-        match done.refused.first() {
+        let (_, refused) = self.add(database, collection, &[whole], true).await?;
+        match refused.first() {
             Some(refused) => Err(format!("The server refused this: {}", refused.message)),
             None => Ok(id),
         }
+    }
+
+    /// Tells how many were added, and which were not. The server goes on after
+    /// one it refuses, so if this `stops` there, that is from the next request.
+    pub(crate) async fn add(
+        &self,
+        database: &str,
+        collection: &str,
+        documents: &[RawDocumentBuf],
+        stops: bool,
+    ) -> Result<(u64, Vec<Refused>), String> {
+        self.needs(5, "adding documents")?;
+        let (mut added, mut refused, mut start) = (0, Vec::new(), 0);
+        while start < documents.len() && !(stops && !refused.is_empty()) {
+            let mut bytes = 0;
+            let fits = documents[start..].iter().take_while(|document| {
+                bytes += document.as_bytes().len();
+                bytes <= MAX_SENT
+            });
+            let end = start + fits.count().max(1);
+            let sent = documents[start..end].iter().map(|document| document.as_bytes().to_vec().into()).collect();
+            let done = ask!(
+                self,
+                WriteServiceClient.insert_many,
+                InsertManyRequest { database: database.into(), collection: collection.into(), documents_bson: sent }
+            )?;
+            added += counted(done.inserted_count)?;
+            for one in done.refused {
+                let index = usize::try_from(one.index).ok().map(|index| start + index).filter(|index| *index < end);
+                let index = index.ok_or("The MQLens Server refused a document that it was not sent.")?;
+                refused.push(Refused { index, code: one.code, message: one.message });
+            }
+            start = end;
+        }
+        Ok((added, refused))
+    }
+
+    /// A collection or a view as MongoDB lists it, if there is one.
+    pub(crate) async fn described(&self, database: &str, name: &str) -> Result<Option<Document>, String> {
+        self.needs(5, "copying collections")?;
+        let held = self.collections(database).await?;
+        let Some(held) = held.into_iter().find(|held| held.name == name) else { return Ok(None) };
+        let options = self.options(database, name).await?;
+        Ok(Some(doc! { "name": held.name, "type": held.collection_type, "options": options }))
     }
 
     /// Changes one document, and tells how many it found.
@@ -284,7 +340,17 @@ impl Shared {
         filter: &Document,
         update: &Document,
     ) -> Result<u64, String> {
-        let done = ask!(
+        counted(self.update_one(database, collection, filter, update).await?.matched_count)
+    }
+
+    pub(crate) async fn update_one(
+        &self,
+        database: &str,
+        collection: &str,
+        filter: &Document,
+        update: &Document,
+    ) -> Result<WriteResult, String> {
+        ask!(
             self,
             WriteServiceClient.update_document,
             UpdateDocumentRequest {
@@ -293,8 +359,7 @@ impl Shared {
                 filter_json: wire(filter.clone().into())?,
                 update_json: wire(update.clone().into())?,
             }
-        );
-        counted(done?.matched_count)
+        )
     }
 
     /// Tells how many documents are different now.
@@ -319,7 +384,16 @@ impl Shared {
     }
 
     pub(crate) async fn delete(&self, database: &str, collection: &str, filter: &Document) -> Result<u64, String> {
-        let done = ask!(
+        counted(self.delete_one(database, collection, filter).await?.deleted_count)
+    }
+
+    pub(crate) async fn delete_one(
+        &self,
+        database: &str,
+        collection: &str,
+        filter: &Document,
+    ) -> Result<WriteResult, String> {
+        ask!(
             self,
             WriteServiceClient.delete_document,
             DeleteDocumentRequest {
@@ -327,8 +401,12 @@ impl Shared {
                 collection: collection.into(),
                 filter_json: wire(filter.clone().into())?,
             }
-        );
-        counted(done?.deleted_count)
+        )
+    }
+
+    /// Whether a write tells what it wrote over.
+    pub(crate) fn tells_before(&self) -> Result<(), String> {
+        self.needs(14, "taking differences over")
     }
 
     pub(crate) async fn delete_many(&self, database: &str, collection: &str, filter: &Document) -> Result<u64, String> {
@@ -478,6 +556,15 @@ impl Shared {
         collection: &str,
         stages: Vec<Document>,
     ) -> Result<Documents, String> {
+        Ok(documents(self.aggregate_raw(database, collection, stages).await?))
+    }
+
+    pub(crate) async fn aggregate_raw(
+        &self,
+        database: &str,
+        collection: &str,
+        stages: Vec<Document>,
+    ) -> Result<Raws, String> {
         let request = AggregateRequest {
             connection_id: self.id.clone(),
             database: database.into(),
@@ -488,7 +575,7 @@ impl Shared {
         let found = self.speaking.open_stream(request, |channel, request| async move {
             client!(DataServiceClient, channel).aggregate(request).await
         });
-        Ok(documents(found.await?))
+        Ok(raws(found.await?))
     }
 
     /// What is stored about each file of a bucket.
@@ -853,19 +940,27 @@ fn counted(count: i64) -> Result<u64, String> {
     u64::try_from(count).map_err(|_| "The MQLens Server told a count below zero.".into())
 }
 
-fn documents(found: Streaming<FindBatch>) -> Documents {
+fn raws(found: Streaming<FindBatch>) -> Raws {
     let batches = futures::stream::try_unfold(found, |mut found| async move {
         Ok::<_, String>(next_message(&mut found).await?.map(|batch| (batch, found)))
     });
-    let documents = batches
-        .map_ok(|batch: FindBatch| futures::stream::iter(batch.documents_bson.into_iter().map(|bytes| stored(&bytes))));
-    documents.try_flatten().boxed()
+    let read = |bytes: prost::bytes::Bytes| RawDocumentBuf::from_bytes(bytes.into()).map_err(broken);
+    let raws =
+        batches.map_ok(move |batch: FindBatch| futures::stream::iter(batch.documents_bson.into_iter().map(read)));
+    raws.try_flatten().boxed()
+}
+
+fn documents(found: Raws) -> Documents {
+    found.map(|raw| Document::try_from(raw?.as_ref()).map_err(broken)).boxed()
+}
+
+fn broken(error: mongodb::bson::raw::Error) -> String {
+    format!("The MQLens Server sent something that is not a document: {error}")
 }
 
 /// Read as a raw document, as in `connect::first_of`.
 pub(crate) fn stored(bytes: &[u8]) -> Result<Document, String> {
-    let raw = RawDocument::from_bytes(bytes).and_then(Document::try_from);
-    raw.map_err(|e| format!("The MQLens Server sent something that is not a document: {e}"))
+    RawDocument::from_bytes(bytes).and_then(Document::try_from).map_err(broken)
 }
 
 /// As the Extended JSON that a server takes, unless it would read something
