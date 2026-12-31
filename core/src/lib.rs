@@ -31,3 +31,4 @@ pub mod tree;
 pub mod uri;
 pub mod users;
 pub mod vault;
+pub mod watch;
