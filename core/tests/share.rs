@@ -42,15 +42,26 @@ fn no_secret_stays_in_an_address_to_share() {
         "mongodb://h/?authMechanismProperties=A:b,aws_session_token:s3cret",
         "mongodb://h/?tls=true#s3cret",
         "mongodb://h/#s3cret",
+        "mongodb://h/?authMechanismProperties=AWS%5FSESSION%5fTOKEN:s3cret",
+        "mongodb://h/?proxy%50assword=s3cret",
+        "mongodb://h/? proxyPassword=s3cret",
     ];
     for uri in secrets {
         let shared = one(uri, SAFE).unwrap();
         assert!(!shared.contains("s3cret"), "{uri} became {shared}");
     }
     // All of it could be a password.
-    assert!(one("mongodb://u:s3?cret@h/", SAFE).is_err());
-    assert!(one("mongodb://u:s3?cret@h/", BARE).is_err());
-    let known = "mongodb://u@h/?proxyUsername=a@b";
+    let unclear = [
+        "mongodb://u:s3?cret@h/",
+        "mongodb://bob@corp.com:s3?cret@h/",
+        "mongodb://u:s3@cr?et@h/",
+        "mongodb://u:s3@cr?x=et@h/",
+    ];
+    for uri in unclear {
+        assert!(one(uri, SAFE).is_err() && one(uri, BARE).is_err(), "{uri}");
+        assert_eq!(one(uri, OPEN).unwrap(), uri);
+    }
+    let known = "mongodb://u@h/?proxyUsername=a%40b";
     assert_eq!(one(known, SAFE).unwrap(), known);
 }
 

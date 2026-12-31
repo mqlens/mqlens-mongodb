@@ -28,12 +28,12 @@ pub fn one(uri: &str, share: Share) -> Result<String, String> {
     if share.passwords {
         return Ok(address.split('#').next().unwrap_or(address).into());
     }
+    // The `?` may belong to a password that was not escaped.
+    if query.contains('@') {
+        return Err("there is an @ after the ?, so its password cannot be left out safely. Write that @ as %40.".into());
+    }
     let (scheme, rest) = address.split_once("://").unwrap_or(("", address));
     let rest = match rest.rsplit_once('@') {
-        // The `?` may belong to a password that was not escaped.
-        None if query.contains('@') => {
-            return Err("this connection string cannot be read well enough to leave its password out".into())
-        }
         Some((account, hosts)) => format!("{}@{hosts}", account.split(':').next().unwrap_or_default()),
         None => rest.into(),
     };
@@ -50,7 +50,8 @@ pub fn one(uri: &str, share: Share) -> Result<String, String> {
 }
 
 fn is_secret(option: &str) -> bool {
-    let option = option.to_ascii_lowercase();
+    let option = percent_encoding::percent_decode_str(option).decode_utf8_lossy();
+    let option = option.trim().to_ascii_lowercase();
     SECRET_URI_OPTIONS.iter().any(|secret| option.starts_with(secret)) || option.contains("aws_session_token")
 }
 
