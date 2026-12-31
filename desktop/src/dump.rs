@@ -71,7 +71,8 @@ impl DumpView {
             InputState::new(window, cx).default_value(path.to_string_lossy().into_owned())
         });
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("All documents"));
-        let (tool, tasks) = (cx.new(|cx| Tool::new("mongodump", cx)), Tasks::all(cx));
+        let tool = cx.new(|cx| Tool::of("mongodump", &place.connection, cx));
+        let tasks = Tasks::all(cx);
         let mut changes = vec![
             cx.observe(&tool, |_, _, cx| cx.notify()),
             cx.observe(&tasks, |_, _, cx| cx.notify()),
@@ -205,7 +206,10 @@ impl DumpView {
                     tell.send(done).ok();
                 };
                 let done = connection.dump(&tool, &what, &tell).await?;
-                Ok(format!("{} dumped", documents(done)))
+                Ok(match done {
+                    Some(done) => format!("{} dumped", documents(done)),
+                    None => "Dumped by the MQLens Server".into(),
+                })
             })
         });
         (self.task, self.error) = (Some(task), None);
@@ -229,6 +233,8 @@ impl DumpView {
                 .child(div().font_weight(FontWeight::MEDIUM).child(name))
         };
         let (database, collection) = (&self.place.database, &self.place.collection);
+        let accounts =
+            !database.is_empty() && collection.is_empty() && self.place.connection.may_look_into();
         v_flex()
             .id("dump-form")
             .flex_1()
@@ -295,7 +301,7 @@ impl DumpView {
                                 self.gzip,
                                 |this, on| this.gzip = on,
                             ))
-                            .when(!database.is_empty() && collection.is_empty(), |part| {
+                            .when(accounts, |part| {
                                 part.child(check(
                                     "dump-users",
                                     "Include the database's users and roles",

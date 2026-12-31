@@ -5,7 +5,7 @@ use mqlens_core::collections::Kind;
 use mqlens_core::compare::{self, Choice, Counts, Side, Synced};
 use mqlens_core::connect::{Connection, Find};
 use mqlens_core::copy::{Copied, Copy, There};
-use mqlens_core::dump::Dump;
+use mqlens_core::dump::{look, Dump, Pick, Restore};
 use mqlens_core::export::{Export, Format, Source};
 use mqlens_core::generate::parse_template;
 use mqlens_core::import::{self, Done, Existing, Import, Input};
@@ -247,11 +247,6 @@ async fn what_a_server_does_not_do_yet_is_refused() {
         let error = done.expect_err(what);
         assert!(error.contains("through an MQLens Server"), "{what}: {error}");
     };
-    let folder = tempfile::tempdir().unwrap();
-    let to = folder.path().join("dump");
-    let dump = Dump { to: to.clone(), archive: true, ..Dump::default() };
-    refused("dump", connection.dump("mongodump", &dump, &|_| ()).await.map(drop));
-    assert!(!to.exists());
     refused("shell", connection.shell("mongosh", "orders").await.map(drop));
     let role = RoleName { name: "auditor".into(), database: "admin".into() };
     refused("roles", connection.create_role(&role, "{}").await);
@@ -1303,4 +1298,393 @@ async fn a_real_server_compares() {
     let error = compare::compare(by_key, &|_| ()).await.err().unwrap();
     assert!(error.contains("share the same"), "{error}");
     there.drop_database(database, true).await.unwrap();
+}
+
+fn task(state: &str, error: &str) -> pb::Task {
+    pb::Task { state: state.into(), error: error.into(), ..Default::default() }
+}
+
+fn part(path: &str, data: &[u8]) -> pb::ArtifactChunk {
+    pb::ArtifactChunk { path: path.into(), data: data.to_vec().into() }
+}
+
+/// Waits until the server was told to do `calls`, which may go on by itself.
+async fn told(env: &Env, calls: &[&str]) {
+    for _ in 0..200 {
+        if env.fake.with(|fake| fake.task_calls == calls) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{:?}", env.fake.with(|fake| fake.task_calls.clone()));
+}
+
+#[tokio::test]
+async fn a_dump_is_made_by_the_server_and_fetched() {
+    let env = Env::new().await;
+    env.fake.with(|fake| {
+        fake.task_updates = vec![task("running", ""), task("completed", "")];
+        fake.artifact = vec![part("dump.archive", b"one "), part("dump.archive", b"two")];
+    });
+    let (_signed_in, connection) = shared(&env).await;
+    let folder = tempfile::tempdir().unwrap();
+    let left = || {
+        let left = std::fs::read_dir(folder.path()).unwrap().map(|file| file.unwrap().file_name());
+        let mut left: Vec<_> = left.map(|name| name.into_string().unwrap()).collect();
+        left.sort();
+        left
+    };
+    let file = folder.path().join("a.archive");
+    std::fs::write(&file, "before").unwrap();
+    let what = Dump {
+        database: "shop".into(),
+        collection: "orders".into(),
+        query: " {\"_id\": 1} ".into(),
+        to: file.clone(),
+        archive: true,
+        gzip: true,
+        ..Dump::default()
+    };
+    // The server does not tell how many documents.
+    assert_eq!(connection.dump("", &what, &|_| ()).await, Ok(None));
+    assert_eq!(std::fs::read(&file).unwrap(), b"one two");
+    let asked = pb::StartDumpRequest {
+        connection_id: "c1".into(),
+        database: "shop".into(),
+        collection: "orders".into(),
+        archive: true,
+        gzip: true,
+        query: "{\"_id\": 1}".into(),
+        ..Default::default()
+    };
+    assert_eq!(env.fake.with(|fake| fake.dumps.pop()), Some(asked));
+    told(&env, &["download:server-dump", "delete:server-dump"]).await;
+
+    // What does not arrive leaves the file as it was, and nothing on the server.
+    for updates in [vec![task("failed", "2026-12-31T06:01:15.586+0000\tFailed: no space left")], vec![]] {
+        let failed = !updates.is_empty();
+        env.fake.with(|fake| (fake.task_updates, fake.task_calls) = (updates, Vec::new()));
+        std::fs::write(&file, "before").unwrap();
+        let (told_so, calls): (_, &[&str]) = if failed {
+            (connection.dump("", &what, &|_| ()).await, &["delete:server-dump"])
+        } else {
+            // Stopped while it runs.
+            let dump = connection.dump("", &what, &|_| ());
+            let stopped = tokio::time::timeout(std::time::Duration::from_millis(300), dump).await;
+            assert!(stopped.is_err());
+            (Err("no space left".into()), &["cancel:server-dump", "delete:server-dump"])
+        };
+        assert_eq!(told_so, Err("no space left".into()));
+        told(&env, calls).await;
+        assert_eq!(std::fs::read(&file).unwrap(), b"before");
+        assert_eq!(left(), ["a.archive"]);
+    }
+    env.fake.with(|fake| (fake.task_updates, fake.artifact) = (vec![task("completed", "")], Vec::new()));
+    assert!(connection.dump("", &what, &|_| ()).await.unwrap_err().contains("sent no file"));
+    assert_eq!(std::fs::read(&file).unwrap(), b"before");
+
+    let to = folder.path().join("all");
+    let users = Dump { to: to.clone(), database: "shop".into(), users: true, scan: true, ..Dump::default() };
+    let files = [("shop/orders.bson", "ab"), ("shop/empty.bson", ""), ("prelude.json", "{}")];
+    env.fake.with(|fake| {
+        fake.artifact = vec![part("shop/orders.bson", b"a"), part("shop/orders.bson", b"b")];
+        fake.artifact.extend(files[1..].iter().map(|(path, data)| part(path, data.as_bytes())));
+    });
+    assert_eq!(connection.dump("", &users, &|_| ()).await, Ok(None));
+    for (path, data) in files {
+        assert_eq!(std::fs::read_to_string(to.join(path)).unwrap(), data, "{path}");
+    }
+    let asked = env.fake.with(|fake| fake.dumps.pop()).unwrap();
+    assert!(asked.dump_users_and_roles && asked.force_table_scan && !asked.archive && !asked.gzip);
+    let again = connection.dump("", &users, &|_| ()).await.unwrap_err();
+    assert!(again.contains("files in this folder already"), "{again}");
+
+    // Two names that are one here would lose the first.
+    let twice = Dump { to: folder.path().join("twice"), ..users.clone() };
+    let files = ["shop/a.bson", "shop/b.bson", "shop/a.bson"].map(|path| part(path, b"a"));
+    env.fake.with(|fake| fake.artifact = files.to_vec());
+    let error = connection.dump("", &twice, &|_| ()).await.unwrap_err();
+    assert!(error.contains("a.bson") && !twice.to.exists(), "{error}");
+
+    // A server says where a file goes, but not outside of the folder.
+    let outside = Dump { to: folder.path().join("inner").join("new"), ..users };
+    std::fs::create_dir(folder.path().join("inner")).unwrap();
+    let absolute = folder.path().join("gone.bson").to_string_lossy().into_owned();
+    for path in ["../../gone.bson", "shop/../../gone.bson", "/gone.bson", "", absolute.as_str()] {
+        env.fake.with(|fake| fake.artifact = vec![part("shop/a.bson", b"a"), part(path, b"b")]);
+        let error = connection.dump("", &outside, &|_| ()).await.unwrap_err();
+        assert!(error.contains("outside of the dump"), "{path}: {error}");
+        assert_eq!(left(), ["a.archive", "all", "inner"]);
+        assert_eq!(std::fs::read_dir(folder.path().join("inner")).unwrap().count(), 0);
+    }
+}
+
+/// An archive's list of what is in it, as each database, collection and type.
+fn archive(items: &[(&str, &str, &str)]) -> Vec<u8> {
+    let mut bytes = 0x8199e26d_u32.to_le_bytes().to_vec();
+    bytes.extend(crate::bytes(doc! { "version": "0.1" }));
+    for (database, collection, kind) in items {
+        bytes.extend(crate::bytes(doc! { "db": database, "collection": collection, "type": kind }));
+    }
+    bytes.extend([0xff; 4]);
+    bytes
+}
+
+fn picks(names: &[(&str, &str, &str, &str)]) -> Vec<Pick> {
+    let own = |(from, name, to, new): &(&str, &str, &str, &str)| Pick {
+        from: (from.to_string(), name.to_string()),
+        to: (to.to_string(), new.to_string()),
+    };
+    names.iter().map(own).collect()
+}
+
+fn roles(env: &Env, roles: &[&str]) {
+    let roles = roles.iter().map(|role| role.to_string()).collect();
+    env.fake.with(|fake| fake.connections[0].op_classes = roles);
+}
+
+#[tokio::test]
+async fn a_folder_is_sent_to_the_server_and_restored() {
+    let env = Env::new().await;
+    env.fake.with(|fake| fake.task_updates = vec![task("running", ""), task("completed", "")]);
+    roles(&env, &["read", "write", "ddl"]);
+    let (signed_in, connection) = shared(&env).await;
+    let folder = tempfile::tempdir().unwrap();
+    let large = vec![7; (2 << 20) + 5];
+    let files: [(&str, &[u8]); 11] = [
+        ("prelude.json", b"{}"),
+        ("shop/a%2Fb.bson", &large),
+        ("shop/a%2Fb.metadata.json", b"rules"),
+        ("shop/a.bson", b""),
+        ("shop/a.old.bson", b"old"),
+        ("shop/system.buckets.ts.bson", b"buckets"),
+        ("shop/ts.metadata.json", b"series"),
+        ("shop/%24admin.system.users.bson", b"ada"),
+        ("shop/notes.txt", b"mine"),
+        ("other/a.bson", b"other"),
+        ("notes.txt", b"mine"),
+    ];
+    for (path, data) in files {
+        let path = folder.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, data).unwrap();
+    }
+    let found = look(folder.path()).unwrap();
+    let quiet = |_| ();
+    let some = Restore {
+        picks: picks(&[("shop", "a/b", "shop", "a/b"), ("shop", "a", "new", "b.c"), ("shop", "ts", "shop", "ts")]),
+        in_order: true,
+        skip_rules: true,
+        ..Restore::default()
+    };
+    // The server does not tell how many, nor whether some were refused.
+    assert_eq!(connection.restore("", &found, &some, true, &quiet).await, Ok(None));
+    let (options, mut sent) = env.fake.with(|fake| fake.restores.pop()).unwrap();
+    let selection = |db: &str, coll: &str, to: &str| pb::RestoreNamespace {
+        db: db.into(),
+        coll: coll.into(),
+        rename_to: to.into(),
+    };
+    let expected = pb::RestoreOptions {
+        connection_id: "c1".into(),
+        selections: vec![selection("shop", "a/b", ""), selection("shop", "a", "new.b.c"), selection("shop", "ts", "")],
+        no_index_restore: true,
+        maintain_insertion_order: true,
+        bypass_document_validation: true,
+        ..Default::default()
+    };
+    assert_eq!(options, expected);
+    sent.sort();
+    let mut expected: Vec<_> = [0, 1, 2, 3, 5, 6].map(|at| (files[at].0.to_string(), files[at].1.to_vec())).into();
+    expected.sort();
+    assert_eq!(sent, expected);
+    told(&env, &["delete:server-restore"]).await;
+
+    let refused = async |connection: &Connection, options: &Restore, why: &str| {
+        let error = connection.restore("", &found, options, true, &|_| ()).await.unwrap_err();
+        assert!(error.contains(why), "{error}");
+        assert_eq!(env.fake.with(|fake| fake.restores.len()), 0, "{why}");
+    };
+    // A time series would go to where it came from.
+    let series = Restore { picks: picks(&[("shop", "ts", "shop", "ts2")]), ..Restore::default() };
+    refused(&connection, &series, "time series").await;
+    let dollar = Restore { picks: picks(&[("shop", "a", "shop", "a$b")]), ..Restore::default() };
+    refused(&connection, &dollar, "$").await;
+    let system = Restore { picks: picks(&[("shop", "a", "config", "a")]), ..Restore::default() };
+    refused(&connection, &system, "does not allow").await;
+    refused(&connection, &Restore::default(), "Choose what").await;
+    let all = [("shop", "a", "shop", "a"), ("shop", "a.old", "shop", "a.old"), ("shop", "a/b", "shop", "a/b")];
+    let all = [&all[..], &[("shop", "ts", "shop", "ts")]].concat();
+    let users = Restore { picks: picks(&all), users: true, indexes: true, drop: true, ..Restore::default() };
+    refused(&connection, &users, "does not allow").await;
+    roles(&env, &["read", "write"]);
+    let writer = signed_in.open(&signed_in.connections().await.unwrap()[0]).await.unwrap();
+    refused(&writer, &some, "does not allow").await;
+
+    // Users and roles take all of their database along.
+    roles(&env, &["read", "write", "ddl", "admin"]);
+    let admin = signed_in.open(&signed_in.connections().await.unwrap()[0]).await.unwrap();
+    assert_eq!(admin.restore("", &found, &users, true, &quiet).await, Ok(None));
+    let (options, sent) = env.fake.with(|fake| fake.restores.pop()).unwrap();
+    assert!(options.restore_db_users_and_roles && options.drop && !options.no_index_restore);
+    assert_eq!(options.selections.len(), 4);
+    let sent: Vec<_> = sent.iter().map(|(path, _)| path.as_str()).collect();
+    assert!(sent.contains(&"shop/%24admin.system.users.bson") && !sent.contains(&"other/a.bson"), "{sent:?}");
+
+    told(&env, &["delete:server-restore"; 2]).await;
+
+    // What the server's tool says is told, and one that is stopped stops there.
+    let failed = task("failed", "2026-12-31T06:01:15.586+0000\tFailed: mongodb://a:fixture-password@db is gone");
+    env.fake.with(|fake| (fake.task_updates, fake.task_calls) = (vec![failed], Vec::new()));
+    let error = connection.restore("", &found, &some, true, &quiet).await.unwrap_err();
+    assert_eq!(error, "mongodb://a:***@db is gone");
+    told(&env, &["delete:server-restore"]).await;
+    env.fake.with(|fake| (fake.task_updates, fake.task_calls) = (Vec::new(), Vec::new()));
+    let restore = connection.restore("", &found, &some, true, &quiet);
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(500), restore).await.is_err());
+    told(&env, &["cancel:server-restore", "delete:server-restore"]).await;
+
+    // Those of the whole server only come out of an archive.
+    let other = tempfile::tempdir().unwrap();
+    for file in ["admin/system.users.bson", "shop/c%24d.bson"] {
+        let path = other.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "one").unwrap();
+    }
+    let all = look(other.path()).unwrap();
+    env.fake.with(|fake| fake.restores.clear());
+    for (to, users, why) in [("c$d", true, "only from an archive"), ("cd", false, "has a $")] {
+        let picks = picks(&[("shop", "c$d", "shop", to)]);
+        let options = Restore { picks, users, ..Restore::default() };
+        let error = admin.restore("", &all, &options, true, &quiet).await.unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+
+    // A dump that cannot be read whole is not restored in part.
+    env.fake.with(|fake| fake.restores.clear());
+    std::fs::remove_file(folder.path().join("shop/a.bson")).unwrap();
+    std::fs::create_dir(folder.path().join("shop/a.bson")).unwrap();
+    let error = connection.restore("", &found, &some, true, &quiet).await.unwrap_err();
+    assert!(error.contains("a.bson"), "{error}");
+    assert_eq!(env.fake.with(|fake| fake.restores.len()), 0);
+}
+
+#[tokio::test]
+async fn an_archive_is_restored_as_far_as_the_server_can() {
+    let env = Env::new().await;
+    env.fake.with(|fake| fake.task_updates = vec![task("completed", "")]);
+    roles(&env, &["read", "write", "ddl", "admin"]);
+    let (signed_in, admin) = shared(&env).await;
+    roles(&env, &["read", "write", "ddl"]);
+    let other = signed_in.open(&signed_in.connections().await.unwrap()[0]).await.unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("a.archive");
+    let dumped =
+        async |connection: &Connection, items: &[(&str, &str, &str)], picked: &[(&str, &str, &str, &str)], users| {
+            std::fs::write(&path, archive(items)).unwrap();
+            let options = Restore { picks: picks(picked), users, indexes: true, ..Restore::default() };
+            let done = connection.restore("", &look(&path).unwrap(), &options, true, &|_| ()).await;
+            let sent = env.fake.with(|fake| fake.restores.pop());
+            assert_eq!(done.is_ok(), sent.is_some());
+            done.map(|_| {
+                let (options, files) = sent.unwrap();
+                assert!(options.archive && options.selections.is_empty());
+                assert_eq!(files, [("dump.archive".to_string(), archive(items))]);
+                (options.filter_db, options.filter_coll, options.restore_db_users_and_roles)
+            })
+        };
+    let (a, b, c) = (("shop", "a", "collection"), ("shop", "b", "collection"), ("other", "c", "collection"));
+    let (pa, pb, pc) = (("shop", "a", "shop", "a"), ("shop", "b", "shop", "b"), ("other", "c", "other", "c"));
+    let took = |database: &str, collection: &str, users| Ok((database.to_string(), collection.to_string(), users));
+    assert_eq!(dumped(&other, &[a, b, c], &[pa, pb, pc], false).await, took("", "", false));
+    assert_eq!(dumped(&other, &[a, b, c], &[pa, pb], false).await, took("shop", "", false));
+    assert_eq!(dumped(&other, &[a, b, c], &[pb], false).await, took("shop", "b", false));
+    // Anything else would restore more than was picked, or elsewhere.
+    for picked in [&[pa, pc][..], &[("shop", "a", "shop", "z")], &[pa, pb, ("other", "c", "new", "c")]] {
+        let error = dumped(&other, &[a, b, c], picked, false).await.unwrap_err();
+        assert!(error.contains("Dump to a folder"), "{error}");
+    }
+
+    let own = ("shop", "$admin.system.users", "collection");
+    assert_eq!(dumped(&admin, &[a, b, c, own], &[pa, pb], true).await, took("shop", "", true));
+    // The accounts of the whole server come with everything, for one who may.
+    let all = ("admin", "system.users", "collection");
+    assert_eq!(dumped(&admin, &[a, b, c, all], &[pa, pb, pc], true).await, took("", "", false));
+    let error = dumped(&admin, &[a, b, c, all], &[pa, pb, pc], false).await.unwrap_err();
+    assert!(error.contains("users and roles"), "{error}");
+    assert_eq!(dumped(&admin, &[a, b, c, all], &[pa, pb], false).await, took("shop", "", false));
+    let error = dumped(&admin, &[a, b, c, all], &[pa, pb], true).await.unwrap_err();
+    assert!(error.contains("users and roles"), "{error}");
+    // Anyone else's restore leaves them alone.
+    assert_eq!(dumped(&other, &[a, b, c, all], &[pa, pb, pc], false).await, took("", "", false));
+    assert!(dumped(&other, &[a, b, c, all], &[pa, pb, pc], true).await.unwrap_err().contains("does not allow"));
+}
+
+#[tokio::test]
+async fn a_real_server_dumps_and_restores() {
+    let Some((_signed_in, connection)) = real("production").await else { return };
+    let name = format!("mqlens_core_dumps_{}", std::process::id());
+    let (name, copy) = (name.as_str(), format!("mqlens_core_dumps_{}_b", std::process::id()));
+    let all = Find::read("", "", "").unwrap();
+    let count =
+        async |database: &str, collection: &str| connection.count_exactly(database, collection, &all).await.unwrap();
+    for collection in ["people", "a/b*c"] {
+        connection.create_collection(name, collection, &Kind::Standard, "").await.unwrap();
+        for id in 1..=3 {
+            connection.insert_document(name, collection, &format!("{{ _id: {id} }}")).await.unwrap();
+        }
+    }
+    let series = format!(
+        r#"[{{ $limit: 1 }}, {{ $set: {{ t: {{ $toDate: "2026-12-31" }} }} }}, {{ $out: {{ db: "{name}", coll: "ts", timeseries: {{ timeField: "t" }} }} }}]"#
+    );
+    connection.aggregate(name, "people", &Pipeline::read(&series).unwrap(), false).await.unwrap();
+    connection.create_index(name, "people", "{ key: { z: 1 } }").await.unwrap();
+    let access = async || {
+        let users = connection.access().await.unwrap().users;
+        users.into_iter().filter(|user| user.name == "mqlens_dumped").collect::<Vec<_>>()
+    };
+    connection.create_user(name, "mqlens_dumped", "fixture-password", &[]).await.unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let quiet = |_| ();
+    let mut what =
+        Dump { database: name.into(), gzip: true, users: true, to: folder.path().join("all"), ..Dump::default() };
+    assert_eq!(connection.dump("", &what, &quiet).await, Ok(None));
+    (what.archive, what.to) = (true, folder.path().join("all.archive.gz"));
+    assert_eq!(connection.dump("", &what, &quiet).await, Ok(None));
+    let one =
+        Dump { collection: "people".into(), query: "{\"_id\": {\"$gt\": 1}}".into(), users: false, ..what.clone() };
+    let one = Dump { to: folder.path().join("one.archive.gz"), ..one };
+    connection.dump("", &one, &quiet).await.unwrap();
+    let missing = Dump { query: "{".into(), to: folder.path().join("none"), ..one.clone() };
+    let error = connection.dump("", &missing, &quiet).await.unwrap_err();
+    assert!(!error.is_empty() && !missing.to.exists(), "{error}");
+
+    let found = look(&folder.path().join("all")).unwrap();
+    assert_eq!(found.databases[0].items.len(), 3, "{found:?}");
+    let elsewhere = [(name, "people", copy.as_str(), "folk"), (name, "a/b*c", copy.as_str(), "a/b*c")];
+    let elsewhere = Restore { picks: picks(&elsewhere), indexes: true, ..Restore::default() };
+    assert_eq!(connection.restore("", &found, &elsewhere, true, &quiet).await, Ok(None));
+    assert_eq!((count(&copy, "folk").await, count(&copy, "a/b*c").await), (3, 3));
+    assert_eq!(connection.indexes(&copy, "folk").await.unwrap().len(), 2);
+
+    let whole = [(name, "people", name, "people"), (name, "a/b*c", name, "a/b*c"), (name, "ts", name, "ts")];
+    let mut whole = Restore { picks: picks(&whole), indexes: true, drop: true, ..Restore::default() };
+    for found in [found, look(&what.to).unwrap()] {
+        connection.drop_user(&access().await[0]).await.unwrap();
+        // Accounts only come back when they are asked for.
+        for users in [false, true] {
+            whole.users = users;
+            connection.drop_database(name, false).await.unwrap();
+            assert_eq!(connection.restore("", &found, &whole, true, &quiet).await, Ok(None));
+            assert_eq!((count(name, "people").await, count(name, "a/b*c").await, count(name, "ts").await), (3, 3, 1));
+            assert_eq!(access().await.len(), usize::from(users));
+        }
+    }
+    let found = look(&one.to).unwrap();
+    let people = Restore { picks: picks(&[(name, "people", name, "people")]), users: false, ..whole };
+    connection.restore("", &found, &people, true, &quiet).await.unwrap();
+    assert_eq!((count(name, "people").await, count(name, "a/b*c").await), (2, 3));
+    connection.drop_user(&access().await[0]).await.unwrap();
+    connection.drop_database(name, false).await.unwrap();
+    connection.drop_database(&copy, false).await.unwrap();
 }

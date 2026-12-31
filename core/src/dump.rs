@@ -2,14 +2,17 @@
 //! `mongorestore`.
 
 use crate::connect::Connection;
+use crate::edit::{ADMIN, SHAPE, WRITE};
 use crate::files::{on_disk, replacing, Progress};
 use crate::mongotools::{
     explain_database_tools_oidc_failure, extract_unsupported_tls_params, parse_tool_progress, prepare_tool_uri,
     redact_uris_in_text, write_tool_config, ToolProgress,
 };
 use crate::profiles::CONFIRM_MSG;
+use crate::server::jobs::Files;
+use crate::server::pb::mqlens::v1 as pb;
 use mongodb::bson::Document;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -144,6 +147,17 @@ pub fn look(path: &Path) -> Result<Found, String> {
     }
 }
 
+/// The collection that a file is of, and whether it is compressed. A view has
+/// rules only.
+fn dumped(file: &str) -> Option<(String, Kind, bool)> {
+    let (name, gzip) = file.strip_suffix(".gz").map_or((file, false), |name| (name, true));
+    let (name, kind) = match (name.strip_suffix(".metadata.json"), name.strip_suffix(".bson")) {
+        (Some(name), _) => (name, Kind::View),
+        (_, name) => (name?, Kind::Collection),
+    };
+    Some((percent_encoding::percent_decode_str(name).decode_utf8_lossy().into(), kind, gzip))
+}
+
 fn look_in_folder(path: &Path) -> Result<Found, String> {
     let (mut listing, mut packed, mut plain) = (Listing::default(), false, false);
     // Whether it has files of a database itself.
@@ -152,14 +166,7 @@ fn look_in_folder(path: &Path) -> Result<Found, String> {
         let mut some = false;
         for entry in std::fs::read_dir(folder).map_err(|e| on_disk(folder, e))? {
             let file = entry.map_err(|e| on_disk(folder, e))?.file_name();
-            let file = file.to_string_lossy();
-            let (name, gzip) = file.strip_suffix(".gz").map_or((&*file, false), |name| (name, true));
-            let (name, kind) = match (name.strip_suffix(".metadata.json"), name.strip_suffix(".bson")) {
-                (Some(name), _) => (name, Kind::View),
-                (_, Some(name)) => (name, Kind::Collection),
-                _ => continue,
-            };
-            let name = percent_encoding::percent_decode_str(name).decode_utf8_lossy();
+            let Some((name, kind, gzip)) = dumped(&file.to_string_lossy()) else { continue };
             // The rules of a time series are not named after its buckets.
             listing.add(&database, &name, kind);
             packed |= gzip;
@@ -244,7 +251,8 @@ fn look_in_archive(path: &Path) -> Result<Found, String> {
 /// What `mongorestore` is to do. A value goes behind its flag's `=`, so that
 /// one that starts with `-` is not a flag.
 fn restore_args(found: &Found, options: &Restore) -> Result<Vec<String>, String> {
-    if options.picks.is_empty() && !options.users {
+    let accounts = found.databases.iter().find(|one| one.users).filter(|_| options.users);
+    if options.picks.is_empty() && accounts.is_none() {
         return Err("Choose what to restore.".into());
     }
     let mut targets = HashSet::new();
@@ -268,7 +276,6 @@ fn restore_args(found: &Found, options: &Restore) -> Result<Vec<String>, String>
     }
     let mut args = Vec::new();
     let mut dir = found.path.clone();
-    let accounts = found.databases.iter().find(|one| one.users).filter(|_| options.users);
     if let Some(database) = accounts.filter(|one| one.name != "admin") {
         // The tool then restores all of it, whatever else is asked for.
         let name = &database.name;
@@ -312,6 +319,111 @@ fn restore_args(found: &Found, options: &Restore) -> Result<Vec<String>, String>
     ];
     args.extend(flags.iter().filter(|(on, _)| *on).map(|(_, flag)| flag.to_string()));
     Ok(args)
+}
+
+/// What an MQLens Server is to do, and the files it needs. It restores less
+/// freely, so that something else than what was picked is refused here.
+fn for_server(found: &Found, options: &Restore, admin: bool) -> Result<(pb::RestoreOptions, Files), String> {
+    let picks = &options.picks;
+    let system = |(database, _): &(String, String)| ["admin", "config", "local"].contains(&database.as_str());
+    if !admin && options.users {
+        return Err("Your role on this connection does not allow you to restore users and roles.".into());
+    }
+    if !admin && picks.iter().any(|pick| system(&pick.from) || system(&pick.to)) {
+        return Err("Your role on this connection does not allow you to restore admin, config or local.".into());
+    }
+    let accounts = found.databases.iter().find(|one| one.users);
+    // Those of one database are asked for, those of the whole server come along.
+    let of_server = accounts.is_some_and(|one| one.name == "admin");
+    let mut asked = pb::RestoreOptions {
+        archive: found.archive,
+        gzip: found.gzip,
+        drop: options.drop,
+        no_index_restore: !options.indexes,
+        maintain_insertion_order: options.in_order,
+        stop_on_error: options.stop_on_error,
+        bypass_document_validation: options.skip_rules,
+        restore_db_users_and_roles: options.users && accounts.is_some() && !of_server,
+        ..Default::default()
+    };
+    if !found.archive {
+        if options.users && of_server {
+            return Err(WITH_ALL.into());
+        }
+        for Pick { from, to } in picks {
+            let rename_to = if from == to { String::new() } else { format!("{}.{}", to.0, to.1) };
+            if from != to {
+                let mut items = found.databases.iter().filter(|one| one.name == from.0).flat_map(|one| &one.items);
+                if items.any(|item| item.name == from.1 && item.kind == Kind::TimeSeries) {
+                    return Err(format!(
+                        "{} is a time series, which an MQLens Server only restores under its own name.",
+                        from.1
+                    ));
+                }
+                if from.1.contains('$') || to.1.contains('$') {
+                    return Err("An MQLens Server cannot give a new name where one of them has a $.".into());
+                }
+            }
+            asked.selections.push(pb::RestoreNamespace { db: from.0.clone(), coll: from.1.clone(), rename_to });
+        }
+        return Ok((asked, files_of(found, options)?));
+    }
+    // It takes everything, one database or one collection.
+    let held = |database: &str| {
+        let databases = found.databases.iter().filter(|one| database.is_empty() || one.name == database);
+        databases.map(|one| one.items.len()).sum::<usize>()
+    };
+    let database = picks.first().map_or("", |first| &first.from.0);
+    let one = picks.iter().all(|pick| pick.from.0 == database);
+    (asked.filter_db, asked.filter_coll) = if picks.iter().any(|pick| pick.from != pick.to) {
+        return Err(TOO_FREE.into());
+    } else if options.users && of_server {
+        if picks.len() != held("") {
+            return Err(WITH_ALL.into());
+        }
+        Default::default()
+    } else if picks.len() == 1 && !options.users {
+        picks[0].from.clone()
+    } else if one && picks.len() == held(database) {
+        (database.into(), String::new())
+    } else if picks.len() == held("") {
+        Default::default()
+    } else {
+        return Err(TOO_FREE.into());
+    };
+    let takes_accounts = asked.filter_coll.is_empty() && ["", "admin"].contains(&asked.filter_db.as_str());
+    if admin && of_server && !options.users && takes_accounts {
+        return Err("With all of this archive, an MQLens Server also restores the users and roles in it. Choose them too, or restore one database.".into());
+    }
+    Ok((asked, vec![("dump.archive".into(), found.path.clone())]))
+}
+
+const TOO_FREE: &str = "From an archive, an MQLens Server restores everything, one database or one collection, each under its own name. Dump to a folder to choose freely.";
+const WITH_ALL: &str =
+    "An MQLens Server restores the users and roles of a whole server only from an archive, and with everything in it.";
+
+/// The files of a folder that hold what is picked.
+fn files_of(found: &Found, options: &Restore) -> Result<Files, String> {
+    let databases: BTreeSet<_> = options.picks.iter().map(|pick| pick.from.0.as_str()).collect();
+    let mut files = Vec::new();
+    for database in std::iter::once("").chain(databases) {
+        let folder = found.path.join(database);
+        for entry in std::fs::read_dir(&folder).map_err(|e| on_disk(&folder, e))? {
+            let path = entry.map_err(|e| on_disk(&folder, e))?.path();
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            let picked = |(name, ..): (String, _, _)| {
+                let name = name.strip_prefix(BUCKETS).unwrap_or(&name);
+                options.users || options.picks.iter().any(|pick| pick.from.0 == database && pick.from.1 == name)
+            };
+            // Which versions it was made with.
+            let about = ["prelude.json", "prelude.json.gz"].contains(&&*file);
+            if about || !database.is_empty() && dumped(&file).is_some_and(picked) {
+                let name = if database.is_empty() { file.into() } else { format!("{database}/{file}") };
+                files.push((name, path));
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// A name that stands for itself only.
@@ -398,10 +510,43 @@ impl Connection {
         }
     }
 
-    /// Writes a dump with the `mongodump` at `tool`. It takes its place once it
-    /// is whole. Tells how many documents are in it.
-    pub async fn dump(&self, tool: &str, what: &Dump, progress: Progress<'_>) -> Result<u64, String> {
-        let mut args = Vec::new();
+    /// Writes a dump with the `mongodump` at `tool`, or with that of the MQLens
+    /// Server. It takes its place once it is whole. Tells how many documents
+    /// are in it, which a server does not.
+    pub async fn dump(&self, tool: &str, what: &Dump, progress: Progress<'_>) -> Result<Option<u64>, String> {
+        if what.archive {
+            let (file, temporary) = replacing(&what.to)?;
+            // The tool opens it itself.
+            drop(file);
+            let done = self.write_dump(tool, what, &temporary, progress).await?;
+            temporary.persist(&what.to).map_err(|e| on_disk(&what.to, e.error))?;
+            return Ok(done);
+        }
+        let there = std::fs::read_dir(&what.to).map(|mut files| files.next().is_some());
+        if there.unwrap_or(false) {
+            return Err("There are files in this folder already. Choose a new or an empty one.".into());
+        }
+        let around = what.to.parent().ok_or("Choose a folder to write to.")?;
+        let temporary = tempfile::Builder::new().prefix(".mqlens-dump-").tempdir_in(around);
+        let temporary = temporary.map_err(|e| on_disk(around, e))?;
+        let done = self.write_dump(tool, what, temporary.path(), progress).await?;
+        // Only an empty one goes.
+        std::fs::remove_dir(&what.to).ok();
+        std::fs::rename(temporary.path(), &what.to).map_err(|e| on_disk(&what.to, e))?;
+        Ok(done)
+    }
+
+    async fn write_dump(
+        &self,
+        tool: &str,
+        what: &Dump,
+        to: &Path,
+        progress: Progress<'_>,
+    ) -> Result<Option<u64>, String> {
+        if let Some(shared) = self.shared() {
+            return shared.dump(what, to).await.map(|()| None);
+        }
+        let mut args = vec![format!("--{}={}", if what.archive { "archive" } else { "out" }, to.display())];
         let names = [("db", &what.database), ("collection", &what.collection), ("query", &what.query)];
         for (flag, value) in names {
             if !value.trim().is_empty() {
@@ -416,31 +561,12 @@ impl Connection {
                 progress(counted.all());
             }
         };
-        if what.archive {
-            let (file, temporary) = replacing(&what.to)?;
-            // The tool opens it itself.
-            drop(file);
-            args.push(format!("--archive={}", temporary.display()));
-            self.run_tool(tool, &args, hear).await?;
-            temporary.persist(&what.to).map_err(|e| on_disk(&what.to, e.error))?;
-        } else {
-            let there = std::fs::read_dir(&what.to).map(|mut files| files.next().is_some());
-            if there.unwrap_or(false) {
-                return Err("There are files in this folder already. Choose a new or an empty one.".into());
-            }
-            let around = what.to.parent().ok_or("Choose a folder to write to.")?;
-            let temporary = tempfile::Builder::new().prefix(".mqlens-dump-").tempdir_in(around);
-            let temporary = temporary.map_err(|e| on_disk(around, e))?;
-            args.push(format!("--out={}", temporary.path().display()));
-            self.run_tool(tool, &args, hear).await?;
-            // Only an empty one goes.
-            std::fs::remove_dir(&what.to).ok();
-            std::fs::rename(temporary.path(), &what.to).map_err(|e| on_disk(&what.to, e))?;
-        }
-        Ok(counted.all())
+        self.run_tool(tool, &args, hear).await?;
+        Ok(Some(counted.all()))
     }
 
-    /// Restores from what `look` found with the `mongorestore` at `tool`.
+    /// Restores from what `look` found with the `mongorestore` at `tool`, or with
+    /// that of the MQLens Server, which does not tell what came of it.
     pub async fn restore(
         &self,
         tool: &str,
@@ -448,13 +574,17 @@ impl Connection {
         options: &Restore,
         confirmed: bool,
         progress: Progress<'_>,
-    ) -> Result<Restored, String> {
-        self.may_write()?;
+    ) -> Result<Option<Restored>, String> {
+        self.may(if self.shared().is_some() { SHAPE } else { WRITE })?;
         // Accounts that are there are replaced.
         if self.asks_for_name() && (options.drop || options.users) && !confirmed {
             return Err(CONFIRM_MSG.into());
         }
         let args = restore_args(found, options)?;
+        if let Some(shared) = self.shared() {
+            let (asked, files) = for_server(found, options, shared.allows(ADMIN))?;
+            return shared.restore(asked, files).await.map(|()| None);
+        }
         let (mut counted, mut done) = (Counted::default(), Restored { documents: 0, refused: 0, why: None });
         self.run_tool(tool, &args, |line| {
             if counted.hear(line) {
@@ -468,12 +598,12 @@ impl Connection {
             }
         })
         .await?;
-        Ok(done)
+        Ok(Some(done))
     }
 }
 
 /// What went wrong, from the last lines of a tool, without passwords.
-fn why(last: &[String]) -> String {
+pub(crate) fn why(last: &[String]) -> String {
     let all = last.join("\n");
     if explain_database_tools_oidc_failure(&all).is_some() {
         return NO_SIGN_IN.into();
@@ -505,6 +635,11 @@ mod tests {
         }
         // Accounts only come back when they are asked for.
         assert!(refused(("shop", "system.users"), ("admin", "system.users")));
+        // Without any in the dump, nothing would tell the tool what to take.
+        let items = vec![Item { name: "a".into(), kind: Kind::Collection }];
+        let databases = vec![Database { name: "shop".into(), items, users: false }];
+        let found = Found { path: "all".into(), archive: true, gzip: false, databases };
+        assert!(restore_args(&found, &Restore { users: true, ..Restore::default() }).is_err());
     }
 
     #[test]

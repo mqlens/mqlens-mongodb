@@ -2128,12 +2128,16 @@ impl TaskService for Fake {
         &self,
         request: Request<WatchTaskRequest>,
     ) -> Result<Response<TaskStream>, Status> {
+        let id = request.get_ref().id.clone();
         let (updates, cancelled) = {
             let state = self.state.lock().unwrap();
             state.authenticate(&request)?;
-            (state.task_updates.clone(), state.task_cancelled.clone())
+            // One watched again after it was cancelled has ended.
+            let ended = state.task_calls.contains(&format!("cancel:{id}"));
+            let ended = ended.then(|| fake_task(&id, "task", "cancelled"));
+            let updates = state.task_updates.iter().cloned().chain(ended);
+            (updates.collect::<Vec<_>>(), state.task_cancelled.clone())
         };
-        let id = request.get_ref().id.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         tokio::spawn(async move {
             let still_running = updates.last().map(|t| t.state == "running").unwrap_or(true);

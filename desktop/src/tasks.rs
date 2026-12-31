@@ -72,6 +72,8 @@ impl Job {
             (State::Stopped, _) => "Stopped".into(),
             (State::Finished(outcome), _) => outcome.clone(),
             (State::Failed(_), _) => "Failed".into(),
+            // A server that does it does not tell how far it is.
+            _ if self.done == 0 => "Running".into(),
             _ => documents(self.done).into(),
         }
     }

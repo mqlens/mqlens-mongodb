@@ -13,6 +13,7 @@ use gpui_kit::{
     App, Context, FontWeight, Global, IntoElement, PathPromptOptions, Role, SharedString, Task,
     Window, div, px,
 };
+use mqlens_core::connect::Connection;
 use mqlens_core::mongotools::{ToolInfo, locate_tool, managed_tools};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,8 @@ enum State {
     Looking,
     Missing,
     Ready(ToolInfo),
+    /// The MQLens Server has its own.
+    Theirs,
 }
 
 /// One of the tools. Shows what to do as long as it is missing.
@@ -58,10 +61,24 @@ impl Tool {
         this
     }
 
-    /// The program, once it is found.
+    /// The one that works on `connection`.
+    pub fn of(name: &'static str, connection: &Connection, cx: &mut Context<Self>) -> Self {
+        if !connection.is_shared() {
+            return Self::new(name, cx);
+        }
+        Self {
+            name,
+            state: State::Theirs,
+            error: None,
+            looking: None,
+        }
+    }
+
+    /// The program, once it is found. A server needs none from here.
     pub fn path(&self) -> Option<String> {
         match &self.state {
             State::Ready(tool) => Some(tool.path.clone()),
+            State::Theirs => Some(String::new()),
             _ => None,
         }
     }
@@ -70,6 +87,7 @@ impl Tool {
     pub fn version(&self) -> Option<String> {
         match &self.state {
             State::Ready(tool) => Some(tool.version.replace(" version:", "")),
+            State::Theirs => Some("Runs on the MQLens Server".into()),
             _ => None,
         }
     }

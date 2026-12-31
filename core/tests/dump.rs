@@ -166,16 +166,16 @@ async fn a_database_is_dumped_and_restored() {
     let wrong = Dump { collection: "people".into(), users: false, query: "{".into(), ..what.clone() };
     assert!(fixed.dump(&dump, &wrong, &quiet).await.is_err());
     assert_eq!(std::fs::read(&file).unwrap(), b"old");
-    assert_eq!(fixed.dump(&dump, &what, &tell).await, Ok(32));
+    assert_eq!(fixed.dump(&dump, &what, &tell).await, Ok(Some(32)));
     assert_eq!(*told.lock().unwrap(), 32);
     let plain = Dump { archive: false, gzip: false, to: folder.path().join("plain"), ..what.clone() };
-    assert_eq!(connection.dump(&dump, &plain, &quiet).await, Ok(32));
+    assert_eq!(connection.dump(&dump, &plain, &quiet).await, Ok(Some(32)));
     let error = connection.dump(&dump, &plain, &quiet).await.unwrap_err();
     assert_eq!(error, "There are files in this folder already. Choose a new or an empty one.");
     let part =
         Dump { collection: "people".into(), users: false, query: r#"{"_id": {"$lt": 5}}"#.into(), ..plain.clone() };
     let part = Dump { to: folder.path().join("part"), ..part };
-    assert_eq!(connection.dump(&dump, &part, &quiet).await, Ok(5));
+    assert_eq!(connection.dump(&dump, &part, &quiet).await, Ok(Some(5)));
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 3, "nothing is left behind");
 
     for path in [&file, &plain.to] {
@@ -187,7 +187,7 @@ async fn a_database_is_dumped_and_restored() {
         some.picks = vec![pick("a/b*c", "abc"), pick("ts", "ts2"), pick("v", "v2")];
         assert!(fixed.restore(&restore, &found, &some, true, &quiet).await.is_err());
         let done = connection.restore(&restore, &found, &some, false, &quiet).await;
-        assert_eq!(done, Ok(Restored { documents: 2, refused: 0, why: None }));
+        assert_eq!(done, Ok(Some(Restored { documents: 2, refused: 0, why: None })));
         let mut names = there.list_collection_names().await.unwrap();
         names.retain(|name| !name.starts_with("system."));
         names.sort();
@@ -199,14 +199,14 @@ async fn a_database_is_dumped_and_restored() {
         copied.insert_many([doc! { "_id": 1, "old": true }, doc! { "_id": 99 }]).await.unwrap();
         let mut whole = Restore { indexes: true, ..Restore::default() };
         whole.picks = ["a/b*c", "people", "ts", "v"].map(|name| pick(name, name)).into();
-        let done = connection.restore(&restore, &found, &whole, false, &tell).await.unwrap();
+        let done = connection.restore(&restore, &found, &whole, false, &tell).await.unwrap().unwrap();
         assert_eq!((done.documents, done.refused), (31, 1));
         assert!(done.why.unwrap().contains("duplicate key"));
         assert_eq!(copied.count_documents(doc! {}).await.unwrap(), 31);
         whole.drop = true;
         let asks = connection.restore(&restore, &found, &whole, false, &quiet).await;
         assert!(asks.is_err());
-        let done = connection.restore(&restore, &found, &whole, true, &quiet).await.unwrap();
+        let done = connection.restore(&restore, &found, &whole, true, &quiet).await.unwrap().unwrap();
         assert_eq!((done.documents, done.refused), (32, 0));
         assert_eq!(copied.count_documents(doc! {}).await.unwrap(), 30);
 
@@ -220,7 +220,7 @@ async fn a_database_is_dumped_and_restored() {
         for pick in &mut whole.picks {
             pick.to = pick.from.clone();
         }
-        let done = connection.restore(&restore, &found, &whole, true, &quiet).await.unwrap();
+        let done = connection.restore(&restore, &found, &whole, true, &quiet).await.unwrap().unwrap();
         assert_eq!((done.documents, done.refused), (32, 0));
         let users = db.run_command(doc! { "usersInfo": 1 }).await.unwrap();
         assert_eq!(users.get_array("users").unwrap().len(), 1);
@@ -249,7 +249,7 @@ async fn a_database_is_dumped_and_restored() {
     let from = (name.clone(), "people".to_string());
     let people =
         Restore { picks: vec![Pick { to: from.clone(), from }], indexes: true, users: true, ..Restore::default() };
-    let done = connection.restore(&restore, &found, &people, true, &quiet).await.unwrap();
+    let done = connection.restore(&restore, &found, &people, true, &quiet).await.unwrap().unwrap();
     assert_eq!((done.documents, done.refused), (30, 0));
     db.drop().await.unwrap();
 }

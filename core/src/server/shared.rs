@@ -32,6 +32,7 @@ use crate::server::session::{next_message, AccountSession, Speaking, STREAM_IDLE
 use crate::users::RoleName;
 use futures::{StreamExt as _, TryStreamExt as _};
 use mongodb::bson::{doc, oid::ObjectId, Bson, DateTime, Document, RawDocument, RawDocumentBuf};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::AsyncReadExt as _;
@@ -66,10 +67,10 @@ const MAX_SENT: usize = 4 << 20;
 
 /// Works through the server. What it refuses, it says in words already.
 pub(crate) struct Shared {
-    id: String,
+    pub(super) id: String,
     /// What the user's role allows, as read, write, ddl and admin.
     allows: Vec<String>,
-    speaking: Speaking,
+    pub(super) speaking: Speaking,
 }
 
 /// Calls one method of the server with a request for this connection.
@@ -106,7 +107,7 @@ impl Shared {
         self.allows.iter().any(|class| class == act)
     }
 
-    fn needs(&self, version: u32, what: &str) -> Result<(), String> {
+    pub(super) fn needs(&self, version: u32, what: &str) -> Result<(), String> {
         if self.speaking.version() >= version {
             return Ok(());
         }
@@ -625,7 +626,7 @@ impl Shared {
         metadata: Document,
         progress: Progress<'_>,
     ) -> Result<(), String> {
-        let (tell, mut told) = mpsc::unbounded_channel();
+        let (tell, told) = mpsc::unbounded_channel();
         let metadata = if metadata.is_empty() { String::new() } else { wire(metadata.into())? };
         let first = UploadChunk {
             connection_id: self.id.clone(),
@@ -640,22 +641,7 @@ impl Shared {
         let call = self.speaking.call_unbounded(source, |channel, request| async move {
             client!(GridFsServiceClient, channel).upload_file(request.map(chunks)).await
         });
-        tokio::pin!(call);
-        // As long as it takes, but not without a sign of life.
-        loop {
-            tokio::select! {
-                done = &mut call => return done.map(drop),
-                sent = tokio::time::timeout(STREAM_IDLE_TIMEOUT, told.recv()) => match sent {
-                    Ok(Some(sent)) => progress(sent?),
-                    // All is sent.
-                    Ok(None) => return match tokio::time::timeout(STREAM_IDLE_TIMEOUT, &mut call).await {
-                        Ok(done) => done.map(drop),
-                        Err(_) => Err(STALLED.into()),
-                    },
-                    Err(_) => return Err(STALLED.into()),
-                },
-            }
-        }
+        attended(call, told, progress).await.map(drop)
     }
 
     /// Follows changes after `from`, or else from now on. The server first
@@ -883,18 +869,52 @@ const STALLED: &str = "The MQLens Server stopped answering while it got the file
 struct Source {
     first: UploadChunk,
     path: PathBuf,
-    /// Is told how many bytes are sent, or why there are no more.
-    tell: mpsc::UnboundedSender<Result<u64, String>>,
+    tell: Tell,
+}
+
+/// Is told how many bytes of a file are sent, or why there are no more.
+pub(super) type Tell = mpsc::UnboundedSender<Result<u64, String>>;
+
+/// Waits for a call that sends files: as long as it takes, but not without a
+/// sign of life.
+pub(super) async fn attended<T>(
+    call: impl Future<Output = Result<T, String>>,
+    mut told: mpsc::UnboundedReceiver<Result<u64, String>>,
+    progress: Progress<'_>,
+) -> Result<T, String> {
+    tokio::pin!(call);
+    loop {
+        tokio::select! {
+            done = &mut call => return done,
+            sent = tokio::time::timeout(STREAM_IDLE_TIMEOUT, told.recv()) => match sent {
+                Ok(Some(sent)) => progress(sent?),
+                // All is sent.
+                Ok(None) => return match tokio::time::timeout(STREAM_IDLE_TIMEOUT, &mut call).await {
+                    Ok(done) => done,
+                    Err(_) => Err(STALLED.into()),
+                },
+                Err(_) => return Err(STALLED.into()),
+            },
+        }
+    }
 }
 
 fn chunks(source: Source) -> impl futures::Stream<Item = UploadChunk> + Send + 'static {
-    futures::stream::unfold((source, None, 0), |(source, file, sent)| async move {
+    let mut first = Some(source.first);
+    parts(source.path, source.tell)
+        .map(move |data| UploadChunk { data: data.into(), ..first.take().unwrap_or_default() })
+}
+
+/// The parts of a file, or a single empty one. A file that cannot be read
+/// never ends, as an end would make what was sent a whole file.
+pub(super) fn parts(path: PathBuf, tell: Tell) -> impl futures::Stream<Item = Vec<u8>> + Send + 'static {
+    futures::stream::unfold((path, tell, None, 0), |(path, tell, file, sent)| async move {
         let first = file.is_none();
         let mut part = vec![0; PART];
         let read = async {
             let mut file = match file {
                 Some(file) => file,
-                None => tokio::fs::File::open(&source.path).await?,
+                None => tokio::fs::File::open(&path).await?,
             };
             let size = file.read(&mut part).await?;
             Ok((file, size))
@@ -902,8 +922,7 @@ fn chunks(source: Source) -> impl futures::Stream<Item = UploadChunk> + Send + '
         let (file, size) = match read.await {
             Ok(read) => read,
             Err(error) => {
-                source.tell.send(Err(on_disk(&source.path, error))).ok();
-                // An end here would make it a whole file.
+                tell.send(Err(on_disk(&path, error))).ok();
                 return futures::future::pending().await;
             }
         };
@@ -911,10 +930,9 @@ fn chunks(source: Source) -> impl futures::Stream<Item = UploadChunk> + Send + '
             return None;
         }
         part.truncate(size);
-        let chunk = if first { source.first.clone() } else { UploadChunk::default() };
         let sent = sent + size as u64;
-        source.tell.send(Ok(sent)).ok();
-        Some((UploadChunk { data: part.into(), ..chunk }, (source, Some(file), sent)))
+        tell.send(Ok(sent)).ok();
+        Some((part, (path, tell, Some(file), sent)))
     })
 }
 

@@ -2329,7 +2329,7 @@ async fn documents_can_be_exported_in_the_background(cx: &mut TestAppContext) {
     click(cx, window, "ok").await;
     cx.executor().advance_clock(Duration::from_secs(1));
     click(cx, window, "show-tasks").await;
-    let running = format!("Export {name}.orders to CSV, 0 documents");
+    let running = format!("Export {name}.orders to CSV, Running");
     wait_for_label(cx, window, ("task", 5usize), running.leak()).await;
     // Closing the window would end it.
     assert!(!VisualTestContext::from_window(window, cx).simulate_close());
@@ -4123,9 +4123,19 @@ async fn a_shared_connection_can_be_browsed(cx: &mut TestAppContext) {
     };
     assert_eq!(menu(cx, "1").await, ["Read again"]);
     let items = menu(cx, "1/orders").await;
-    assert_eq!(items, ["Read again", "Copy to", "Import", "Generate"]);
+    assert_eq!(
+        items,
+        ["Read again", "Copy to", "Dump", "Import", "Generate"]
+    );
     let items = menu(cx, "1/orders/Collections/customers").await;
-    let all = ["Export", "Copy to", "Compare with", "Import", "Generate"];
+    let all = [
+        "Export",
+        "Copy to",
+        "Dump",
+        "Compare with",
+        "Import",
+        "Generate",
+    ];
     assert_eq!(items, all);
 
     choose_for(cx, window, "1/orders", "Read again").await;
@@ -4310,12 +4320,14 @@ async fn a_role_decides_what_a_shared_connection_offers(cx: &mut TestAppContext)
         press(cx, window, "escape");
         items
     };
+    // A dump of the whole server has its accounts too.
     let items = menu(cx, "0").await;
-    assert_eq!(items, ["Read again", "New database"]);
+    assert_eq!(items, ["Read again", "Restore", "New database"]);
     let items = menu(cx, "0/orders").await;
     let all = [
         "Read again",
         "Copy to",
+        "Dump",
         "New collection",
         "Import",
         "Generate",
@@ -4328,6 +4340,7 @@ async fn a_role_decides_what_a_shared_connection_offers(cx: &mut TestAppContext)
     let all = [
         "Export",
         "Copy to",
+        "Dump",
         "Compare with",
         "Import",
         "Generate",
@@ -4375,7 +4388,11 @@ async fn a_role_decides_what_a_shared_connection_offers(cx: &mut TestAppContext)
     click(cx, window, "1/orders").await;
     let customers = "1/orders/Collections/customers";
     wait_for(cx, window, customers).await;
-    assert_eq!(menu(cx, "1/orders").await, ["Read again", "Copy to"]);
+    assert_eq!(
+        menu(cx, "1/orders").await,
+        ["Read again", "Copy to", "Dump"]
+    );
+    assert_eq!(menu(cx, "1").await, ["Read again"]);
     click(cx, window, customers).await;
     wait_for(cx, window, "writes-blocked").await;
 }
@@ -4475,4 +4492,99 @@ async fn a_server_is_looked_after_as_far_as_the_role_goes(cx: &mut TestAppContex
     assert!(label(cx, window, "show-operations").is_none());
     assert!(label(cx, window, "show-profiler").is_none());
     assert!(!tree(cx, window).contains(&"Users and roles".to_string()));
+}
+
+#[gpui_kit::test]
+async fn a_server_dumps_and_restores_with_its_own_tools(cx: &mut TestAppContext) {
+    use mqlens_core::server::pb::mqlens::v1 as pb;
+    cx.executor().allow_parking();
+    let env = engine::run(async { Ok(Env::new().await) }).await.unwrap();
+    let roles = |roles: &[&str]| {
+        let roles = roles.iter().map(|role| role.to_string()).collect();
+        env.fake.with(|fake| fake.connections[0].op_classes = roles);
+    };
+    let part = |path: &str| pb::ArtifactChunk {
+        path: path.into(),
+        data: b"orders".to_vec().into(),
+    };
+    env.fake.with(|fake| {
+        fake.max_api_version = 14;
+        fake.artifact = vec![part("orders/customers.bson"), part("orders/new.bson")];
+    });
+    let ended = |state: &str| {
+        env.fake.with(|fake| {
+            fake.task_calls.clear();
+            fake.task_updates = vec![pb::Task {
+                state: state.into(),
+                ..Default::default()
+            }]
+        })
+    };
+    roles(&["read", "write", "ddl"]);
+    let folder = format!("mqlens_desktop_server_dump_{}", std::process::id());
+    let folder = std::env::temp_dir().join(folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let to = folder.join("dump");
+    let window = open_with(cx, &[], vec![env.account.clone()]);
+    click(cx, window, ("server-sign-in", 0usize)).await;
+    fill(cx, window, "server-password", PASSWORD).await;
+    press(cx, window, "enter");
+    click(cx, window, "connect-shared/0/c1").await;
+
+    // No tool is needed here, and accounts are for who may see them.
+    let dump = async |cx: &mut TestAppContext| {
+        choose_for(cx, window, "0/orders", "Dump").await;
+        click(cx, window, ("dump-as", 1usize)).await;
+        fill(cx, window, "dump-path", &to.to_string_lossy()).await;
+        click(cx, window, "start-dump").await;
+    };
+    ended("running");
+    dump(cx).await;
+    wait_for_label(cx, window, "dump-status", "Running").await;
+    assert!(label(cx, window, "tool-missing").is_none());
+    assert!(label(cx, window, "dump-users").is_none());
+    click(cx, window, "show-tasks").await;
+    click(cx, window, ("stop-task", 0usize)).await;
+    cx.wait_for(window, Duration::from_secs(3), |_, _| {
+        env.fake
+            .with(|fake| fake.task_calls == ["cancel:server-dump", "delete:server-dump"])
+    })
+    .await;
+    ended("completed");
+    dump(cx).await;
+    wait_for_label(cx, window, "dump-status", "Dumped by the MQLens Server").await;
+    assert!(to.join("orders/new.bson").is_file());
+
+    choose_for(cx, window, "0", "Restore").await;
+    click(cx, window, "restore-folder").await;
+    let chosen = to.clone();
+    cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    wait_for_label(cx, window, "restore-warning", "1 of them is there already").await;
+    click(cx, window, "start-restore").await;
+    let done = "Restored. The MQLens Server does not tell how many documents";
+    wait_for_label(cx, window, "restore-status", done).await;
+    let (asked, sent) = env.fake.with(|fake| fake.restores.pop()).unwrap();
+    assert_eq!((asked.selections.len(), sent.len()), (2, 2));
+
+    // Accounts in a dump are offered to who may restore them.
+    std::fs::write(to.join("orders/%24admin.system.users.bson"), "ada").unwrap();
+    click(cx, window, "restore-folder").await;
+    let chosen = to.clone();
+    cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    wait_for(cx, window, "restore-warning").await;
+    assert!(label(cx, window, "restore-users").is_none());
+    roles(&["read", "write", "ddl", "admin"]);
+    click(cx, window, "show-connections").await;
+    click(cx, window, "connect-shared/0/c1").await;
+    click(cx, window, "connect-shared/0/c1").await;
+    choose_for(cx, window, "1", "Restore").await;
+    click(cx, window, "restore-folder").await;
+    let chosen = to.clone();
+    cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    wait_for(cx, window, "restore-users").await;
+    choose_for(cx, window, "1", "Dump").await;
+    wait_for_label(cx, window, "dump-status", "Users and roles of the server").await;
+    choose_for(cx, window, "1/orders", "Dump").await;
+    wait_for(cx, window, "dump-users").await;
+    std::fs::remove_dir_all(&folder).unwrap();
 }

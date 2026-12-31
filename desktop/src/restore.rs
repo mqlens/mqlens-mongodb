@@ -72,7 +72,8 @@ impl RestoreView {
     ) -> Self {
         let confirm = cx.new(|cx| InputState::new(window, cx));
         let path = cx.new(|cx| InputState::new(window, cx).placeholder("The path of a dump"));
-        let (tool, tasks) = (cx.new(|cx| Tool::new("mongorestore", cx)), Tasks::all(cx));
+        let tool = cx.new(|cx| Tool::of("mongorestore", &connection, cx));
+        let tasks = Tasks::all(cx);
         let changes = vec![
             cx.observe(&tool, |_, _, cx| cx.notify()),
             cx.observe(&tasks, |this, tasks, cx| {
@@ -323,6 +324,9 @@ impl RestoreView {
                 let done = connection
                     .restore(&tool, &found, &options, true, &tell)
                     .await?;
+                let Some(done) = done else {
+                    return Ok("Restored. The MQLens Server does not tell how many documents, or whether some were refused.".into());
+                };
                 if done.refused == 0 {
                     return Ok(format!("{} restored", documents(done.documents)));
                 }
@@ -443,7 +447,9 @@ impl RestoreView {
                 .on_click(cx.listener(move |this, _, window, cx| this.browse(folder, window, cx)))
         };
         let options = &self.options;
-        let accounts = self.found.as_ref().and_then(|found| {
+        let found = self.found.as_ref();
+        let found = found.filter(|_| self.connection.may_look_into());
+        let accounts = found.and_then(|found| {
             let database = found.databases.iter().find(|one| one.users)?;
             Some(match database.name.as_str() {
                 "admin" => "Users and roles of the whole server".into(),

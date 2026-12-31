@@ -6,6 +6,7 @@ pub mod channel;
 pub mod errors;
 #[cfg(feature = "test-support")]
 pub mod fake;
+pub(crate) mod jobs;
 pub mod pb;
 pub mod session;
 pub mod shared;

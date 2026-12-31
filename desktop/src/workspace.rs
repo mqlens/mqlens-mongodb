@@ -888,15 +888,16 @@ impl Workspace {
         match Node::parse(id) {
             Node::Connection(ix) => menu
                 .item(again)
-                .when(direct, |menu| menu.item(dump))
-                // Dumps and the shell do not go through a server yet.
-                .when(direct && writable, |menu| {
+                // One of the whole server has its accounts too.
+                .when(open.connection.may_look_into(), |menu| menu.item(dump))
+                .when(shapes, |menu| {
                     let restore = cx.listener(move |this: &mut Self, _, window, cx| {
                         this.restore(ix, window, cx)
                     });
                     menu.item(PopupMenuItem::new("Restore").on_click(restore))
-                        .item(shell)
                 })
+                // The shell does not go through a server yet.
+                .when(direct && writable, |menu| menu.item(shell))
                 .when(shapes, |menu| {
                     menu.item(item("New database", What::Collection(None), false))
                 }),
@@ -904,7 +905,7 @@ impl Workspace {
                 let whole = Thing::Database(database.into());
                 menu.item(again)
                     .item(copy)
-                    .when(direct, |menu| menu.item(dump))
+                    .item(dump)
                     .when(direct && writable, |menu| menu.item(shell))
                     .when(shapes, |menu| {
                         let collection = What::Collection(Some(database.into()));
@@ -948,7 +949,7 @@ impl Workspace {
                         this.compare(id.clone(), window, cx)
                     });
                     menu.item(copy)
-                        .when(direct, |menu| menu.item(dump))
+                        .item(dump)
                         .item(PopupMenuItem::new("Compare with").on_click(compare))
                 });
                 let menu = menu.when(writable && group == Some("Collections"), |menu| {
