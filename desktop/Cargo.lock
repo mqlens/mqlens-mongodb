@@ -5785,6 +5785,7 @@ dependencies = [
  "mongodb",
  "mqlens-core",
  "serde_json",
+ "similar",
  "tokio",
 ]
 

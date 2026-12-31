@@ -3,6 +3,7 @@
 
 use crate::change::{ChangeView, Changed, Thing, What};
 use crate::collection::{CollectionView, SaveView};
+use crate::compare::{self, CompareView};
 use crate::copy::{CopyEvent, CopyView, Target};
 use crate::document::{Place, unless_unsaved};
 use crate::engine;
@@ -172,6 +173,7 @@ enum View {
     Monitor(Entity<MonitorView>),
     Import(Entity<ImportView>),
     Copy(Entity<CopyView>),
+    Compare(Entity<CompareView>),
     Tasks,
 }
 
@@ -771,7 +773,14 @@ impl Workspace {
                     menu.item(PopupMenuItem::new("Export").on_click(export))
                 });
                 let copies = matches!(group, Some("Collections" | "Views"));
-                let menu = menu.when(copies, |menu| menu.item(copy));
+                let menu = menu.when(copies, |menu| {
+                    let id = id.clone();
+                    let compare = cx.listener(move |this: &mut Self, _, window, cx| {
+                        this.compare(id.clone(), window, cx)
+                    });
+                    menu.item(copy)
+                        .item(PopupMenuItem::new("Compare with").on_click(compare))
+                });
                 match group.filter(|_| writable) {
                     Some("Collections") => {
                         let thing = Thing::Collection(place, name.clone());
@@ -858,6 +867,52 @@ impl Workspace {
         });
     }
 
+    fn open_connections(&self) -> Vec<Target> {
+        let open = self.saved.iter().enumerate();
+        let open = open.filter_map(|(ix, saved)| match &saved.link {
+            Link::Open(open) => Some(Target {
+                ix,
+                name: saved.row.name.clone(),
+                connection: open.connection.clone(),
+            }),
+            _ => None,
+        });
+        open.collect()
+    }
+
+    /// Compares a collection with another one, on any open connection.
+    fn compare(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx, move |this, window, cx| {
+            let Node::Collection(ix, database, collection) = Node::parse(&id) else {
+                return;
+            };
+            let targets = this.open_connections();
+            let Some(source) = targets.iter().find(|to| to.ix == ix) else {
+                return;
+            };
+            let place = Place {
+                connection: source.connection.clone(),
+                database: database.into(),
+                collection: collection.into(),
+                writable: false,
+                is_view: false,
+            };
+            let view = cx.new(|cx| CompareView::new(place, ix, targets, window, cx));
+            cx.subscribe(&view, |this, _, _: &compare::Closed, cx| {
+                this.showing = None;
+                this.select_shown(cx);
+                cx.notify();
+            })
+            .detach();
+            // It goes with what is compared, and no row has this name.
+            let node = format!("{id}//compare").into();
+            let view = View::Compare(view);
+            this.showing = Some(Showing { node, view });
+            this.select_shown(cx);
+            cx.notify();
+        });
+    }
+
     /// Copies a collection, or a whole database, to an open connection.
     fn copy(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx, move |this, window, cx| {
@@ -866,16 +921,7 @@ impl Workspace {
                 Node::Collection(ix, database, collection) => (ix, database, collection),
                 _ => return,
             };
-            let open = this.saved.iter().enumerate();
-            let open = open.filter_map(|(ix, saved)| match &saved.link {
-                Link::Open(open) => Some(Target {
-                    ix,
-                    name: saved.row.name.clone(),
-                    connection: open.connection.clone(),
-                }),
-                _ => None,
-            });
-            let mut targets: Vec<_> = open.collect();
+            let mut targets = this.open_connections();
             let Some(source) = targets.iter().find(|to| to.ix == ix) else {
                 return;
             };
@@ -927,9 +973,12 @@ impl Workspace {
             View::Collection(view) => view.read(cx).is_unsaved(cx),
             View::Users(view) => view.read(cx).is_changed(cx),
             View::Files(view) => view.read(cx).is_changed(cx),
-            View::Watch(_) | View::Monitor(_) | View::Import(_) | View::Copy(_) | View::Tasks => {
-                false
-            }
+            View::Watch(_)
+            | View::Monitor(_)
+            | View::Import(_)
+            | View::Copy(_)
+            | View::Compare(_)
+            | View::Tasks => false,
         })
     }
 
@@ -1468,6 +1517,7 @@ impl Render for Workspace {
                         View::Monitor(view) => view.clone().into_any_element(),
                         View::Import(view) => view.clone().into_any_element(),
                         View::Copy(view) => view.clone().into_any_element(),
+                        View::Compare(view) => view.clone().into_any_element(),
                         View::Tasks => self.tasks.clone().into_any_element(),
                     })
                     .into_any_element(),

@@ -2547,3 +2547,170 @@ async fn collections_can_be_copied(cx: &mut TestAppContext) {
         })
         .unwrap();
 }
+
+#[gpui_kit::test]
+async fn collections_can_be_compared_and_synced(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_a_desktop_compare_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = runtime
+        .block_on(mongodb::Client::with_uri_str(&uri))
+        .unwrap();
+    let db = client.database(&name);
+    let add = |collection: &str, documents: Vec<Document>| {
+        let work = db.collection(collection);
+        runtime
+            .block_on(async { work.insert_many(documents).await })
+            .unwrap();
+    };
+    let all = |collection: &str| -> Vec<Document> {
+        let work = db.collection::<Document>(collection);
+        runtime.block_on(async {
+            let mut found = work.find(doc! {}).sort(doc! { "_id": 1 }).await.unwrap();
+            let mut all = Vec::new();
+            while found.advance().await.unwrap() {
+                all.push(found.deserialize_current().unwrap());
+            }
+            all
+        })
+    };
+    let same = doc! { "_id": 5, "n": 5 };
+    let new = vec![
+        doc! { "_id": 1, "n": 1 },
+        doc! { "_id": 2, "n": 2, "at": 1 },
+        doc! { "_id": 3, "n": 3 },
+        same.clone(),
+    ];
+    add("orders", new);
+    let old = vec![
+        doc! { "_id": 2, "n": 0, "at": 9 },
+        doc! { "_id": 4, "n": 4 },
+        same.clone(),
+    ];
+    add("orders_old", old);
+
+    // This one asks before many documents are changed.
+    let window = open(cx, &[&uri, &uri, &uri]);
+    click(cx, window, ("connect", 2usize)).await;
+    click(cx, window, format!("2/{name}")).await;
+    let orders = format!("2/{name}/Collections/orders");
+    wait_for(cx, window, orders.clone()).await;
+    choose_for(cx, window, &orders, "Compare with").await;
+    let ours = format!("Source, Server 2, {name}.orders");
+    assert_eq!(label(cx, window, "compare-this").unwrap(), ours);
+    let choose_one = "Choose the collection to compare with.";
+    wait_for_label(cx, window, "compare-status", choose_one).await;
+    let disabled = |cx: &mut TestAppContext, id: &'static str| {
+        look(cx, window, |window| window.find(id).disabled()) == Some(true)
+    };
+    assert!(disabled(cx, "start-compare"));
+    wait_for(cx, window, "compare-collection").await;
+    click(cx, window, "compare-collection").await;
+    choose(cx, window, "orders_old").await;
+    click(cx, window, "start-compare").await;
+    let status = "4 differences, 1 document is the same";
+    wait_for_label(cx, window, "compare-status", status).await;
+    let row = |ix: usize| ("difference", ix);
+    let rows = [
+        "1, Only in source, Whole document",
+        "2, Changed, n, at",
+        "3, Only in source, Whole document",
+        "4, Only in target, Whole document",
+    ];
+    for (ix, expected) in rows.iter().enumerate() {
+        assert_eq!(label(cx, window, row(ix)).unwrap(), *expected);
+    }
+    click(cx, window, ("compare-tab", 1usize)).await;
+    assert_eq!(label(cx, window, row(0)).unwrap(), rows[1]);
+    assert_eq!(label(cx, window, row(1)), None);
+    click(cx, window, row(0)).await;
+    let beside = "2, target and source side by side, 2 lines differ";
+    wait_for_label(cx, window, "compare-documents", beside).await;
+    click(cx, window, ("compare-tab", 0usize)).await;
+    click(cx, window, row(1)).await;
+    press(cx, window, "down");
+    let next = "3, only in source, 4 lines differ";
+    wait_for_label(cx, window, "compare-documents", next).await;
+    fill(cx, window, "compare-find", "4").await;
+    assert_eq!(label(cx, window, row(0)).unwrap(), rows[3]);
+    fill(cx, window, "compare-find", "").await;
+
+    // Other rules make another comparison, which has to be confirmed anew.
+    fill(cx, window, "sync-confirm", "orders_old").await;
+    assert!(!disabled(cx, "start-sync"));
+    click(cx, window, "compare-options").await;
+    fill(cx, window, "compare-ignore", "at").await;
+    let again = "Nothing is written until you sync.";
+    wait_for_label(cx, window, "compare-status", again).await;
+    fill(cx, window, "compare-key", "none").await;
+    click(cx, window, "start-compare").await;
+    wait_for_label(cx, window, "compare-error", "Some documents in").await;
+    fill(cx, window, "compare-key", "_id").await;
+    fill(cx, window, "compare-filter", "{ n: ").await;
+    wait_for_label(cx, window, "compare-error", "Only documents matching.").await;
+    assert!(disabled(cx, "start-compare"));
+    fill(cx, window, "compare-filter", "").await;
+    click(cx, window, "start-compare").await;
+    wait_for_label(cx, window, "compare-status", status).await;
+    assert_eq!(label(cx, window, row(1)).unwrap(), "2, Changed, n");
+
+    // Documents are only deleted when asked to, and the name is typed.
+    let sync = "start-sync";
+    assert_eq!(label(cx, window, sync).unwrap(), "Sync 3 documents");
+    click(cx, window, ("difference-chosen", 0usize)).await;
+    assert_eq!(label(cx, window, "compare-documents"), None);
+    assert_eq!(label(cx, window, sync).unwrap(), "Sync 2 documents");
+    assert!(disabled(cx, sync));
+    click(cx, window, "sync-delete").await;
+    assert_eq!(label(cx, window, sync).unwrap(), "Sync 2, delete 1");
+    fill(cx, window, "sync-confirm", "orders").await;
+    assert!(disabled(cx, sync), "that is the source");
+    fill(cx, window, "sync-confirm", "orders_old").await;
+    click(cx, window, sync).await;
+    let done = "1 document inserted, 1 updated, 1 deleted. Compare again to see what is left.";
+    wait_for_label(cx, window, "compare-status", done).await;
+    let expected = [
+        doc! { "_id": 2, "n": 2, "at": 9 },
+        doc! { "_id": 3, "n": 3 },
+        same.clone(),
+    ];
+    assert_eq!(all("orders_old"), expected);
+    assert!(disabled(cx, sync), "it was done");
+    click(cx, window, "start-compare").await;
+    let status = "1 difference, 3 documents are the same";
+    wait_for_label(cx, window, "compare-status", status).await;
+
+    // The other way around, into a connection that can only be read.
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 1usize)).await;
+    wait_for(cx, window, format!("1/{name}")).await;
+    choose_for(cx, window, &orders, "Compare with").await;
+    wait_for_label(cx, window, "compare-connection", "Connection, Server 1").await;
+    wait_for_label(cx, window, "compare-collection", "Collection, orders").await;
+    click(cx, window, "start-compare").await;
+    let equal = "All 4 documents are the same.";
+    wait_for_label(cx, window, "compare-status", equal).await;
+    click(cx, window, "compare-collection").await;
+    choose(cx, window, "orders_old").await;
+    click(cx, window, "start-compare").await;
+    // Here nothing is ignored.
+    let status = "2 differences, 2 documents are the same";
+    wait_for_label(cx, window, "compare-status", status).await;
+    let fixed = "Server 1 is read-only, so nothing can be written to it.";
+    wait_for_label(cx, window, "sync-note", fixed).await;
+    click(cx, window, "compare-swap").await;
+    let ours = format!("Target, Server 2, {name}.orders");
+    assert_eq!(label(cx, window, "compare-this").unwrap(), ours);
+    click(cx, window, "start-compare").await;
+    wait_for_label(cx, window, "compare-status", status).await;
+    assert_eq!(
+        label(cx, window, row(1)).unwrap(),
+        rows[3].replace("4", "1")
+    );
+    assert_eq!(label(cx, window, "sync-note"), None);
+    click(cx, window, "close-compare").await;
+
+    runtime.block_on(async { db.drop().await }).unwrap();
+}

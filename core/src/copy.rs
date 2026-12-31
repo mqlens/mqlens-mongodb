@@ -66,8 +66,11 @@ const OPTIONS: [&str; 15] = [
 ];
 
 /// Another server's words become part of a command, so only these do.
-fn known(options: Document) -> Document {
-    options.into_iter().filter(|(name, _)| OPTIONS.contains(&name.as_str())).collect()
+fn known(options: Document) -> Result<Document, String> {
+    if options.contains_key("encryptedFields") {
+        return Err("Its fields are encrypted, and a copy would not keep them so.".into());
+    }
+    Ok(options.into_iter().filter(|(name, _)| OPTIONS.contains(&name.as_str())).collect())
 }
 
 /// What came of one collection: its documents, how many indexes were made, and
@@ -281,8 +284,9 @@ impl Connection {
             if what == "a time series" {
                 return Err("MongoDB cannot tell which measurements are there already.".into());
             }
+            known(there.get_document("options").cloned().unwrap_or_default())?;
         }
-        let options = known(here.get_document("options").cloned().unwrap_or_default());
+        let options = known(here.get_document("options").cloned().unwrap_or_default())?;
         let target = to.client.database(to_database);
         if what == "a view" {
             let replaces = there.is_some();
@@ -325,8 +329,10 @@ mod tests {
     #[test]
     fn only_options_of_a_collection_go_along() {
         let told = doc! { "create": "other", "capped": true, "size": 4096, "writeConcern": { "w": 0 }, "$db": "admin" };
-        assert_eq!(known(told), doc! { "capped": true, "size": 4096 });
+        assert_eq!(known(told), Ok(doc! { "capped": true, "size": 4096 }));
         let view = doc! { "viewOn": "c", "pipeline": [], "collMod": "other", "drop": "c" };
-        assert_eq!(known(view), doc! { "viewOn": "c", "pipeline": [] });
+        assert_eq!(known(view), Ok(doc! { "viewOn": "c", "pipeline": [] }));
+        // A copy without this would no longer encrypt what is added to it.
+        assert!(known(doc! { "encryptedFields": { "fields": [] } }).unwrap_err().contains("encrypted"));
     }
 }

@@ -73,6 +73,24 @@ impl InputHighlighter for Shell {
     }
 }
 
+/// The colours of a whole text, each with its place in it.
+pub fn styles(
+    text: &str,
+    style: impl Fn(&str) -> Option<HighlightStyle>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut styles = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        for (token, name) in tokens(line) {
+            if let Some(style) = style(name) {
+                styles.push((start + token.start..start + token.end, style));
+            }
+        }
+        start += line.len();
+    }
+    styles
+}
+
 fn tokens(line: &str) -> Vec<(Range<usize>, &'static str)> {
     let mut tokens = Vec::new();
     let mut at = 0;
