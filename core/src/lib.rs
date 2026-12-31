@@ -28,4 +28,5 @@ pub mod summary;
 pub mod sync;
 pub mod tree;
 pub mod uri;
+pub mod users;
 pub mod vault;
