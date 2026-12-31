@@ -150,18 +150,32 @@ impl Connection {
         let upload = bucket.open_upload_stream(name);
         let upload = if metadata.is_empty() { upload } else { upload.metadata(metadata) };
         let mut upload = upload.await.map_err(failed)?;
+        let id = upload.id().clone();
+        // A task of its own, for a write that is broken off may still reach the
+        // server after what was sent has been taken back. None ends the file.
+        let (give, mut given) = tokio::sync::mpsc::channel::<Option<Vec<u8>>>(1);
+        let store = tokio::spawn(async move {
+            while let Some(part) = given.recv().await {
+                match part {
+                    Some(part) => AsyncWriteExt::write_all(&mut upload, &part).await?,
+                    None => return upload.close().await,
+                }
+            }
+            upload.abort().await.map_err(std::io::Error::other)
+        });
         let mut sent = 0;
-        while size > 0 {
-            AsyncWriteExt::write_all(&mut upload, &part[..size]).await.map_err(|e| failed(e.into()))?;
+        // Until all is given, or it cannot be stored.
+        while size > 0 && give.send(Some(part[..size].to_vec())).await.is_ok() {
             sent += size as u64;
             progress(sent);
             size = file.read(&mut part).await.map_err(|e| on_disk(path, e))?;
         }
-        upload.close().await.map_err(|e| failed(e.into()))?;
+        give.send(None).await.ok();
+        let stored = store.await.map_err(|e| format!("Failed to upload the file: {e}"))?;
+        stored.map_err(|e| failed(e.into()))?;
         if let Some(kind) = guess_content_type(name) {
             // The file is stored, also if this cannot be added.
-            let id = doc! { "_id": upload.id() };
-            files.update_one(id, doc! { "$set": { "contentType": kind } }).await.ok();
+            files.update_one(doc! { "_id": id }, doc! { "$set": { "contentType": kind } }).await.ok();
         }
         Ok(())
     }

@@ -47,7 +47,7 @@ async fn files_are_stored_and_fetched() {
     assert!(berlin.uploaded.ends_with(" UTC"), "{}", berlin.uploaded);
     assert!(berlin.text.contains("store: \"ST-4\"") && berlin.text.contains("chunkSize"), "{}", berlin.text);
     // Found by a part of the name, whatever stands in it.
-    assert_eq!(connection.files(&name, "fs", "LIN (1)").await.unwrap().0, [berlin.clone()]);
+    assert_eq!(connection.files(&name, "fs", "LIN (1)").await.unwrap().0, std::slice::from_ref(&berlin));
     assert!(connection.files(&name, "fs", ".*").await.unwrap().0.is_empty());
 
     // It comes back as it was, over what was there.
@@ -63,29 +63,6 @@ async fn files_are_stored_and_fetched() {
     connection.download(&name, "fs", &berlin, &target, &quiet).await.unwrap_err();
     assert_eq!(std::fs::read(&target).unwrap(), b"mine");
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
-
-    // An upload that is stopped leaves nothing either.
-    let before = chunks.count_documents(doc! {}).await.unwrap();
-    {
-        let stopped = tokio::sync::Notify::new();
-        let tell = |sent| {
-            if sent > 300_000 {
-                stopped.notify_one();
-            }
-        };
-        tokio::select! {
-            biased;
-            _ = stopped.notified() => {}
-            _ = connection.upload(&name, "fs", &source, "never", "", &tell) => panic!("it was done first"),
-        }
-    }
-    for _ in 0..50 {
-        if chunks.count_documents(doc! {}).await.unwrap() == before {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(chunks.count_documents(doc! {}).await.unwrap(), before);
 
     for (named, metadata, why) in [(" ", "", "Type a name."), ("x", "{ a: ", "Line 1")] {
         let refused = connection.upload(&name, "fs", &source, named, metadata, &quiet).await.unwrap_err();
@@ -126,4 +103,36 @@ async fn files_are_stored_and_fetched() {
 
     db.drop().await.unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_that_is_stopped_at_any_moment_leaves_nothing() {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_core_stopped_{}", std::process::id());
+    let db = mongodb::Client::with_uri_str(&uri).await.unwrap().database(&name);
+    let connection = open(&uri, "normal").await;
+    let source = std::env::temp_dir().join(&name);
+    std::fs::write(&source, vec![7; 6_000_000]).unwrap();
+    connection.upload(&name, "fs", &source, "whole", "", &|_| {}).await.unwrap();
+    for turn in 0..150 {
+        let until = std::time::Instant::now() + Duration::from_micros(turn * 200);
+        let stop = async {
+            while std::time::Instant::now() < until {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            _ = stop => {}
+            done = connection.upload(&name, "fs", &source, "x", "", &|_| {}) => done.unwrap(),
+        }
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let chunks = db.collection::<Document>("fs.chunks").distinct("files_id", doc! {}).await.unwrap();
+    let files = db.collection::<Document>("fs.files").distinct("_id", doc! {}).await.unwrap();
+    let left = chunks.iter().filter(|id| !files.contains(id)).count();
+    db.drop().await.unwrap();
+    std::fs::remove_file(&source).unwrap();
+    assert_eq!(left, 0);
 }

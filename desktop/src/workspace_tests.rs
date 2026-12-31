@@ -1536,8 +1536,9 @@ async fn files_can_be_stored_and_fetched(cx: &mut TestAppContext) {
     wait_for_label(cx, window, "files-summary", "Stopped. 1 file").await;
     let chunks = db.collection::<Document>("fs.chunks");
     let left = || runtime.block_on(async { chunks.count_documents(doc! {}).await.unwrap() });
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while left() > 1 && std::time::Instant::now() < deadline {
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    // Not only until it looks right, for a last piece may be on its way.
+    while std::time::Instant::now() < deadline {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(50));
     }
