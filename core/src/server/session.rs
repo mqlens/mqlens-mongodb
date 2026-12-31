@@ -231,6 +231,10 @@ impl Speaking {
         Self { session, version }
     }
 
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
     /// `AccountSession::call`, speaking this version.
     pub async fn call<M, R, F, Fut>(&self, message: M, rpc: F) -> Result<R, String>
     where

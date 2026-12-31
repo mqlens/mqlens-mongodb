@@ -1,8 +1,8 @@
 //! Aggregation pipelines.
 
 use crate::connect::{first_of, page_of, refusal_of, Connection, Page, READ_TIMEOUT};
-use crate::profiles::CONFIRM_MSG;
 use crate::query_text::parse_list;
+use futures::TryStreamExt as _;
 use mongodb::bson::{doc, Bson, Document};
 use mongodb::options::AggregateOptions;
 use std::time::Duration;
@@ -63,10 +63,13 @@ impl Connection {
         if pipeline.writes().is_none() {
             return self.first(database, collection, pipeline.0.clone(), MOST, None).await;
         }
-        let from = self.writable(database, collection)?;
-        if self.asks_for_name() && !confirmed {
-            return Err(CONFIRM_MSG.into());
+        self.may_at_once(confirmed)?;
+        if let Some(shared) = self.shared() {
+            let mut done = shared.aggregate(database, collection, pipeline.0.clone()).await?;
+            while done.try_next().await?.is_some() {}
+            return Ok(Page::new(Vec::new(), false));
         }
+        let from = self.writable(database, collection)?;
         from.aggregate(pipeline.0.clone()).await.map_err(|e| refusal_of("run", "the pipeline", e))?;
         Ok(Page::new(Vec::new(), false))
     }

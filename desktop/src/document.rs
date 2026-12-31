@@ -37,6 +37,13 @@ pub struct Place {
     pub is_view: bool,
 }
 
+impl Place {
+    /// Whether its indexes and rules can be changed.
+    pub fn may_shape(&self) -> bool {
+        self.writable && self.connection.may_shape()
+    }
+}
+
 impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}.{}", self.database, self.collection)

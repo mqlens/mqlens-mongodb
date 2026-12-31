@@ -394,6 +394,8 @@ impl ChangeView {
             ("Capped", "A fixed size that drops the oldest documents."),
         ];
         let about = kinds[self.kind].1;
+        // A server makes only the first.
+        let any = !self.connection.is_shared();
         let kinds = kinds.into_iter().enumerate().map(|(ix, (name, _))| {
             Button::new(("kind", ix))
                 .outline()
@@ -418,8 +420,10 @@ impl ChangeView {
         });
         v_flex()
             .gap(px(12.))
-            .child(h_flex().gap(px(8.)).children(kinds))
-            .child(div().text_color(muted).child(about))
+            .when(any, |this| {
+                this.child(h_flex().gap(px(8.)).children(kinds))
+                    .child(div().text_color(muted).child(about))
+            })
             .when(self.kind == 1, |this| {
                 this.child(field("change-time", "Field with the time", &self.time))
                     .child(field(
@@ -438,11 +442,13 @@ impl ChangeView {
                 this.child(field("change-size", "Size in MB", &self.size))
                     .child(field("change-most", "Most documents", &self.most))
             })
-            .child(field(
-                "change-order",
-                "Text order (collation), or empty to compare by byte. It cannot change later.",
-                &self.order,
-            ))
+            .when(any, |this| {
+                this.child(field(
+                    "change-order",
+                    "Text order (collation), or empty to compare by byte. It cannot change later.",
+                    &self.order,
+                ))
+            })
     }
 }
 

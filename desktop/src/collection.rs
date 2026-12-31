@@ -837,10 +837,7 @@ impl CollectionView {
 
     fn render_writes(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if self.place.connection.is_read_only() {
-            let text = match self.place.connection.is_shared() {
-                true => "Only reading through a server for now",
-                false => "Writes are blocked",
-            };
+            let text = "Writes are blocked";
             return Some(
                 h_flex()
                     .id("writes-blocked")
@@ -879,19 +876,23 @@ impl CollectionView {
                             })
                         }),
                 )
-                // There is no room for it beside a document.
-                .when(self.beside.is_none(), |this| {
-                    this.child(
-                        Button::new("show-import")
-                            .outline()
-                            .small()
-                            .icon(IconName::Upload)
-                            .label("Import")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.show_import(window, cx)),
-                            ),
-                    )
-                })
+                // There is no room for it beside a document, and no way through
+                // a server yet.
+                .when(
+                    self.beside.is_none() && !self.place.connection.is_shared(),
+                    |this| {
+                        this.child(
+                            Button::new("show-import")
+                                .outline()
+                                .small()
+                                .icon(IconName::Upload)
+                                .label("Import")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.show_import(window, cx)),
+                                ),
+                        )
+                    },
+                )
                 .child(
                     Button::new("insert")
                         .outline()

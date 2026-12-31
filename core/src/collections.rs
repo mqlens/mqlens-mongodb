@@ -1,6 +1,7 @@
 //! Making, renaming and dropping collections, views and databases.
 
 use crate::connect::{refusal_of, Connection};
+use crate::edit::SHAPE;
 use crate::monitor::number;
 use crate::pipeline::Pipeline;
 use crate::profiles::CONFIRM_MSG;
@@ -34,7 +35,7 @@ pub(crate) fn own(name: &str) -> String {
 
 impl Connection {
     fn may_make(&self) -> Result<(), String> {
-        self.may_write().map(drop)
+        self.may(SHAPE)
     }
 
     /// Whether a collection, or else the database, may go or go by another name.
@@ -74,6 +75,12 @@ impl Connection {
     pub async fn create_collection(&self, database: &str, name: &str, kind: &Kind, order: &str) -> Result<(), String> {
         self.may_make()?;
         self.is_free(database, name).await?;
+        if let Some(shared) = self.shared() {
+            if !matches!(kind, Kind::Standard) || !order.trim().is_empty() {
+                return Err("An MQLens Server only makes standard collections, without a collation.".into());
+            }
+            return shared.create_collection(database, name).await;
+        }
         let mut command = doc! { "create": name };
         match kind {
             Kind::Standard => {}
@@ -107,6 +114,9 @@ impl Connection {
         if pipeline.writes().is_some() {
             return Err("A view only reads, so its pipeline cannot write.".into());
         }
+        if let Some(shared) = self.shared() {
+            return shared.create_view(database, name, source, pipeline.0).await;
+        }
         let command = doc! { "create": name, "viewOn": source, "pipeline": pipeline.0 };
         self.shape(database, command, "create", "the view").await
     }
@@ -114,6 +124,9 @@ impl Connection {
     pub async fn rename_collection(&self, database: &str, from: &str, to: &str, confirmed: bool) -> Result<(), String> {
         self.may_lose(database, Some(from), confirmed)?;
         named(to)?;
+        if let Some(shared) = self.shared() {
+            return shared.rename_collection(database, from, to).await;
+        }
         self.move_to((database, from), (database, to)).await
     }
 
@@ -140,6 +153,9 @@ impl Connection {
         if !stay.is_empty() {
             let stay = stay.join(", ");
             return Err(format!("MongoDB cannot move views and time series, and this database has {stay}."));
+        }
+        if let Some(shared) = self.shared() {
+            return shared.rename_database(from, to).await;
         }
         held.sort_by(|a, b| a.name.cmp(&b.name));
         for (ix, one) in held.iter().enumerate() {
@@ -168,6 +184,9 @@ impl Connection {
     /// Drops a collection or a view.
     pub async fn drop_collection(&self, database: &str, name: &str, confirmed: bool) -> Result<(), String> {
         self.may_lose(database, Some(name), confirmed)?;
+        if let Some(shared) = self.shared() {
+            return shared.drop_collection(database, name).await;
+        }
         let dropped = self.client()?.database(database).collection::<Document>(name).drop().await;
         dropped.map_err(|e| refusal_of("drop", name, e))
     }
@@ -180,17 +199,24 @@ impl Connection {
 
     pub async fn drop_database(&self, name: &str, confirmed: bool) -> Result<(), String> {
         self.may_lose(name, None, confirmed)?;
+        if let Some(shared) = self.shared() {
+            return shared.drop_database(name).await;
+        }
         self.client()?.database(name).drop().await.map_err(|e| refusal_of("drop", name, e))
     }
 
     /// What a collection, or else the database, holds, in words.
     pub async fn held(&self, database: &str, collection: Option<&str>) -> Result<String, String> {
-        let command = match collection {
-            Some(collection) => doc! { "collStats": collection },
-            None => doc! { "dbStats": 1 },
+        let told = if let Some(shared) = self.shared() {
+            shared.held(database, collection).await?
+        } else {
+            let command = match collection {
+                Some(collection) => doc! { "collStats": collection },
+                None => doc! { "dbStats": 1 },
+            };
+            let told = self.client()?.database(database).run_command(command).await;
+            told.map_err(|e| refusal_of("measure", collection.unwrap_or(database), e))?
         };
-        let told = self.client()?.database(database).run_command(command).await;
-        let told = told.map_err(|e| refusal_of("measure", collection.unwrap_or(database), e))?;
         let many = |field: &str, one: &str, more: &str| match number(&told, field) {
             1. => format!("1 {one}"),
             count => format!("{count} {more}"),

@@ -14,7 +14,7 @@ use mqlens_core::oidc::mock_idp::MockIdp;
 use mqlens_core::oidc::test_support::{browse, oidc_mongod};
 use mqlens_core::profiles::{ConnectionMode, ConnectionProfile};
 use mqlens_core::server::accounts::ServerAccount;
-use mqlens_core::server::fake::{Code, Env, PASSWORD};
+use mqlens_core::server::fake::{Code, Env, FakeWrite, PASSWORD};
 use mqlens_core::settings::AppSettings;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -4130,10 +4130,17 @@ async fn a_shared_connection_can_be_browsed(cx: &mut TestAppContext) {
     click(cx, window, "1/orders/Collections/customers").await;
     click_row(cx, window, "7, Ada").await;
     wait_for(cx, window, "document").await;
-    assert_eq!(
-        label(cx, window, "writes-blocked").unwrap(),
-        "Only reading through a server for now"
-    );
+    // The role allows to write documents, and no more.
+    assert!(label(cx, window, "writes-blocked").is_none());
+    assert!(label(cx, window, "insert").is_some());
+    assert!(label(cx, window, "show-import").is_none());
+    click(cx, window, "show-indexes").await;
+    wait_for(cx, window, "show-documents").await;
+    assert!(label(cx, window, "add-index").is_none());
+    click(cx, window, "show-documents").await;
+    click(cx, window, "show-pipeline").await;
+    wait_for(cx, window, "run-pipeline").await;
+    assert!(label(cx, window, "save-view").is_none());
 
     // It ends with the sign-in.
     click(cx, window, "show-connections").await;
@@ -4186,4 +4193,96 @@ async fn a_shared_connection_is_not_offered_to_compare_with(cx: &mut TestAppCont
     let to = label(cx, window, "compare-connection").unwrap();
     runtime.block_on(async { db.drop().await }).unwrap();
     assert!(to.ends_with("Server 0"), "{to}");
+}
+
+#[gpui_kit::test]
+async fn a_role_decides_what_a_shared_connection_offers(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let env = engine::run(async { Ok(Env::new().await) }).await.unwrap();
+    let roles = |roles: &[&str]| {
+        let roles = roles.iter().map(|role| role.to_string()).collect();
+        env.fake.with(|fake| fake.connections[0].op_classes = roles);
+    };
+    env.fake.with(|fake| {
+        fake.max_api_version = 14;
+        fake.documents = vec![doc! { "_id": 7, "customer": "Ada" }];
+        fake.count_result = 1;
+    });
+    roles(&["read", "write", "ddl"]);
+    let window = open_with(cx, &[], vec![env.account.clone()]);
+    click(cx, window, ("server-sign-in", 0usize)).await;
+    fill(cx, window, "server-password", PASSWORD).await;
+    press(cx, window, "enter");
+    click(cx, window, "connect-shared/0/c1").await;
+    click(cx, window, "0/orders").await;
+    let customers = "0/orders/Collections/customers";
+    wait_for(cx, window, customers).await;
+    let menu = async |cx: &mut TestAppContext, row: &str| {
+        open_menu(cx, window, row).await;
+        let items = look(cx, window, |window| {
+            let items = window.elements().into_iter();
+            let items = items.filter(|e| e.role() == Some(Role::MenuItem));
+            let items: Vec<_> = items
+                .filter_map(|e| e.label().map(str::to_string))
+                .collect();
+            items
+        });
+        press(cx, window, "escape");
+        items
+    };
+    let items = menu(cx, "0").await;
+    assert_eq!(items, ["Read again", "New database"]);
+    let items = menu(cx, "0/orders").await;
+    let all = [
+        "Read again",
+        "New collection",
+        "New view",
+        "Rename",
+        "Drop database",
+    ];
+    assert_eq!(items, all);
+    let items = menu(cx, customers).await;
+    assert_eq!(items, ["Export", "New view", "Rename", "Drop collection"]);
+
+    // A server makes only one kind.
+    choose_for(cx, window, "0/orders", "New collection").await;
+    fill(cx, window, "change-name", "added").await;
+    assert!(label(cx, window, ("kind", 1usize)).is_none());
+    assert!(label(cx, window, "change-order").is_none());
+    click(cx, window, "apply-change").await;
+    wait_until_gone(cx, window, "apply-change").await;
+    let made = env.fake.with(|fake| fake.writes.pop());
+    assert!(
+        matches!(&made, Some(FakeWrite::CreateCollection(made)) if made.collection == "added"),
+        "{made:?}"
+    );
+
+    // One document, from the table to the server.
+    click(cx, window, customers).await;
+    click_row(cx, window, "7, Ada").await;
+    wait_for(cx, window, "document").await;
+    write_in(cx, window, "document", "{ _id: 7, customer: 'Bo' }");
+    click(cx, window, "save").await;
+    wait_for_document(cx, window, None).await;
+    let saved = env.fake.with(|fake| fake.writes.pop());
+    assert!(matches!(&saved, Some(FakeWrite::Update(_))), "{saved:?}");
+
+    // An index can be made and dropped, but not hidden.
+    click(cx, window, "show-indexes").await;
+    click_row(cx, window, "z_1_a_-1").await;
+    wait_for(cx, window, "drop-index").await;
+    assert!(label(cx, window, "add-index").is_some());
+    assert!(label(cx, window, "hide-index").is_none());
+
+    // With another role nothing can be changed.
+    roles(&["read"]);
+    click(cx, window, "show-connections").await;
+    click(cx, window, "connect-shared/0/c1").await;
+    click(cx, window, "connect-shared/0/c1").await;
+    click(cx, window, "1/orders").await;
+    let customers = "1/orders/Collections/customers";
+    wait_for(cx, window, customers).await;
+    assert_eq!(menu(cx, "1/orders").await, ["Read again"]);
+    click(cx, window, customers).await;
+    wait_for(cx, window, "writes-blocked").await;
 }

@@ -1,6 +1,7 @@
 //! The indexes of a collection.
 
 use crate::connect::{refusal_of, Connection};
+use crate::edit::SHAPE;
 use crate::query_text::{parse, to_text};
 use crate::server::pb::mqlens::v1::IndexStat;
 use futures::stream::TryStreamExt;
@@ -275,34 +276,45 @@ impl Connection {
 
     /// Creates an index from its text, and tells its name.
     pub async fn create_index(&self, database: &str, collection: &str, text: &str) -> Result<String, String> {
-        self.writable(database, collection)?;
+        self.may(SHAPE)?;
         let (name, spec) = read_index(text)?;
+        let exists = || "This index already exists.".to_string();
+        if let Some(shared) = self.shared() {
+            // It does not tell afterwards. One like it with other options is refused.
+            let held = shared.indexes(database, collection).await.unwrap_or_default();
+            shared.create_index(database, collection, &spec).await?;
+            let had = held.iter().any(|held| held.get_str("name") == Ok(&name));
+            return if had { Err(exists()) } else { Ok(name) };
+        }
         let command = create_indexes_command(collection, spec, None);
         let done = self.client()?.database(database).run_command(command).await;
         let done = done.map_err(|e| refusal_of("create", "the index", e))?;
         let (before, after) = (done.get("numIndexesBefore"), done.get("numIndexesAfter"));
         if before.is_some() && before == after {
-            return Err("This index already exists.".into());
+            return Err(exists());
         }
         Ok(name)
     }
 
     /// A hidden index is kept up to date, but no query uses it.
     pub async fn hide_index(&self, database: &str, collection: &str, name: &str, hidden: bool) -> Result<(), String> {
-        self.writable(database, collection)?;
+        self.may(SHAPE)?;
         let command = doc! { "collMod": collection, "index": { "name": name, "hidden": hidden } };
         let done = self.client()?.database(database).run_command(command).await;
         done.map(drop).map_err(|e| refusal_of("change", "the index", e))
     }
 
     pub async fn drop_index(&self, database: &str, collection: &str, name: &str) -> Result<(), String> {
-        let writable = self.writable(database, collection)?;
+        self.may(SHAPE)?;
         match name {
             "_id_" => return Err("MongoDB needs the index on _id, so it cannot be dropped.".into()),
             // Every index there is.
             "*" => return Err("One index can be dropped at a time.".into()),
             _ => {}
         }
-        writable.drop_index(name).await.map_err(|e| refusal_of("drop", "the index", e))
+        if let Some(shared) = self.shared() {
+            return shared.drop_index(database, collection, name).await;
+        }
+        self.writable(database, collection)?.drop_index(name).await.map_err(|e| refusal_of("drop", "the index", e))
     }
 }

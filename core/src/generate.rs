@@ -682,7 +682,7 @@ impl Connection {
         seed: u64,
         progress: Progress<'_>,
     ) -> Result<u64, String> {
-        let collection = self.writable_at_once(database, collection, true)?;
+        let collection = self.writable(database, collection)?;
         reject_huge(template)?;
         let (mut rng, now) = (StdRng::seed_from_u64(seed), bson::DateTime::now());
         let mut done = Done::default();

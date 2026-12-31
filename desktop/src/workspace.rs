@@ -847,7 +847,9 @@ impl Workspace {
             return menu;
         };
         let direct = !open.connection.is_shared();
-        let writable = !open.connection.is_read_only();
+        // The rest does not go through a server yet.
+        let writable = direct && !open.connection.is_read_only();
+        let shapes = open.connection.may_shape();
         let item = |name: &'static str, what: What, goes: bool| {
             let node = goes.then(|| id.clone());
             PopupMenuItem::new(name).on_click(cx.listener(move |this, _, window, cx| {
@@ -883,24 +885,29 @@ impl Workspace {
             pipeline: "[\n  { $match: {  } }\n]".into(),
         };
         match Node::parse(id) {
-            Node::Connection(ix) => {
-                menu.item(again)
-                    .when(direct, |menu| menu.item(dump))
-                    .when(writable, |menu| {
-                        let restore = cx.listener(move |this: &mut Self, _, window, cx| {
-                            this.restore(ix, window, cx)
-                        });
-                        menu.item(PopupMenuItem::new("Restore").on_click(restore))
-                            .item(shell)
-                            .item(item("New database", What::Collection(None), false))
-                    })
-            }
+            Node::Connection(ix) => menu
+                .item(again)
+                .when(direct, |menu| menu.item(dump))
+                .when(writable, |menu| {
+                    let restore = cx.listener(move |this: &mut Self, _, window, cx| {
+                        this.restore(ix, window, cx)
+                    });
+                    menu.item(PopupMenuItem::new("Restore").on_click(restore))
+                        .item(shell)
+                })
+                .when(shapes, |menu| {
+                    menu.item(item("New database", What::Collection(None), false))
+                }),
             Node::Database(_, database) => {
                 let whole = Thing::Database(database.into());
                 menu.item(again)
                     .when(direct, |menu| menu.item(copy).item(dump))
-                    .when(writable, |menu| {
+                    .when(writable, |menu| menu.item(shell))
+                    .when(shapes, |menu| {
                         let collection = What::Collection(Some(database.into()));
+                        menu.item(item("New collection", collection, false))
+                    })
+                    .when(writable, |menu| {
                         let add = |generates| {
                             let id = id.clone();
                             cx.listener(move |this: &mut Self, _, window, cx| {
@@ -908,13 +915,13 @@ impl Workspace {
                             })
                         };
                         let (import, generate) = (add(false), add(true));
-                        menu.item(shell)
-                            .item(item("New collection", collection, false))
-                            .item(PopupMenuItem::new("Import").on_click(import))
+                        menu.item(PopupMenuItem::new("Import").on_click(import))
                             .item(PopupMenuItem::new("Generate").on_click(generate))
-                            .item(item("New view", view(database, ""), false))
                     })
-                    .when(writable && !OWN.contains(&database), |menu| {
+                    .when(shapes, |menu| {
+                        menu.item(item("New view", view(database, ""), false))
+                    })
+                    .when(shapes && !OWN.contains(&database), |menu| {
                         menu.separator()
                             .item(item("Rename", What::Rename(whole.clone()), true))
                             .item(item("Drop database", What::Drop(whole), true).danger())
@@ -941,7 +948,7 @@ impl Workspace {
                         .item(dump)
                         .item(PopupMenuItem::new("Compare with").on_click(compare))
                 });
-                match group.filter(|_| writable) {
+                match group.filter(|_| shapes) {
                     Some("Collections") => {
                         let thing = Thing::Collection(place, name.clone());
                         let id = id.clone();
@@ -953,8 +960,11 @@ impl Workspace {
                         let generate = cx.listener(move |this: &mut Self, _, window, cx| {
                             this.open_page(id.clone(), window, cx, CollectionView::show_generate)
                         });
-                        menu.item(PopupMenuItem::new("Import").on_click(import))
-                            .item(PopupMenuItem::new("Generate").on_click(generate))
+                        let add = |menu: PopupMenu| {
+                            menu.item(PopupMenuItem::new("Import").on_click(import))
+                                .item(PopupMenuItem::new("Generate").on_click(generate))
+                        };
+                        menu.when(writable, add)
                             .item(item("New view", view(database, &name), false))
                             .separator()
                             .item(item("Rename", What::Rename(thing.clone()), true))

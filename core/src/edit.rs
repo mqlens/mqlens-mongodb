@@ -4,7 +4,6 @@ use crate::compare::in_order_of;
 use crate::connect::{refusal, Connection, Direct, Find};
 use crate::profiles::{ConnectionMode, CONFIRM_MSG, READ_ONLY_MSG};
 use crate::query_text::{parse, parse_list, to_text};
-use futures::TryStreamExt as _;
 use mongodb::bson::{doc, Bson, Document, RawDocumentBuf};
 use mongodb::options::UpdateModifications;
 use mongodb::Collection;
@@ -56,25 +55,84 @@ impl Opened {
     }
 }
 
+/// The update that makes `old` into `new`, or nothing if they are the same. An
+/// MQLens Server loses the order of the fields in a document sent whole.
+fn changes(old: &Document, new: &Document) -> Result<Document, String> {
+    let kept = |one: &Document, other: &Document| -> Vec<String> {
+        one.keys().filter(|name| other.contains_key(name)).cloned().collect()
+    };
+    if kept(old, new) != kept(new, old) {
+        return Err("An MQLens Server cannot change the order of a document's fields.".into());
+    }
+    // As stored, which also tells number types and the order inside apart.
+    let stored = |value: &Bson| RawDocumentBuf::from_document(&doc! { "": value }).map_err(|e| e.to_string());
+    let (mut set, mut unset) = (Document::new(), Document::new());
+    for (name, value) in new {
+        if old.get(name).map(stored).transpose()? != Some(stored(value)?) {
+            set.insert(name, value);
+        }
+    }
+    for name in old.keys().filter(|name| !new.contains_key(name)) {
+        unset.insert(name, "");
+    }
+    // It would be taken for a path.
+    let odd = |name: &&String| name.is_empty() || name.starts_with('$') || name.contains('.');
+    if let Some(name) = set.keys().chain(unset.keys()).find(odd) {
+        return Err(format!("An MQLens Server cannot change a field with the name \"{name}\"."));
+    }
+    let both = [("$set", set), ("$unset", unset)];
+    Ok(both
+        .into_iter()
+        .filter(|(_, fields)| !fields.is_empty())
+        .map(|(act, fields)| (act.into(), fields.into()))
+        .collect())
+}
+
+/// What an MQLens Server calls the kinds of change that a role allows.
+pub(crate) const WRITE: &str = "write";
+pub(crate) const SHAPE: &str = "ddl";
+
 impl Connection {
-    /// Whether nothing can be written, as the profile asks, or as this app does
-    /// not write through an MQLens Server yet.
+    /// Whether no document can be written, as the profile asks, or as the role
+    /// says that the user has on an MQLens Server.
     pub fn is_read_only(&self) -> bool {
-        self.is_shared() || self.mode == ConnectionMode::ReadOnly
+        self.may(WRITE).is_err()
     }
 
-    /// The way to the server for a change. Every one asks here.
-    pub(crate) fn may_write(&self) -> Result<&Direct, String> {
-        let direct = self.direct()?;
-        if self.is_read_only() {
+    /// Whether collections, views, indexes and rules can be changed.
+    pub fn may_shape(&self) -> bool {
+        self.may(SHAPE).is_ok()
+    }
+
+    /// Every change asks here. `act` is what an MQLens Server calls its kind.
+    pub(crate) fn may(&self, act: &str) -> Result<(), String> {
+        if self.mode == ConnectionMode::ReadOnly {
             return Err(READ_ONLY_MSG.into());
         }
-        Ok(direct)
+        if self.shared().is_some_and(|shared| !shared.allows(act)) {
+            return Err("Your role on this connection does not allow this.".into());
+        }
+        Ok(())
+    }
+
+    /// The way to the server itself for a change.
+    pub(crate) fn may_write(&self) -> Result<&Direct, String> {
+        self.may(WRITE)?;
+        self.direct()
+    }
+
+    /// Whether a change to many documents may go on.
+    pub(crate) fn may_at_once(&self, confirmed: bool) -> Result<(), String> {
+        self.may(WRITE)?;
+        if self.asks_for_name() && !confirmed {
+            return Err(CONFIRM_MSG.into());
+        }
+        Ok(())
     }
 
     /// The collection to write to.
     //
-    // The third mode, a typed confirmation, is for `writable_at_once`.
+    // The third mode, a typed confirmation, is for `may_at_once`.
     pub(crate) fn writable(&self, database: &str, collection: &str) -> Result<Collection<RawDocumentBuf>, String> {
         Ok(self.may_write()?.client.database(database).collection(collection))
     }
@@ -100,9 +158,7 @@ impl Connection {
         )?;
         let this_one = doc! { "_id": { "$eq": id.clone() } };
         let found: Option<RawDocumentBuf> = if let Some(shared) = self.shared() {
-            let all = Document::new();
-            let mut found = shared.find(database, collection, &this_one, &all, &all, 0, Some(1)).await?;
-            let found = found.try_next().await?;
+            let found = shared.find_one(database, collection, &this_one).await?;
             found.map(|found| RawDocumentBuf::from_document(&found)).transpose().map_err(|e| e.to_string())?
         } else {
             let collection = self.client()?.database(database).collection(collection);
@@ -132,7 +188,7 @@ impl Connection {
         opened: &Opened,
         text: &str,
     ) -> Result<(), String> {
-        let writable = self.writable(database, collection)?;
+        self.may(WRITE)?;
         if let Some(why) = &opened.cannot_edit {
             return Err(why.clone());
         }
@@ -140,7 +196,6 @@ impl Connection {
         if edited.get("_id") != Some(&opened.id) {
             return Err("The _id cannot be changed. Insert this as a new document instead.".into());
         }
-        let edited = RawDocumentBuf::from_document(&edited).map_err(|e| e.to_string())?;
         // ponytail: the comparison follows the collection's collation, so on a
         // case-insensitive collection a change of case only goes unnoticed, as
         // does 1 becoming 1.0 anywhere.
@@ -148,13 +203,23 @@ impl Connection {
             "_id": { "$eq": opened.id.clone() },
             "$expr": { "$eq": ["$$ROOT", { "$literal": opened.document.clone() }] },
         };
-        let saved = writable.replace_one(unchanged, edited).await.map_err(|e| refusal("save", e))?;
-        if saved.matched_count > 0 {
-            return Ok(());
-        }
-        let still_there =
-            writable.find_one(doc! { "_id": { "$eq": opened.id.clone() } }).await.map_err(|e| refusal("read", e))?;
-        Err(if still_there.is_some() {
+        let this_one = doc! { "_id": { "$eq": opened.id.clone() } };
+        let still_there = if let Some(shared) = self.shared() {
+            let changes = changes(&opened.document, &edited)?;
+            if changes.is_empty() || shared.update(database, collection, &unchanged, &changes).await? > 0 {
+                return Ok(());
+            }
+            shared.find_one(database, collection, &this_one).await?.is_some()
+        } else {
+            let writable = self.writable(database, collection)?;
+            let edited = RawDocumentBuf::from_document(&edited).map_err(|e| e.to_string())?;
+            let saved = writable.replace_one(unchanged, edited).await.map_err(|e| refusal("save", e))?;
+            if saved.matched_count > 0 {
+                return Ok(());
+            }
+            writable.find_one(this_one).await.map_err(|e| refusal("read", e))?.is_some()
+        };
+        Err(if still_there {
             "Not saved. This document was changed by someone else since you opened it. Open it again to see the current version."
         } else {
             "Not saved. This document was deleted since you opened it."
@@ -168,6 +233,10 @@ impl Connection {
 
     /// Adds `document` and tells its `_id`.
     pub(crate) async fn insert(&self, database: &str, collection: &str, document: Document) -> Result<Bson, String> {
+        if let Some(shared) = self.shared() {
+            self.may(WRITE)?;
+            return shared.insert(database, collection, document).await;
+        }
         let writable = self.writable(database, collection)?;
         let document = RawDocumentBuf::from_document(&document).map_err(|e| e.to_string())?;
         let inserted = writable.insert_one(document).await.map_err(|e| refusal("insert", e))?;
@@ -178,19 +247,6 @@ impl Connection {
     /// name of the collection.
     pub fn asks_for_name(&self) -> bool {
         self.mode == ConnectionMode::ConfirmDestructive
-    }
-
-    pub(crate) fn writable_at_once(
-        &self,
-        database: &str,
-        collection: &str,
-        confirmed: bool,
-    ) -> Result<Collection<RawDocumentBuf>, String> {
-        let writable = self.writable(database, collection)?;
-        if self.asks_for_name() && !confirmed {
-            return Err(CONFIRM_MSG.into());
-        }
-        Ok(writable)
     }
 
     /// How many documents a change to all that `query` finds is about.
@@ -212,8 +268,15 @@ impl Connection {
         update: &str,
         confirmed: bool,
     ) -> Result<u64, String> {
-        let writable = self.writable_at_once(database, collection, confirmed)?;
+        self.may_at_once(confirmed)?;
         let update = read_update(update)?;
+        if let Some(shared) = self.shared() {
+            let UpdateModifications::Document(update) = update else {
+                return Err("An MQLens Server does not take an update that is a list of stages.".into());
+            };
+            return shared.update_many(database, collection, &query.filter, &update).await;
+        }
+        let writable = self.writable(database, collection)?;
         let updated = writable.update_many(query.filter.clone(), update).await.map_err(|e| refusal("update", e))?;
         Ok(updated.modified_count)
     }
@@ -226,18 +289,25 @@ impl Connection {
         query: &Find,
         confirmed: bool,
     ) -> Result<u64, String> {
-        let writable = self.writable_at_once(database, collection, confirmed)?;
+        self.may_at_once(confirmed)?;
+        if let Some(shared) = self.shared() {
+            return shared.delete_many(database, collection, &query.filter).await;
+        }
+        let writable = self.writable(database, collection)?;
         let gone = writable.delete_many(query.filter.clone()).await.map_err(|e| refusal("delete", e))?;
         Ok(gone.deleted_count)
     }
 
     pub async fn delete_document(&self, database: &str, collection: &str, opened: &Opened) -> Result<(), String> {
-        let writable = self.writable(database, collection)?;
-        let gone = writable
-            .delete_one(doc! { "_id": { "$eq": opened.id.clone() } })
-            .await
-            .map_err(|e| refusal("delete", e))?;
-        if gone.deleted_count == 0 {
+        self.may(WRITE)?;
+        let this_one = doc! { "_id": { "$eq": opened.id.clone() } };
+        let gone = if let Some(shared) = self.shared() {
+            shared.delete(database, collection, &this_one).await?
+        } else {
+            let writable = self.writable(database, collection)?;
+            writable.delete_one(this_one).await.map_err(|e| refusal("delete", e))?.deleted_count
+        };
+        if gone == 0 {
             return Err("This document was already deleted.".into());
         }
         Ok(())

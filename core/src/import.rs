@@ -629,7 +629,8 @@ impl Connection {
         confirmed: bool,
         progress: Progress<'_>,
     ) -> Result<Done, String> {
-        let collection = self.writable_at_once(database, collection, confirmed || existing != Existing::Replace)?;
+        self.may_at_once(confirmed || existing != Existing::Replace)?;
+        let collection = self.writable(database, collection)?;
         let import = import.clone();
         let mut reader = spawn_blocking(move || import.open()).await.map_err(unread)??;
         let mut done = Done::default();

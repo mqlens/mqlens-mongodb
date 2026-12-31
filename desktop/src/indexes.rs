@@ -406,7 +406,9 @@ impl IndexesView {
         let unused = unused.and_then(|used| used.since.as_ref());
         // These do their work without a query.
         let unused = unused.filter(|_| !index.works_alone);
-        let can_change = self.place.writable && index.name != "_id_";
+        let can_change = self.place.may_shape() && index.name != "_id_";
+        // A server has no way to.
+        let can_hide = !self.place.connection.is_shared();
         Some(
             panel(cx)
                 .size_full()
@@ -423,7 +425,8 @@ impl IndexesView {
                         .p(px(16.))
                         .gap(px(12.))
                         .children(unused.map(|since| {
-                            let text: SharedString = format!("No query has used this index since {since}. Before you drop it, hide it for a while to check that nothing slows down.").into();
+                            let hide = if can_hide { " Before you drop it, hide it for a while to check that nothing slows down." } else { "" };
+                            let text: SharedString = format!("No query has used this index since {since}.{hide}").into();
                             div()
                                 .id("index-unused")
                                 .role(Role::Status)
@@ -450,13 +453,15 @@ impl IndexesView {
                     )
                     .child(
                         foot()
-                            .child(
-                                Button::new("hide-index")
-                                    .outline()
-                                    .label(if index.hidden { "Show to queries" } else { "Hide from queries" })
-                                    .disabled(writing)
-                                    .on_click(cx.listener(|this, _, window, cx| this.hide(window, cx))),
-                            )
+                            .when(can_hide, |this| {
+                                this.child(
+                                    Button::new("hide-index")
+                                        .outline()
+                                        .label(if index.hidden { "Show to queries" } else { "Hide from queries" })
+                                        .disabled(writing)
+                                        .on_click(cx.listener(|this, _, window, cx| this.hide(window, cx))),
+                                )
+                            })
                             .child(
                                 Button::new("drop-index")
                                     .danger()
@@ -498,7 +503,7 @@ impl Render for IndexesView {
                                         this.change(window, cx, |_, _, cx| cx.emit(Closed))
                                     })),
                             )
-                            .when(self.place.writable, |this| {
+                            .when(self.place.may_shape(), |this| {
                                 this.child(
                                     Button::new("add-index")
                                         .outline()

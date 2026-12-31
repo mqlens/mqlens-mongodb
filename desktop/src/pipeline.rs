@@ -361,7 +361,7 @@ impl PipelineView {
                                     }))
                             }),
                     )
-                    .when(!self.place.connection.is_read_only(), |this| {
+                    .when(self.place.connection.may_shape(), |this| {
                         this.child(
                             Button::new("save-view")
                                 .outline()

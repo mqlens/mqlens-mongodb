@@ -424,7 +424,7 @@ impl SchemaView {
 
     fn render_rules(&self, cx: &Context<Self>) -> AnyElement {
         let working = self.working.is_some();
-        let can_change = self.place.writable && self.rules.is_some();
+        let can_change = self.place.may_shape() && self.rules.is_some();
         let choice = |id: &'static str, name: &'static str, chosen: bool| {
             let said = if chosen {
                 format!("{name}, chosen")

@@ -1,6 +1,7 @@
 //! What fields the documents of a collection have, and the rules they must keep.
 
 use crate::connect::{first_of, page_of, refusal, refusal_of, Connection, READ_TIMEOUT};
+use crate::edit::SHAPE;
 use crate::query_text::{parse, to_text};
 use mongodb::bson::{doc, Bson, Document};
 use serde::{Deserialize, Serialize};
@@ -271,10 +272,14 @@ impl Connection {
 
     /// Replaces the rules. Without text there are none.
     pub async fn set_rules(&self, database: &str, collection: &str, rules: &Rules) -> Result<(), String> {
-        self.writable(database, collection)?;
+        self.may(SHAPE)?;
+        let validator = parse(&rules.text)?;
+        if let Some(shared) = self.shared() {
+            return shared.set_rules(database, collection, validator, &rules.level, &rules.action).await;
+        }
         let command = doc! {
             "collMod": collection,
-            "validator": parse(&rules.text)?,
+            "validator": validator,
             "validationLevel": &rules.level,
             "validationAction": &rules.action,
         };
