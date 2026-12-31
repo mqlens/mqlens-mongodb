@@ -965,64 +965,7 @@ impl McpServer {
     }
 }
 
-/// What the server tells a client about how to work with it.
-///
-/// Each tool already documents itself; what a per-tool description cannot say is
-/// the *order*. Agents that skip discovery invent field names, filter on paths
-/// that do not exist, and get an empty result they then explain away — so this
-/// spells out that the schema and the indexes are readable, and that reading them
-/// first is cheaper than guessing.
-///
-/// Kept factual and short: it is prepended to the client's context on every
-/// session, so it earns its tokens by covering the things a model gets wrong
-/// unprompted — the opt-in connection model, the result caps, relaxed EJSON, and
-/// the confirmation protocol on writes.
-pub const AGENT_INSTRUCTIONS: &str = concat!(
-    "MQLens embedded MCP server: read and query the MongoDB connections the user has explicitly ",
-    "shared with agents.\n\n",
-
-    "WORK IN THIS ORDER. Skipping to a query means guessing field names, and a filter on a field ",
-    "that does not exist returns an empty result rather than an error.\n\n",
-
-    "1. `ping` — confirms the server is reachable and your token is valid.\n",
-    "2. `list_connections` for connections already live; `list_profiles` for profiles you may open. ",
-    "Only profiles the user opted in (Connection Manager -> \"Expose to MCP agents\") appear, and ",
-    "connection strings are never returned. If the profile you need is not listed, say so and ask ",
-    "the user to opt it in — do not look for another route.\n",
-    "3. `connect` with `profile_id` if it is not live yet. It returns {\"connectionId\": ...}; pass that ",
-    "value as `connection_id` to every other tool. Tool arguments are snake_case; only the response ",
-    "key is camelCase.\n",
-    "4. `list_databases`, then `list_collections` — note the type, since a view and a timeseries ",
-    "collection do not accept the same operations.\n",
-    "5. `schema_analysis` before writing any filter. It samples documents and reports per-field ",
-    "types, how many documents actually carry each field, and enum values for low-cardinality ",
-    "fields. Use the field names and types it returns; do not assume `_id`, `createdAt` or ",
-    "`userId` exist because they usually do.\n",
-    "6. `list_indexes` before a query you expect to be large. It reports usage stats, so it also ",
-    "tells you which indexes the workload already relies on.\n",
-    "7. `find` or `aggregate` to run it.\n",
-    "8. `explain` when the result is slow, large, or you are proposing a query the user will keep. ",
-    "It reports executionStats: check whether an index was used rather than asserting that one was.\n\n",
-
-    "RESULTS. Documents come back as relaxed EJSON, so an ObjectId reads as {\"$oid\": \"...\"} and ",
-    "a date as {\"$date\": \"...\"}; filters you send may use the same form. `find` returns at most ",
-    "50 documents or 1MB by default and `limit` itself caps at 200. A non-null `truncated` means ",
-    "you are seeing part of the result: narrow the filter or aggregate server-side instead of ",
-    "paging through it. Never present a truncated sample as a complete answer, and never compute ",
-    "a total by counting the documents you received.\n\n",
-
-    "WRITES. `insert_one`, `update_many`, `delete_many` and `create_index` require ",
-    "`_confirm: true`, and before you send it you must tell the user the exact namespace and what ",
-    "will change, then get their agreement. A connection the user marked read-only rejects writes ",
-    "regardless. `aggregate` refuses $out and $merge. What reaches the user's activity ",
-    "log depends on their settings: writes and shell always, reads only at the higher verbosity ",
-    "levels, and nothing at all when logging is off. Do not tell the user an operation is recorded — ",
-    "you cannot see their settings.\n\n",
-
-    "WHEN SOMETHING IS MISSING. Report what you could not reach and what you would need. Do not ",
-    "substitute a different collection, widen a filter to produce output, or describe a query you ",
-    "did not run as though you had run it."
-);
+pub use mqlens_core::mcp_tools::AGENT_INSTRUCTIONS;
 
 #[tool_handler]
 impl ServerHandler for McpServer {
@@ -2567,7 +2510,7 @@ mod agent_instruction_tests {
         // A write tool the instructions forget to mention is the dangerous
         // direction: the agent meets `_confirm` only as a rejection, having
         // already told the user it was about to write.
-        let tools_src = include_str!("mcp_tools.rs");
+        let tools_src = include_str!("../../core/src/mcp_tools.rs");
         for args in [
             "InsertOneArgs",
             "UpdateManyArgs",
@@ -2595,7 +2538,7 @@ mod agent_instruction_tests {
 
     #[test]
     fn read_tools_are_not_described_as_needing_confirmation() {
-        let tools_src = include_str!("mcp_tools.rs");
+        let tools_src = include_str!("../../core/src/mcp_tools.rs");
         for args in ["FindArgs", "AggregateArgs"] {
             let start = tools_src.find(&format!("pub struct {args} {{")).unwrap();
             let body = &tools_src[start..];
@@ -2609,7 +2552,7 @@ mod agent_instruction_tests {
 
     #[test]
     fn argument_names_in_the_prose_are_the_schema_names() {
-        let tools = include_str!("mcp_tools.rs");
+        let tools = include_str!("../../core/src/mcp_tools.rs");
         assert!(tools.contains("pub profile_id: String"), "ConnectArgs renamed?");
         assert!(tools.contains("pub connection_id: String"), "connection_id renamed?");
         assert!(AGENT_INSTRUCTIONS.contains("`profile_id`"));

@@ -1,6 +1,7 @@
 // A release build is a windowed app; without this Windows opens a console too.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agents;
 mod app;
 #[cfg(test)]
 mod app_tests;

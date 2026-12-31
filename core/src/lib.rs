@@ -27,6 +27,8 @@ pub mod generate;
 pub mod import;
 pub mod indexes;
 pub mod monitor;
+pub mod mcp;
+pub mod mcp_tools;
 pub mod mongotools;
 pub mod oidc;
 pub mod oidc_cache;

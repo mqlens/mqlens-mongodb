@@ -1,6 +1,7 @@
 //! What an unlocked vault opens to: the saved connections, and the databases and
 //! documents of those that are open.
 
+use crate::agents::AgentsView;
 use crate::change::{ChangeView, Changed, Thing, What};
 use crate::collection::{CollectionView, SaveView};
 use crate::compare::{self, CompareView};
@@ -42,6 +43,7 @@ use mqlens_core::collections::OWN;
 use mqlens_core::connect::Connection;
 use mqlens_core::connection_test::{PhaseUpdate, TestPhase, test_saved};
 use mqlens_core::files::buckets;
+use mqlens_core::mcp::Shared;
 use mqlens_core::oidc::{BrowserOpener, OidcError};
 use mqlens_core::profiles::{ConnectionMode, ConnectionProfile};
 use mqlens_core::summary::summarize;
@@ -59,6 +61,7 @@ pub struct Workspace {
     /// What is on show instead of the connection list.
     showing: Option<Showing>,
     tasks: Entity<Tasks>,
+    agents: Entity<AgentsView>,
     /// Tasks that may add a collection or a database, each with the database.
     adding: Vec<(usize, SharedString)>,
     _tree_events: [Subscription; 2],
@@ -153,6 +156,7 @@ fn phase_name(phase: &TestPhase) -> &'static str {
 
 struct Open {
     connection: Arc<Connection>,
+    _shared: Shared,
     /// A company sign-in that runs out needs the browser again.
     _browser: Task<()>,
     databases: Load<Vec<String>>,
@@ -187,6 +191,7 @@ enum View {
     Copy(Entity<CopyView>),
     Compare(Entity<CompareView>),
     Tasks,
+    Agents,
 }
 
 /// What a tree row stands for, written as its id: "0/shop/Collections/orders",
@@ -342,6 +347,7 @@ impl Workspace {
             this.update(cx, |this, cx| this.may_close(window, cx))
                 .unwrap_or(true)
         });
+        let agents = cx.new(|cx| AgentsView::new(profiles.clone(), window, cx));
         Self {
             saved: profiles
                 .into_iter()
@@ -356,6 +362,7 @@ impl Workspace {
             expanded: HashSet::new(),
             showing: None,
             tasks,
+            agents,
             adding: Vec::new(),
             _tree_events: events,
             _tasks: watching,
@@ -463,14 +470,17 @@ impl Workspace {
     }
 
     fn opened(&mut self, ix: usize, opened: Result<Connection, String>, cx: &mut Context<Self>) {
-        let link = &mut self.saved[ix].link;
+        let Saved { link, profile, .. } = &mut self.saved[ix];
         let Link::Opening(opening) = std::mem::replace(link, Link::Closed(None)) else {
             return;
         };
         match opened {
             Ok(connection) => {
+                let connection = Arc::new(connection);
+                let agents = &self.agents.read(cx).agents;
                 *link = Link::Open(Open {
-                    connection: Arc::new(connection),
+                    _shared: agents.share(&profile.id, connection.clone()),
+                    connection,
                     _browser: opening.browser,
                     databases: Load::Failed("".into()),
                     collections: HashMap::new(),
@@ -1160,7 +1170,8 @@ impl Workspace {
             | View::Generate(_)
             | View::Copy(_)
             | View::Compare(_)
-            | View::Tasks => false,
+            | View::Tasks
+            | View::Agents => false,
         })
     }
 
@@ -1325,6 +1336,7 @@ impl Workspace {
                         });
                     })),
             )
+            .child(self.agents_button(cx).mx(px(8.)).mb(px(8.)))
             .child(
                 div().flex_1().min_h_0().px(px(6.)).pb(px(6.)).child(
                     tree(&self.tree, |_, entry, _, _, cx| {
@@ -1391,6 +1403,35 @@ impl Workspace {
             )
     }
 
+    fn agents_button(&self, cx: &Context<Self>) -> Button {
+        Button::new("show-agents")
+            .ghost()
+            .icon(IconName::Plug)
+            .label(match self.agents.read(cx).is_on() {
+                true => "AI agents, on",
+                false => "AI agents",
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.leave(window, cx, |this, _, cx| {
+                    // No row of the tree has this name.
+                    let node = "agents".into();
+                    let view = View::Agents;
+                    this.showing = Some(Showing { node, view });
+                    this.select_shown(cx);
+                    cx.notify();
+                });
+            }))
+    }
+
+    fn has_sidebar(&self, cx: &App) -> bool {
+        let any_open = self
+            .saved
+            .iter()
+            .any(|saved| matches!(saved.link, Link::Open(_)));
+        let agents = matches!(&self.showing, Some(showing) if matches!(showing.view, View::Agents));
+        any_open || agents || self.agents.read(cx).is_on() || !self.tasks.read(cx).is_empty()
+    }
+
     fn render_connections(&self, cx: &Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         panel(cx)
@@ -1401,6 +1442,9 @@ impl Workspace {
                     .child(title("Connections"))
                     .child(div().text_color(muted).child(self.saved.len().to_string()))
                     .child(div().flex_1())
+                    .when(!self.has_sidebar(cx), |bar| {
+                        bar.child(self.agents_button(cx))
+                    })
                     .when(!self.saved.is_empty(), |bar| {
                         bar.child(
                             Button::new("export-connections")
@@ -1717,14 +1761,10 @@ fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoEle
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let any_open = self
-            .saved
-            .iter()
-            .any(|saved| matches!(saved.link, Link::Open(_)));
         h_flex()
             .size_full()
             .gap(px(8.))
-            .when(any_open || !self.tasks.read(cx).is_empty(), |row| {
+            .when(self.has_sidebar(cx), |row| {
                 row.child(self.render_sidebar(cx))
             })
             .child(match &self.showing {
@@ -1747,6 +1787,7 @@ impl Render for Workspace {
                         View::Copy(view) => view.clone().into_any_element(),
                         View::Compare(view) => view.clone().into_any_element(),
                         View::Tasks => self.tasks.clone().into_any_element(),
+                        View::Agents => self.agents.clone().into_any_element(),
                     })
                     .into_any_element(),
                 None => self.render_connections(cx),

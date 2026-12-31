@@ -26,6 +26,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 [dev-dependencies]
 gpui-kit = { version = "1.2.0", features = ["test-support"] }
 mongodb = "3.0.0"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 mqlens-core = { path = "../core", features = ["test-support"] }
 
 # Line tables only: full debug info for GPUI is several gigabytes.

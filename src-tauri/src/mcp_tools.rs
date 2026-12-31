@@ -32,135 +32,14 @@
 use crate::state::{ConnectionEntry, LockExt};
 use crate::write_guard::{guard_writable, stage_is_disallowed, WriteOp};
 use crate::{AppState, CollectionInfo};
-// `rmcp::schemars` re-exports the `schemars` crate (server feature); the
-// `JsonSchema` derive macro's generated code refers to the crate by its bare
-// name (`schemars::...`), so it must be nameable at this module's root, not
-// just its `JsonSchema` trait imported — `rmcp` deliberately doesn't
-// re-export it as `schemars` from its own crate root for this to "just
-// work" without this explicit `use`.
-use rmcp::schemars;
-use rmcp::schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+/// The wording, limits, arguments and results, which MQLens 1.5 shares.
+pub use mqlens_core::mcp_tools::*;
 use std::collections::HashSet;
 use std::path::Path;
-
-/// `connection not found` — the single uniform error for every "this
-/// connection/profile isn't visible to MCP" case (unknown id, live
-/// connection whose profile isn't opted in, disconnect of a
-/// non-session-owned id). Never differs by reason: an agent must not be
-/// able to distinguish "no such connection" from "that connection exists
-/// but its profile opted out" (spec: "Non-opted profiles: uniform 'not
-/// found' — no existence leak").
-const CONNECTION_NOT_FOUND: &str = "connection not found";
-
-/// `profile not found` — `connect`'s uniform error for an unknown or
-/// non-opted-in profile id, same rationale as `CONNECTION_NOT_FOUND`.
-const PROFILE_NOT_FOUND: &str = "profile not found";
-
-/// `connect`'s refusal for an opted-in profile that signs in through the
-/// browser (MONGODB-OIDC, #430). Names the way forward: the user connects in
-/// MQLens, and the agent then finds that connection in `list_connections`.
-const OIDC_LOGIN_REQUIRED: &str = "interactive login required in MQLens: this profile signs in through the browser (MONGODB-OIDC). Ask the user to connect it in MQLens, then use that connection from list_connections.";
-
-/// `find`/`aggregate` output caps (Global Constraints: "result caps default
-/// 50 docs / 1 MB with explicit truncation markers") — the safety net on
-/// what's actually returned to the agent, independent of `find`'s own MQL
-/// `limit` (below), in case individual documents are large.
-pub const CAP_MAX_DOCS: usize = 50;
-pub const CAP_MAX_BYTES: usize = 1_000_000;
-
-/// `find`'s MQL `limit` bounds (plan: "limit 50 (cap 200)") — how many
-/// documents are *requested* from MongoDB, distinct from `CAP_MAX_DOCS`
-/// above (what's returned after capping).
-const DEFAULT_FIND_LIMIT: i64 = 50;
-const MAX_FIND_LIMIT: i64 = 200;
-
-/// `schema_analysis`'s sample-size default (plan: "sample_size default 100
-/// cap 1000") — `analyze_schema_impl` already enforces the cap via
-/// `limits::normalize_schema_sample`; this is just the MCP-layer default
-/// when the arg is omitted.
-const DEFAULT_SCHEMA_SAMPLE: i64 = 100;
-
-// ---------------------------------------------------------------------------
-// Cross-cutting: result capping
-// ---------------------------------------------------------------------------
-
-/// Cap `docs` to at most `max_docs` entries and `max_bytes` total (summed
-/// UTF-8 byte length) — the spec's "result caps ... with explicit
-/// truncation markers". The first document is always kept even if it alone
-/// exceeds `max_bytes`, so a byte-tight cap never turns a non-empty result
-/// into an empty one. Returns the capped documents plus `Some` truncation
-/// note iff anything was actually dropped.
-pub fn cap_results(docs: Vec<String>, max_docs: usize, max_bytes: usize) -> (Vec<String>, Option<String>) {
-    let total = docs.len();
-    let mut out = Vec::new();
-    let mut bytes = 0usize;
-    for doc in docs {
-        if out.len() >= max_docs {
-            break;
-        }
-        let len = doc.len();
-        if !out.is_empty() && bytes + len > max_bytes {
-            break;
-        }
-        bytes += len;
-        out.push(doc);
-    }
-    let truncated = if out.len() < total {
-        Some(format!(
-            "truncated to {} of {} document{} ({} bytes) — narrow the filter or lower `limit`/`sampleSize` to see more",
-            out.len(),
-            total,
-            if total == 1 { "" } else { "s" },
-            bytes
-        ))
-    } else {
-        None
-    };
-    (out, truncated)
-}
-
-/// Re-parse each already-relaxed-EJSON document string back into a
-/// `serde_json::Value` so it can be embedded (unescaped) in a JSON envelope
-/// — see the module doc comment's EJSON note. Failure here would mean an
-/// `_impl` seam produced non-JSON output, which never happens in practice
-/// (every seam builds its strings via `serde_json::to_string`), but the
-/// `Result` keeps this an explicit error instead of a panic.
-fn parse_ejson_docs(docs: Vec<String>) -> Result<Vec<serde_json::Value>, String> {
-    docs.into_iter()
-        .map(|d| serde_json::from_str(&d).map_err(|e| format!("internal error: query result was not valid JSON: {e}")))
-        .collect()
-}
-
-/// `cap_results` + `parse_ejson_docs` composed — the shared tail of `find`/
-/// `aggregate`. Split out (rather than inlined) so the capping-then-parsing
-/// wiring is unit-testable with tiny caps, independent of how much data a
-/// mock/real connection happens to have available (the bundled mock demo
-/// data has far fewer rows than `CAP_MAX_DOCS`, so exercising real
-/// truncation end-to-end through `find_impl` isn't possible without a real
-/// cluster — see this module's tests for the direct coverage instead).
-fn cap_and_parse(docs: Vec<String>, max_docs: usize, max_bytes: usize) -> Result<(Vec<serde_json::Value>, Option<String>), String> {
-    let (capped, truncated) = cap_results(docs, max_docs, max_bytes);
-    Ok((parse_ejson_docs(capped)?, truncated))
-}
 
 // ---------------------------------------------------------------------------
 // Profiles / connections
 // ---------------------------------------------------------------------------
-
-/// `list_profiles` result element — id/name/color only. Deliberately has no
-/// `uri`/`ssh` field at all (not just omitted at the call site): a
-/// connection string can never leave via this struct even if a future edit
-/// forgets to filter it out, matching `ConnectionMeta`/`ConnectionEntry`'s
-/// own "no uri field to leak" guarantee (see `state.rs`).
-#[derive(Serialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ProfileSummary {
-    pub id: String,
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub color_tag: Option<String>,
-}
 
 /// `list_profiles` — every MCP-opted-in profile, id/name/color only.
 pub fn list_profiles_impl(state: &AppState, profiles_path: &Path) -> Result<Vec<ProfileSummary>, String> {
@@ -185,13 +64,6 @@ pub fn list_connections_impl(state: &AppState, profiles_path: &Path) -> Result<V
     let opted_in: HashSet<String> = profiles.into_iter().filter(|p| p.mcp_enabled).map(|p| p.id).collect();
     let all = crate::connection_list_impl(state)?;
     Ok(all.into_iter().filter(|c| opted_in.contains(&c.profile_id)).collect())
-}
-
-/// `connect` tool args.
-#[derive(Deserialize, JsonSchema, Debug, Clone)]
-pub struct ConnectArgs {
-    /// Id of an MCP-opted-in profile, as returned by `list_profiles`.
-    pub profile_id: String,
 }
 
 /// `connect` — opens a real `connect_db` session for an opted-in profile
@@ -268,57 +140,14 @@ pub fn require_mcp_connection(state: &AppState, profiles_path: &Path, connection
 // Metadata
 // ---------------------------------------------------------------------------
 
-/// `list_databases` args.
-#[derive(Deserialize, JsonSchema, Debug, Clone)]
-pub struct ConnectionIdArgs {
-    /// Id returned by `connect` or `list_connections`.
-    pub connection_id: String,
-}
-
 pub async fn list_databases_tool_impl(state: &AppState, profiles_path: &Path, connection_id: &str) -> Result<Vec<String>, String> {
     require_mcp_connection(state, profiles_path, connection_id)?;
     crate::list_databases_impl(state, connection_id).await
 }
 
-/// `list_collections` args.
-#[derive(Deserialize, JsonSchema, Debug, Clone)]
-pub struct DatabaseArgs {
-    pub connection_id: String,
-    pub database: String,
-}
-
 pub async fn list_collections_tool_impl(state: &AppState, profiles_path: &Path, connection_id: &str, database: &str) -> Result<Vec<CollectionInfo>, String> {
     require_mcp_connection(state, profiles_path, connection_id)?;
     crate::list_collections_impl(state, connection_id, database).await
-}
-
-/// `list_indexes`/`schema_analysis` args shape (also reused as the base for
-/// `find`/`aggregate`/`explain`, which add their own fields below).
-#[derive(Deserialize, JsonSchema, Debug, Clone)]
-pub struct CollectionArgs {
-    pub connection_id: String,
-    pub database: String,
-    pub collection: String,
-}
-
-/// One index merged with its usage stats (`list_indexes`). `size_bytes`/
-/// `ops` are `None` for mock connections (no storage engine to report
-/// sizes/usage from) and whenever `$indexStats`/`$collStats` fails on a
-/// real one (views, very old servers) — `index_stats_impl` already degrades
-/// gracefully rather than erroring for those cases.
-#[derive(Serialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct IndexWithStats {
-    pub name: String,
-    pub keys: String,
-    pub unique: bool,
-    pub sparse: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expire_after_seconds: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub size_bytes: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ops: Option<i64>,
 }
 
 pub async fn list_indexes_tool_impl(
@@ -355,65 +184,6 @@ pub async fn list_indexes_tool_impl(
 // find / aggregate / explain / schema_analysis
 // ---------------------------------------------------------------------------
 
-/// `find` args.
-#[derive(Deserialize, JsonSchema, Debug, Clone)]
-pub struct FindArgs {
-    /// Id returned by `connect` or `list_connections`.
-    pub connection_id: String,
-    pub database: String,
-    pub collection: String,
-    /// MQL filter as a JSON object string, e.g. `{"status":"active"}`. Omit for "match all".
-    #[serde(default)]
-    pub filter: Option<String>,
-    /// MQL sort as a JSON object string, e.g. `{"createdAt":-1}`.
-    #[serde(default)]
-    pub sort: Option<String>,
-    /// MQL projection as a JSON object string, e.g. `{"name":1,"_id":0}`.
-    #[serde(default)]
-    pub projection: Option<String>,
-    /// Max documents to fetch from MongoDB. Default 50, hard cap 200. The
-    /// response may be truncated further by the output size cap.
-    #[serde(default)]
-    pub limit: Option<i64>,
-    /// Documents to skip before returning results. Default 0.
-    #[serde(default)]
-    pub skip: Option<i64>,
-    /// Also return a total matching-document count (costs an extra query).
-    #[serde(default)]
-    pub include_count: Option<bool>,
-}
-
-/// `find` result envelope.
-#[derive(Serialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct FindResult {
-    pub documents: Vec<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub count: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub truncated: Option<String>,
-}
-
-/// `""`/whitespace-only -> `"{}"`; anything else passed through as-is —
-/// shared by `find`/`explain`'s optional filter/sort/projection args, all
-/// of which mean "empty object" the same way.
-fn non_empty_or_empty_object(s: Option<String>) -> String {
-    s.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "{}".to_string())
-}
-
-/// Call-log summary for `find` — namespace + filter size, never the filter's
-/// actual contents (same policy `insert_one_summary`/`update_many_summary`/
-/// `delete_many_summary`/`create_index_summary` already follow below; `find`
-/// previously built its summary inline in `mcp.rs` by interpolating the raw
-/// filter JSON text straight into the log, which is exactly the leak those
-/// other summaries are careful to avoid). `filter` is already a JSON object
-/// *string* (or absent, meaning "match all") — unlike the write tools' typed
-/// `serde_json::Value` args, so this measures its byte length directly
-/// rather than via `json_byte_len`.
-pub fn find_summary(database: &str, collection: &str, filter: Option<&str>) -> String {
-    format!("{database}.{collection} find filter_bytes={}", filter.unwrap_or("{}").len())
-}
-
 pub async fn find_impl(state: &AppState, profiles_path: &Path, args: FindArgs) -> Result<FindResult, String> {
     require_mcp_connection(state, profiles_path, &args.connection_id)?;
     let filter = non_empty_or_empty_object(args.filter);
@@ -433,44 +203,6 @@ pub async fn find_impl(state: &AppState, profiles_path: &Path, args: FindArgs) -
     };
 
     Ok(FindResult { documents, count, truncated })
-}
-
-/// Default 50, hard cap 200 (plan: "limit 50 (cap 200)"); a non-positive
-/// request falls back to the default rather than being clamped to 1, same
-/// shape as `limits::normalize_query_limit`. Pulled out as a pure function
-/// so the exact boundary behavior is unit-testable without a connection.
-fn normalize_find_limit(requested: Option<i64>) -> i64 {
-    let requested = requested.unwrap_or(DEFAULT_FIND_LIMIT);
-    if requested <= 0 {
-        DEFAULT_FIND_LIMIT
-    } else {
-        requested.min(MAX_FIND_LIMIT)
-    }
-}
-
-/// `aggregate` args. `pipeline` is a JSON array of stage objects in the
-/// schema (not a pre-serialized string) — schemars gives agents a real
-/// array-of-objects shape to fill in; this module serializes it back to a
-/// string once, for the existing `execute_aggregate_impl(..., pipeline:
-/// &str)` seam.
-#[derive(Deserialize, JsonSchema, Debug, Clone)]
-pub struct AggregateArgs {
-    pub connection_id: String,
-    pub database: String,
-    pub collection: String,
-    /// Aggregation pipeline as an array of stage objects, e.g.
-    /// `[{"$match": {"status": "active"}}, {"$limit": 10}]`. Stages whose
-    /// sole key is `$out` or `$merge` are rejected.
-    pub pipeline: Vec<serde_json::Value>,
-}
-
-/// `aggregate` result envelope.
-#[derive(Serialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct AggregateResult {
-    pub documents: Vec<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub truncated: Option<String>,
 }
 
 // `stage_is_disallowed` moved to `write_guard.rs` (#188 review Fix 1/4) so
@@ -495,21 +227,6 @@ pub async fn aggregate_impl(state: &AppState, profiles_path: &Path, args: Aggreg
     let docs = crate::execute_aggregate_impl(state, &args.connection_id, &args.database, &args.collection, &pipeline_json, false).await?;
     let (documents, truncated) = cap_and_parse(docs, CAP_MAX_DOCS, CAP_MAX_BYTES)?;
     Ok(AggregateResult { documents, truncated })
-}
-
-/// `explain` args — either `find_filter` (find-style explain) or `pipeline`
-/// (aggregate-style explain); `pipeline`, if present, wins.
-#[derive(Deserialize, JsonSchema, Debug, Clone)]
-pub struct ExplainArgs {
-    pub connection_id: String,
-    pub database: String,
-    pub collection: String,
-    /// MQL filter as a JSON object string (find-style explain). Ignored if `pipeline` is set.
-    #[serde(default)]
-    pub find_filter: Option<String>,
-    /// Aggregation pipeline as an array of stage objects (aggregate-style explain).
-    #[serde(default)]
-    pub pipeline: Option<Vec<serde_json::Value>>,
 }
 
 pub async fn explain_impl(state: &AppState, profiles_path: &Path, args: ExplainArgs) -> Result<String, String> {
@@ -537,17 +254,6 @@ pub async fn explain_impl(state: &AppState, profiles_path: &Path, args: ExplainA
     }
 }
 
-/// `schema_analysis` args.
-#[derive(Deserialize, JsonSchema, Debug, Clone)]
-pub struct SchemaAnalysisArgs {
-    pub connection_id: String,
-    pub database: String,
-    pub collection: String,
-    /// Documents to sample. Default 100, hard cap 1000.
-    #[serde(default)]
-    pub sample_size: Option<i64>,
-}
-
 pub async fn schema_analysis_impl(state: &AppState, profiles_path: &Path, args: SchemaAnalysisArgs) -> Result<String, String> {
     require_mcp_connection(state, profiles_path, &args.connection_id)?;
     let sample_size = args.sample_size.unwrap_or(DEFAULT_SCHEMA_SAMPLE);
@@ -560,79 +266,6 @@ pub async fn schema_analysis_impl(state: &AppState, profiles_path: &Path, args: 
 // ---------------------------------------------------------------------------
 // Write tools (#98 Task 5) — insert_one / update_many / delete_many / create_index
 // ---------------------------------------------------------------------------
-
-/// The `_confirm` gate's exact rejection message, identical across every
-/// destructive tool (`insert_one`, `update_many`, `delete_many`,
-/// `create_index`) — an agent can pattern-match on it once rather than per
-/// tool.
-const CONFIRM_REQUIRED: &str = "Destructive operation blocked: call again with _confirm: true after restating exactly what will be modified.";
-
-/// Shared `_confirm` gate for every destructive tool. Every write-tool impl
-/// below calls this *after* `require_mcp_connection` — authorization (does
-/// this connection/profile exist and remain opted in?) must be resolved
-/// before confirmation, so a non-opted connection id always gets the
-/// uniform `CONNECTION_NOT_FOUND` even when `_confirm` is false, never a
-/// hint that the operation would otherwise have proceeded.
-///
-/// `op_desc` names the calling tool for readers of this function and is
-/// asserted non-empty in debug builds; it is deliberately NOT interpolated
-/// into the returned message — every rejection must be byte-for-byte the
-/// same string regardless of which tool or operation triggered it.
-fn require_confirm(confirm: bool, op_desc: &str) -> Result<(), String> {
-    debug_assert!(!op_desc.trim().is_empty(), "op_desc should name the calling tool/operation");
-    if confirm {
-        Ok(())
-    } else {
-        Err(CONFIRM_REQUIRED.to_string())
-    }
-}
-
-/// Byte length of `value` once serialized to JSON — the building block for
-/// call-log summaries that mention *size* without ever including
-/// document/filter contents (spec: "NEVER document/filter contents beyond
-/// the 200-char truncation").
-fn json_byte_len(value: &serde_json::Value) -> usize {
-    serde_json::to_string(value).map(|s| s.len()).unwrap_or(0)
-}
-
-/// Best-effort: embed `s` as parsed JSON if it happens to already be valid
-/// JSON text (every real-connection id string from `insert_document_impl`
-/// is — it's built via `Bson::into_relaxed_extjson().to_string()`), else
-/// fall back to embedding it as a JSON string literal (the mock path's
-/// literal `"mock-inserted-id"` is not itself valid JSON text — it has no
-/// surrounding quotes). Keeps `insert_one`'s result valid JSON either way
-/// without re-implementing `insert_document_impl`'s id-rendering.
-fn embed_json_or_string(s: String) -> serde_json::Value {
-    serde_json::from_str(&s).unwrap_or(serde_json::Value::String(s))
-}
-
-/// `insert_one` args.
-#[derive(Deserialize, JsonSchema, Debug, Clone)]
-pub struct InsertOneArgs {
-    /// Id returned by `connect` or `list_connections`.
-    pub connection_id: String,
-    pub database: String,
-    pub collection: String,
-    /// The document to insert, as a JSON object.
-    pub document: serde_json::Value,
-    /// Must be `true`. Before setting this, restate to the user exactly
-    /// what will be inserted (the namespace and a summary of the document)
-    /// and get their go-ahead — the call is rejected until then.
-    pub _confirm: bool,
-}
-
-/// `insert_one` result envelope.
-#[derive(Serialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct InsertOneResult {
-    pub inserted_id: serde_json::Value,
-}
-
-/// Call-log summary for `insert_one` — namespace + document size, never the
-/// document's actual contents.
-pub fn insert_one_summary(database: &str, collection: &str, document: &serde_json::Value, confirmed: bool) -> String {
-    format!("{database}.{collection} insert_one document_bytes={} confirmed={confirmed}", json_byte_len(document))
-}
 
 pub async fn insert_one_impl(state: &AppState, profiles_path: &Path, args: InsertOneArgs) -> Result<InsertOneResult, String> {
     require_mcp_connection(state, profiles_path, &args.connection_id)?;
@@ -652,39 +285,6 @@ pub async fn insert_one_impl(state: &AppState, profiles_path: &Path, args: Inser
     Ok(InsertOneResult { inserted_id: embed_json_or_string(inserted_id) })
 }
 
-/// `update_many` args.
-#[derive(Deserialize, JsonSchema, Debug, Clone)]
-pub struct UpdateManyArgs {
-    pub connection_id: String,
-    pub database: String,
-    pub collection: String,
-    /// MQL filter selecting documents to update, as a JSON object.
-    pub filter: serde_json::Value,
-    /// Update document using operators (e.g. `{"$set": {"field": "value"}}`).
-    /// Bare replacement documents are rejected.
-    pub update: serde_json::Value,
-    /// Must be `true`; see `insert_one`'s `_confirm` doc.
-    pub _confirm: bool,
-}
-
-/// `update_many` result envelope. `matched_count` isn't available: the
-/// underlying `update_many_impl` seam (`db/documents.rs`) only returns
-/// `modified_count` — this tool consumes that seam verbatim rather than
-/// duplicating the driver call to recover the matched count too.
-#[derive(Serialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateManyResult {
-    pub modified_count: u64,
-}
-
-pub fn update_many_summary(database: &str, collection: &str, filter: &serde_json::Value, update: &serde_json::Value, confirmed: bool) -> String {
-    format!(
-        "{database}.{collection} update_many filter_bytes={} update_bytes={} confirmed={confirmed}",
-        json_byte_len(filter),
-        json_byte_len(update)
-    )
-}
-
 pub async fn update_many_tool_impl(state: &AppState, profiles_path: &Path, args: UpdateManyArgs) -> Result<UpdateManyResult, String> {
     require_mcp_connection(state, profiles_path, &args.connection_id)?;
     // Outer gate (see `insert_one_impl`'s comment for the full rationale).
@@ -701,28 +301,6 @@ pub async fn update_many_tool_impl(state: &AppState, profiles_path: &Path, args:
     Ok(UpdateManyResult { modified_count })
 }
 
-/// `delete_many` args.
-#[derive(Deserialize, JsonSchema, Debug, Clone)]
-pub struct DeleteManyArgs {
-    pub connection_id: String,
-    pub database: String,
-    pub collection: String,
-    /// MQL filter selecting documents to delete, as a JSON object.
-    pub filter: serde_json::Value,
-    /// Must be `true`; see `insert_one`'s `_confirm` doc.
-    pub _confirm: bool,
-}
-
-#[derive(Serialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteManyResult {
-    pub deleted_count: u64,
-}
-
-pub fn delete_many_summary(database: &str, collection: &str, filter: &serde_json::Value, confirmed: bool) -> String {
-    format!("{database}.{collection} delete_many filter_bytes={} confirmed={confirmed}", json_byte_len(filter))
-}
-
 pub async fn delete_many_tool_impl(state: &AppState, profiles_path: &Path, args: DeleteManyArgs) -> Result<DeleteManyResult, String> {
     require_mcp_connection(state, profiles_path, &args.connection_id)?;
     // Outer gate (see `insert_one_impl`'s comment). `delete_many` is
@@ -734,76 +312,6 @@ pub async fn delete_many_tool_impl(state: &AppState, profiles_path: &Path, args:
     let filter_json = serde_json::to_string(&args.filter).map_err(|e| format!("serialize filter: {e}"))?;
     let deleted_count = crate::delete_many_impl(state, &args.connection_id, &args.database, &args.collection, &filter_json, args._confirm).await?;
     Ok(DeleteManyResult { deleted_count })
-}
-
-/// `create_index` args.
-#[derive(Deserialize, JsonSchema, Debug, Clone)]
-pub struct CreateIndexArgs {
-    pub connection_id: String,
-    pub database: String,
-    pub collection: String,
-    /// Index key spec as a JSON object, e.g. `{"email": 1}` or
-    /// `{"a": 1, "b": -1}`.
-    pub keys: serde_json::Value,
-    /// Index name. Defaults to MongoDB's own naming convention (each key's
-    /// `field_direction` joined by `_`, e.g. `email_1`) when omitted.
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub unique: Option<bool>,
-    #[serde(default)]
-    pub sparse: Option<bool>,
-    /// Must be `true`; see `insert_one`'s `_confirm` doc.
-    pub _confirm: bool,
-}
-
-#[derive(Serialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateIndexResult {
-    pub name: String,
-}
-
-pub fn create_index_summary(
-    database: &str,
-    collection: &str,
-    keys: &serde_json::Value,
-    name: Option<&str>,
-    unique: bool,
-    sparse: bool,
-    confirmed: bool,
-) -> String {
-    format!(
-        "{database}.{collection} create_index keys_bytes={} name={} unique={unique} sparse={sparse} confirmed={confirmed}",
-        json_byte_len(keys),
-        name.unwrap_or("<default>")
-    )
-}
-
-/// One key's `dir` rendered the way it'd appear in a MongoDB-style default
-/// index name: numbers print bare (`1`, `-1`), strings print unquoted
-/// (`text`, `2dsphere`), anything else falls back to its JSON rendering.
-fn index_dir_token(dir: &serde_json::Value) -> String {
-    match dir {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Number(n) => n.to_string(),
-        other => other.to_string(),
-    }
-}
-
-/// MongoDB's own default index-name convention: each key's `field_dir`
-/// joined by `_` (e.g. `{"a":1,"b":-1}` -> `"a_1_b_-1"`) — mirrors the
-/// frontend's `defaultIndexName` (`IndexModal.tsx`) closely enough for an
-/// agent-facing default. `keys` must already be a non-empty JSON object;
-/// `create_index_impl` itself would reject anything else once it tries to
-/// convert `keys` to a BSON document, so failing the same way here (before
-/// even reaching the impl) just fails a little earlier when there's no name
-/// to fall back to.
-fn default_index_name(keys: &serde_json::Value) -> Result<String, String> {
-    let obj = keys.as_object().ok_or_else(|| "`keys` must be a JSON object, e.g. {\"field\": 1}".to_string())?;
-    if obj.is_empty() {
-        return Err("`keys` must have at least one field".to_string());
-    }
-    Ok(obj.iter().map(|(field, dir)| format!("{field}_{}", index_dir_token(dir))).collect::<Vec<_>>().join("_"))
 }
 
 pub async fn create_index_tool_impl(state: &AppState, profiles_path: &Path, args: CreateIndexArgs) -> Result<CreateIndexResult, String> {
@@ -823,21 +331,6 @@ pub async fn create_index_tool_impl(state: &AppState, profiles_path: &Path, args
     Ok(CreateIndexResult { name })
 }
 
-// ---------------------------------------------------------------------------
-// Call-log summaries
-// ---------------------------------------------------------------------------
-
-/// Truncate `s` to at most `max` `char`s (never splitting a UTF-8
-/// boundary), appending `…` when truncated — used to keep every
-/// `mcp::log_call` summary within the spec's "≤200 chars".
-pub fn truncate_summary(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
 
 #[cfg(test)]
 mod tests {

@@ -41,6 +41,7 @@ flate2 = "1.1.9"
 sha2 = "0.11.0"
 # See src-tauri/Cargo.toml for why these features.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
+rmcp = { version = "=3.17.0", features = ["server", "transport-streamable-http-server"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
 # RS256 signing for the mock OIDC provider in tests only (#430). Never a
 # runtime dependency: production never mints tokens, it only receives them.

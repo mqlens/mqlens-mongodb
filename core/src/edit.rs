@@ -152,10 +152,15 @@ impl Connection {
     }
 
     pub async fn insert_document(&self, database: &str, collection: &str, text: &str) -> Result<(), String> {
+        self.insert(database, collection, parse(text)?).await.map(|_| ())
+    }
+
+    /// Adds `document` and tells its `_id`.
+    pub(crate) async fn insert(&self, database: &str, collection: &str, document: Document) -> Result<Bson, String> {
         let writable = self.writable(database, collection)?;
-        let document = RawDocumentBuf::from_document(&parse(text)?).map_err(|e| e.to_string())?;
-        writable.insert_one(document).await.map_err(|e| refusal("insert", e))?;
-        Ok(())
+        let document = RawDocumentBuf::from_document(&document).map_err(|e| e.to_string())?;
+        let inserted = writable.insert_one(document).await.map_err(|e| refusal("insert", e))?;
+        Ok(inserted.inserted_id)
     }
 
     /// Whether a change to many documents has to be confirmed by typing the

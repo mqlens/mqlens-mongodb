@@ -34,6 +34,13 @@ pub fn init(settings: Result<AppSettings, String>, cx: &mut App) {
     cx.set_global(Saved(settings.map(Arc::new).map_err(Into::into)));
 }
 
+pub fn saved(cx: &App) -> Result<Arc<AppSettings>, SharedString> {
+    match cx.try_global::<Saved>() {
+        Some(Saved(saved)) => saved.clone(),
+        None => Ok(Arc::default()),
+    }
+}
+
 pub enum AssistantEvent {
     Closed,
     Use { query: Query, run: bool },
@@ -91,8 +98,7 @@ impl AssistantView {
                 this.send(window, cx);
             }
         });
-        let saved = Self::saved(cx).ok();
-        let provider = saved.and_then(|saved| {
+        let provider = saved(cx).ok().and_then(|saved| {
             let mut all = providers(&saved).into_iter();
             all.find(|provider| provider.id == saved.ai_provider)
                 .map(|provider| (provider.id, provider.name.into()))
@@ -110,20 +116,13 @@ impl AssistantView {
         }
     }
 
-    fn saved(cx: &App) -> Result<Arc<AppSettings>, SharedString> {
-        match cx.try_global::<Saved>() {
-            Some(Saved(saved)) => saved.clone(),
-            None => Ok(Arc::default()),
-        }
-    }
-
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         let question = self.question.focus_handle(cx);
         window.focus(&question, cx);
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some((provider, _)), Ok(settings)) = (self.provider.clone(), Self::saved(cx)) else {
+        let (Some((provider, _)), Ok(settings)) = (self.provider.clone(), saved(cx)) else {
             return;
         };
         let asked = self.question.read(cx).value();
@@ -203,7 +202,7 @@ impl AssistantView {
     }
 
     fn render_provider(&self, cx: &Context<Self>) -> impl IntoElement {
-        let offered = Self::saved(cx).map_or_else(|_| Vec::new(), |saved| providers(&saved));
+        let offered = saved(cx).map_or_else(|_| Vec::new(), |saved| providers(&saved));
         let chosen = self.provider.clone();
         let view = cx.weak_entity();
         let name = chosen.as_ref().map(|(_, name)| name.clone());
@@ -327,7 +326,7 @@ impl AssistantView {
 
     /// Who is told what, before anyone is.
     fn note(&self, cx: &App) -> SharedString {
-        match (Self::saved(cx), &self.provider) {
+        match (saved(cx), &self.provider) {
             (Err(error), _) => format!("MQLens could not read the AI settings. {error}").into(),
             (_, Some((_, name))) => {
                 format!("Your question and the names of the fields go to {name}, but no documents.")

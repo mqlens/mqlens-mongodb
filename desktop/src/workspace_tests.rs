@@ -1,5 +1,5 @@
-use crate::assistant;
 use crate::workspace::Workspace;
+use crate::{agents, assistant, engine};
 use gpui_kit::ClipboardItem;
 use gpui_kit::test::{
     ElementSnapshot, TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _,
@@ -27,6 +27,7 @@ fn open(cx: &mut TestAppContext, uris: &[&str]) -> AnyWindowHandle {
             let mode = ["normal", "read_only", "confirm_destructive"][ix.min(2)];
             let json = serde_json::json!({
                 "id": ix.to_string(), "name": format!("Server {ix}"), "uri": uri, "connection_mode": mode,
+                "mcp_enabled": ix == 0,
             });
             serde_json::from_value(json).unwrap()
         })
@@ -3630,4 +3631,226 @@ async fn a_provider_is_chosen_from_those_set_up(cx: &mut TestAppContext) {
     click(cx, window, "new-chat").await;
     let why = "MQLens could not read the AI settings. They are damaged.";
     wait_for_label(cx, window, "assistant-note", why).await;
+}
+
+/// Calls `tool` as an agent would, and gives what it is told.
+async fn call_as_agent(address: String, tool: &str, arguments: serde_json::Value) -> String {
+    let tool = tool.to_string();
+    let said = engine::run(async move {
+        let mut session = None;
+        let mut said = String::new();
+        let hello = serde_json::json!({
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" },
+        });
+        for body in [
+            serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": hello }),
+            serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments } }),
+        ] {
+            let mut post = reqwest::Client::new()
+                .post(&address)
+                .bearer_auth("a-token")
+                .header("Accept", "application/json, text/event-stream")
+                .json(&body);
+            if let Some(session) = &session {
+                post = post.header("mcp-session-id", session);
+            }
+            let answer = post.send().await.map_err(|_| "No answer")?;
+            session = answer.headers().get("mcp-session-id").cloned().or(session);
+            said = answer.text().await.map_err(|e| e.to_string())?;
+        }
+        Ok(said)
+    });
+    let said = said.await.unwrap_or_else(|error| error);
+    let data = said.lines().filter_map(|line| line.strip_prefix("data:"));
+    let mut answer = data.filter_map(|data| serde_json::from_str::<serde_json::Value>(data).ok());
+    let answer = answer.next_back().unwrap_or_default();
+    let text = answer["result"]["content"][0]["text"].as_str();
+    text.map_or(said.clone(), str::to_string)
+}
+
+#[gpui_kit::test]
+async fn agents_can_use_what_is_shared(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_agents_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = runtime.block_on(mongodb::Client::with_uri_str(&uri));
+    let database = client.unwrap().database(&name);
+    let people = database.collection::<mongodb::bson::Document>("people");
+    let count = || {
+        runtime
+            .block_on(async { people.count_documents(doc! {}).await })
+            .unwrap()
+    };
+    let settings = AppSettings {
+        mcp_port: 0,
+        mcp_token: "a-token".into(),
+        ..Default::default()
+    };
+    cx.update(|cx| assistant::init(Ok(settings), cx));
+    let window = open(cx, &[&uri, &uri]);
+
+    click(cx, window, "show-agents").await;
+    wait_for_label(cx, window, "agents-address", "Agents cannot use MQLens.").await;
+    assert_eq!(label(cx, window, "shared-connections").unwrap(), "Server 0");
+    click(cx, window, "agents-on").await;
+    wait_for_label(
+        cx,
+        window,
+        "agents-address",
+        "Agents on this computer connect at",
+    )
+    .await;
+    let address = label(cx, window, "agents-address").unwrap();
+    let address = address.split_once("http").unwrap().1;
+    let address = format!("http{}", address.trim_end_matches('.'));
+    // The token is a secret.
+    let command = label(cx, window, "agents-command").unwrap();
+    assert!(command.starts_with("claude mcp add --transport http mqlens http://127.0.0.1:"));
+    assert!(!command.contains("a-token"), "{command}");
+    click(cx, window, "copy-command").await;
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap();
+    assert!(
+        copied.ends_with("--header \"Authorization: Bearer a-token\""),
+        "{copied}"
+    );
+    click(cx, window, "show-token").await;
+    assert_eq!(label(cx, window, "agents-command"), Some(copied));
+
+    // They see what is open here, if it is shared.
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 0usize)).await;
+    wait_for(cx, window, "0/admin").await;
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 1usize)).await;
+    wait_for(cx, window, "1/admin").await;
+    let listed = call_as_agent(address.clone(), "list_connections", serde_json::json!({})).await;
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(
+        (&listed[0]["name"], &listed[0]["viaMcp"]),
+        (&"Server 0".into(), &false.into())
+    );
+
+    // A write waits for a click, whatever is on show. Enter is no answer.
+    let insert = serde_json::json!({
+        "connection_id": listed[0]["id"], "database": name, "collection": "people",
+        "document": { "_id": 1, "name": "Ada" }, "_confirm": true,
+    });
+    let calling = cx.spawn({
+        let (address, insert) = (address.clone(), insert.clone());
+        async move |_| call_as_agent(address, "insert_one", insert).await
+    });
+    let what = format!("An agent wants to use insert_one on {name}.people, Server 0.");
+    wait_for_label(cx, window, "agent-write", what.leak()).await;
+    press(cx, window, "enter");
+    press(cx, window, "space");
+    assert!(label(cx, window, "agent-write").is_some());
+    assert_eq!(count(), 0);
+    click(cx, window, "refuse-write").await;
+    assert!(
+        calling
+            .await
+            .starts_with("insert_one was refused by the user.")
+    );
+    wait_until_gone(cx, window, "agent-write").await;
+    assert_eq!(count(), 0);
+    let calling = cx.spawn({
+        let (address, insert) = (address.clone(), insert.clone());
+        async move |_| call_as_agent(address, "insert_one", insert).await
+    });
+    click(cx, window, "allow-write").await;
+    assert_eq!(calling.await, "{\"insertedId\":1}");
+    assert_eq!(count(), 1);
+
+    // What they did is told, the last one first.
+    click(cx, window, "show-agents").await;
+    let first = format!("insert_one, Server 0, {name}.people, You allowed it, 1 added");
+    wait_for_label(cx, window, ("agent-call", 0usize), first.leak()).await;
+    assert!(
+        label(cx, window, ("agent-call", 1usize))
+            .unwrap()
+            .ends_with("You refused it")
+    );
+
+    // Another token shuts out who has the old one, and the page stays on.
+    click(cx, window, "new-token").await;
+    click(cx, window, "ok").await;
+    wait_for_label(
+        cx,
+        window,
+        "agents-address",
+        "Agents on this computer connect at",
+    )
+    .await;
+    let newer = label(cx, window, "agents-address").unwrap();
+    let newer = newer
+        .split_once("http")
+        .unwrap()
+        .1
+        .trim_end_matches('.')
+        .to_string();
+    let refused = call_as_agent(format!("http{newer}"), "ping", serde_json::json!({})).await;
+    assert!(
+        refused.contains("missing or invalid bearer token"),
+        "{refused}"
+    );
+    click(cx, window, "agents-on").await;
+    wait_for_label(cx, window, "agents-address", "Agents cannot use MQLens.").await;
+    let refused = call_as_agent(format!("http{newer}"), "ping", serde_json::json!({})).await;
+    assert_eq!(refused, "No answer");
+
+    // A port that cannot be had is said.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    fill(cx, window, "agents-port", &port.to_string()).await;
+    click(cx, window, "agents-on").await;
+    wait_for_label(cx, window, "agents-error", "Port ").await;
+    fill(cx, window, "agents-port", "70000").await;
+    click(cx, window, "agents-on").await;
+    wait_for_label(cx, window, "agents-error", "Type a port from 1 to 65535.").await;
+    runtime.block_on(async { database.drop().await }).unwrap();
+}
+
+#[gpui_kit::test]
+async fn a_question_goes_when_nobody_waits_for_it(cx: &mut TestAppContext) {
+    let window = open(cx, &[]);
+    let (answer, waiting) = tokio::sync::oneshot::channel();
+    let write = mqlens_core::mcp::Write {
+        tool: "delete_many",
+        connection: "Server".into(),
+        namespace: "shop.orders".into(),
+        what: "{ filter: {} }".into(),
+        affects: Some(12),
+        answer,
+    };
+    cx.update_window(window, |_, window, cx| agents::ask(write, window, cx))
+        .unwrap();
+    let what =
+        "An agent wants to use delete_many on shop.orders, Server. It is about 12 documents.";
+    wait_for_label(cx, window, "agent-write", what).await;
+    drop(waiting);
+    wait_until_gone(cx, window, "agent-write").await;
+
+    // Closing it is a no.
+    let (answer, waiting) = tokio::sync::oneshot::channel();
+    let write = mqlens_core::mcp::Write {
+        tool: "delete_many",
+        connection: "Server".into(),
+        namespace: "shop.orders".into(),
+        what: "{ filter: {} }".into(),
+        affects: None,
+        answer,
+    };
+    cx.update_window(window, |_, window, cx| agents::ask(write, window, cx))
+        .unwrap();
+    wait_for(cx, window, "agent-write").await;
+    press(cx, window, "escape");
+    assert_eq!(waiting.await, Ok(false));
 }
