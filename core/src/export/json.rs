@@ -15,7 +15,7 @@ pub fn doc_to_json_string(doc: &Document, mode: JsonMode) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::export::options::JsonMode;
+    use crate::export::options::JsonMode;
     use mongodb::bson::{doc, oid::ObjectId, DateTime};
 
     #[test]

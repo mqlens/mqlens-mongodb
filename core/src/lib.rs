@@ -15,6 +15,7 @@ pub mod connection_test;
 pub mod driver_client;
 pub mod durable;
 pub mod edit;
+pub mod export;
 pub mod files;
 pub mod indexes;
 pub mod monitor;

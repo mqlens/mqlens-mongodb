@@ -58,7 +58,7 @@ pub fn csv_cell_value(doc: &Document, path: &str, opts: &CsvOptions) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::export::options::CsvOptions;
+    use crate::export::options::CsvOptions;
     use mongodb::bson::{doc, DateTime};
 
     fn opts() -> CsvOptions {

@@ -99,6 +99,10 @@ pub fn validate_options(format: &str, options: &ExportOptions) -> Result<(), Str
 /// Resolve a dot-notation path inside a document. Arrays are leaves: a path
 /// segment never indexes into an array (matching the schema analyzer).
 pub fn lookup_path<'a>(doc: &'a Document, path: &str) -> Option<&'a Bson> {
+    // A field's own name may hold a dot.
+    if let Some(value) = doc.get(path) {
+        return Some(value);
+    }
     let mut current = doc;
     let mut segments = path.split('.').peekable();
     while let Some(seg) = segments.next() {
@@ -218,6 +222,10 @@ mod tests {
         assert_eq!(lookup_path(&d, "x").unwrap().as_i32(), Some(1));
         assert!(lookup_path(&d, "a.b.z").is_none());
         assert!(lookup_path(&d, "x.y").is_none()); // scalar mid-path
+        // A name may hold a dot itself.
+        let d = doc! {"a.b": 1, "a": {"c": 2}};
+        assert_eq!(lookup_path(&d, "a.b").unwrap().as_i32(), Some(1));
+        assert_eq!(lookup_path(&d, "a.c").unwrap().as_i32(), Some(2));
     }
 
     #[test]

@@ -97,8 +97,19 @@ fn named(name: &str) -> Result<&str, String> {
     Ok(name)
 }
 
-fn on_disk(path: &Path, error: std::io::Error) -> String {
+pub(crate) fn on_disk(path: &Path, error: std::io::Error) -> String {
     format!("Failed at {}: {error}", path.display())
+}
+
+/// A new file beside `path`, to take its place once it is written.
+pub(crate) fn replacing(path: &Path) -> Result<(tokio::fs::File, tempfile::TempPath), String> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut temporary = tempfile::Builder::new();
+    #[cfg(unix)]
+    temporary.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let folder = path.parent().ok_or("Choose a file to write to.")?;
+    let (file, temporary) = temporary.tempfile_in(folder).map_err(|e| on_disk(path, e))?.into_parts();
+    Ok((tokio::fs::File::from_std(file), temporary))
 }
 
 impl Connection {
@@ -191,13 +202,7 @@ impl Connection {
     ) -> Result<(), String> {
         let failed = |e| refusal_of("download", "the file", e);
         let mut stored = self.bucket(database, bucket).open_download_stream(file.id.clone()).await.map_err(failed)?;
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut temporary = tempfile::Builder::new();
-        #[cfg(unix)]
-        temporary.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-        let folder = path.parent().ok_or("Choose a file to write to.")?;
-        let (target, temporary) = temporary.tempfile_in(folder).map_err(|e| on_disk(path, e))?.into_parts();
-        let mut target = tokio::fs::File::from_std(target);
+        let (mut target, temporary) = replacing(path)?;
         let (mut part, mut fetched) = (vec![0; PART], 0);
         loop {
             let size = AsyncReadExt::read(&mut stored, &mut part).await.map_err(|e| failed(e.into()))?;

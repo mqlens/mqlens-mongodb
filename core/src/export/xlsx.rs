@@ -2,10 +2,9 @@
 //! cell types; sub-documents/arrays serialize as JSON strings. Column widths
 //! are tracked manually so auto-size works without buffering all rows twice.
 
-use super::json::doc_to_json_string;
-use super::options::{lookup_path, JsonMode, XlsxAlign, XlsxOptions};
+use super::options::{lookup_path, XlsxAlign, XlsxOptions};
 use mongodb::bson::{Bson, Document};
-use rust_xlsxwriter::{Format, FormatAlign, Workbook, Worksheet};
+use rust_xlsxwriter::{ExcelDateTime, Format, FormatAlign, Workbook, Worksheet};
 
 const MAX_AUTO_WIDTH: f64 = 60.0;
 
@@ -26,6 +25,36 @@ fn alignment(align: XlsxAlign) -> FormatAlign {
         XlsxAlign::Left => FormatAlign::Left,
         XlsxAlign::Center => FormatAlign::Center,
         XlsxAlign::Right => FormatAlign::Right,
+    }
+}
+
+enum Cell {
+    Text(String),
+    Number(f64),
+    Boolean(bool),
+    Date(ExcelDateTime),
+}
+
+/// Excel's numbers are doubles and its dates begin in 1900, so what would not
+/// come out as stored is text.
+fn cell(value: &Bson) -> Cell {
+    match value {
+        Bson::String(s) => Cell::Text(s.clone()),
+        Bson::Int32(n) => Cell::Number((*n).into()),
+        Bson::Int64(n) if (*n as f64) as i128 == i128::from(*n) => Cell::Number(*n as f64),
+        Bson::Int64(n) => Cell::Text(n.to_string()),
+        Bson::Double(n) => Cell::Number(*n),
+        Bson::Boolean(b) => Cell::Boolean(*b),
+        Bson::ObjectId(oid) => Cell::Text(oid.to_hex()),
+        Bson::DateTime(dt) => {
+            let millis = dt.timestamp_millis();
+            match ExcelDateTime::from_timestamp(millis.div_euclid(1000)) {
+                Ok(date) => Cell::Date(date),
+                Err(_) => Cell::Text(dt.try_to_rfc3339_string().unwrap_or_else(|_| millis.to_string())),
+            }
+        }
+        // Sub-documents, arrays, Decimal128, …: relaxed EJSON.
+        other => Cell::Text(other.clone().into_relaxed_extjson().to_string()),
     }
 }
 
@@ -74,79 +103,27 @@ impl XlsxSink {
 
     pub fn write_row(&mut self, doc: &Document) -> Result<(), String> {
         let row = self.next_row;
-        let mut width_updates: Vec<(usize, usize)> = Vec::with_capacity(self.columns.len());
-        {
-            let ws = self
-                .workbook
-                .worksheet_from_index(0)
-                .map_err(|e| format!("Excel write error: {}", e))?;
-            for (idx, path) in self.columns.iter().enumerate() {
-                let col = idx as u16;
-                let mut width = 0usize;
-                let err = |e| format!("Excel write error: {}", e);
-                match lookup_path(doc, path) {
-                    None | Some(Bson::Null) => {}
-                    Some(Bson::String(s)) => {
-                        width = s.chars().count();
-                        ws.write_string_with_format(row, col, s, &self.cell_format)
-                            .map_err(err)?;
+        let ws = self
+            .workbook
+            .worksheet_from_index(0)
+            .map_err(|e| format!("Excel write error: {}", e))?;
+        for (idx, path) in self.columns.iter().enumerate() {
+            let col = idx as u16;
+            let (cells, dates) = (&self.cell_format, &self.date_format);
+            let (width, written) = match lookup_path(doc, path) {
+                None | Some(Bson::Null) => continue,
+                Some(value) => match cell(value) {
+                    Cell::Text(s) => {
+                        let written = ws.write_string_with_format(row, col, &s, cells);
+                        (s.chars().count(), written)
                     }
-                    Some(Bson::Int32(n)) => {
-                        width = n.to_string().len();
-                        ws.write_number_with_format(row, col, *n as f64, &self.cell_format)
-                            .map_err(err)?;
-                    }
-                    Some(Bson::Int64(n)) => {
-                        width = n.to_string().len();
-                        ws.write_number_with_format(row, col, *n as f64, &self.cell_format)
-                            .map_err(err)?;
-                    }
-                    Some(Bson::Double(n)) => {
-                        width = n.to_string().len();
-                        ws.write_number_with_format(row, col, *n, &self.cell_format)
-                            .map_err(err)?;
-                    }
-                    Some(Bson::Boolean(b)) => {
-                        width = 5;
-                        ws.write_boolean_with_format(row, col, *b, &self.cell_format)
-                            .map_err(err)?;
-                    }
-                    Some(Bson::DateTime(dt)) => {
-                        width = 19;
-                        let excel_dt = rust_xlsxwriter::ExcelDateTime::from_timestamp(
-                            dt.timestamp_millis().div_euclid(1000),
-                        )
-                        .map_err(|e| format!("Excel date error: {}", e))?;
-                        ws.write_datetime_with_format(row, col, &excel_dt, &self.date_format)
-                            .map_err(err)?;
-                    }
-                    Some(Bson::ObjectId(oid)) => {
-                        let hex = oid.to_hex();
-                        width = hex.len();
-                        ws.write_string_with_format(row, col, &hex, &self.cell_format)
-                            .map_err(err)?;
-                    }
-                    Some(Bson::Document(sub)) => {
-                        let s = doc_to_json_string(sub, JsonMode::Relaxed)?;
-                        width = s.chars().count();
-                        ws.write_string_with_format(row, col, &s, &self.cell_format)
-                            .map_err(err)?;
-                    }
-                    Some(other) => {
-                        let value = other.clone().into_relaxed_extjson();
-                        let s = serde_json::to_string(&value).unwrap_or_default();
-                        width = s.chars().count();
-                        ws.write_string_with_format(row, col, &s, &self.cell_format)
-                            .map_err(err)?;
-                    }
-                }
-                width_updates.push((idx, width));
-            }
-        }
-        for (idx, width) in width_updates {
-            if width > self.widths[idx] {
-                self.widths[idx] = width;
-            }
+                    Cell::Number(n) => (n.to_string().len(), ws.write_number_with_format(row, col, n, cells)),
+                    Cell::Boolean(b) => (5, ws.write_boolean_with_format(row, col, b, cells)),
+                    Cell::Date(date) => (19, ws.write_datetime_with_format(row, col, &date, dates)),
+                },
+            };
+            written.map_err(|e| format!("Excel write error: {}", e))?;
+            self.widths[idx] = self.widths[idx].max(width);
         }
         self.next_row = row + 1;
         Ok(())
@@ -171,8 +148,21 @@ impl XlsxSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::export::options::XlsxOptions;
+    use crate::export::options::XlsxOptions;
     use mongodb::bson::{doc, DateTime};
+
+    #[test]
+    fn what_excel_cannot_hold_is_written_as_text() {
+        let long_ago = Bson::DateTime(DateTime::parse_rfc3339_str("0001-01-01T00:00:00Z").unwrap());
+        let text = |value: Bson| match cell(&value) {
+            Cell::Text(text) => Some(text),
+            _ => None,
+        };
+        assert_eq!(text(Bson::Int64(9_007_199_254_740_993)).as_deref(), Some("9007199254740993"));
+        assert_eq!(text(long_ago).as_deref(), Some("0001-01-01T00:00:00Z"));
+        assert_eq!(text(Bson::Int64(-5)), None);
+        assert_eq!(text(Bson::DateTime(DateTime::from_millis(0))), None);
+    }
 
     #[test]
     fn writes_a_valid_xlsx_file_with_rows() {

@@ -9,10 +9,7 @@
 //! writer ([`write_docs`]) once their documents are adapted into a
 //! `Stream<Item = Result<Document, String>>`.
 
-pub mod options;
-pub mod json;
-pub mod csv;
-pub mod xlsx;
+pub use mqlens_core::export::{csv, json, options, xlsx};
 
 use options::ExportOptions;
 

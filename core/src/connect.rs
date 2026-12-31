@@ -226,7 +226,7 @@ fn why_not(error: &Error, hosts: &str) -> String {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Find {
     pub(crate) filter: Document,
-    sort: Document,
+    pub(crate) sort: Document,
     pub(crate) fields: Document,
 }
 

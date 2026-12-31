@@ -16,6 +16,8 @@ test-support = ["dep:jsonwebtoken", "dep:rsa", "dep:rustls", "dep:tiny_http", "d
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+csv = "1"
+rust_xlsxwriter = "0.106.0"
 uuid = { version = "1", features = ["v4", "serde"] }
 argon2 = "0.6"
 aes-gcm = "0.11"
