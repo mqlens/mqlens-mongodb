@@ -4,6 +4,7 @@
 use crate::connect::{Connection, Page};
 use crate::oidc_login::uri_requests_oidc;
 use crate::profiles::READ_ONLY_MSG;
+use crate::share::{self, Share};
 use crate::uri::normalize_mongodb_uri_options;
 use mongodb::bson::Document;
 use serde::Deserialize;
@@ -61,9 +62,7 @@ impl Connection {
         let uri = normalize_mongodb_uri_options(&self.uri);
         let mut command = Command::new(program);
         command.arg("--quiet");
-        // A company sign-in goes by the options it starts with, and its address
-        // has no password. Any other could be read off the command line.
-        let company = uri_requests_oidc(&uri);
+        let company = on_command_line(&uri)?;
         if !company {
             command.arg("--nodb");
         } else {
@@ -209,6 +208,20 @@ fn text(line: &[u8]) -> String {
     String::from_utf8_lossy(line).replace('\r', "")
 }
 
+/// Whether mongosh is to start with `uri`, where other programs can read it.
+fn on_command_line(uri: &str) -> Result<bool, String> {
+    // Only a company sign-in goes by the options it starts with.
+    if !uri_requests_oidc(uri) {
+        return Ok(false);
+    }
+    if share::one(uri, Share { passwords: false, settings: true }).as_deref() != Ok(uri) {
+        return Err("The shell can't use this connection: mongosh takes a company sign-in on its command line, \
+                    where other programs could read the password that this connection string has."
+            .into());
+    }
+    Ok(true)
+}
+
 /// A file only this user can read, gone with this value.
 fn staged(script: &str) -> Result<tempfile::TempPath, String> {
     let file = tempfile::Builder::new().prefix("mqlens-shell-").suffix(".js").tempfile();
@@ -224,4 +237,21 @@ fn path_of(path: &Path) -> String {
 /// As JavaScript, on one line: these two end one there but not in JSON.
 fn quoted(text: &str) -> String {
     serde_json::Value::from(text).to_string().replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_company_sign_in_puts_no_password_on_the_command_line() {
+        let uri = "mongodb://ada@db.test/?authMechanism=MONGODB-OIDC&authSource=%24external&tls=true";
+        assert_eq!(on_command_line(uri), Ok(true));
+        assert_eq!(on_command_line("mongodb://ada:pw@db.test/?tls=true"), Ok(false));
+        for secret in ["tlsCertificateKeyFilePassword=pw", "PROXYPASSWORD=pw", "%70roxyPassword=pw"] {
+            let error = on_command_line(&format!("{uri}&{secret}")).unwrap_err();
+            assert!(!error.contains("pw"), "{error}");
+        }
+        assert!(on_command_line(&uri.replace("ada@", "ada:pw@")).is_err());
+    }
 }
