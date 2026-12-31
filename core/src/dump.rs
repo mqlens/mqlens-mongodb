@@ -252,6 +252,16 @@ fn restore_args(found: &Found, options: &Restore) -> Result<Vec<String>, String>
         if pick.to.0.trim().is_empty() || pick.to.1.trim().is_empty() {
             return Err(format!("{} needs a name.", pick.from.1));
         }
+        // A dump may come from anyone. The tool splits at the first point and
+        // reads patterns, so such a name would mean something else to it.
+        for (database, name) in [&pick.from, &pick.to] {
+            if database.is_empty() || database.contains(['.', '*', '/', '\\', '"', '$', ' ', '\0']) {
+                return Err(format!("“{database}” cannot be the name of a database."));
+            }
+            if database == "admin" && name.starts_with("system.") {
+                return Err("Users and roles are restored with their own option.".into());
+            }
+        }
         if !targets.insert(&pick.to) {
             return Err(format!("Two of them would be restored as {}.{}.", pick.to.0, pick.to.1));
         }
@@ -477,6 +487,26 @@ const NO_SIGN_IN: &str = "MongoDB's tools cannot sign in through the browser. Us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dump_cannot_reach_for_more_than_was_picked() {
+        let refused = |from: (&str, &str), to: (&str, &str)| {
+            let own = |(database, name): (&str, &str)| (database.to_string(), name.to_string());
+            let items = vec![Item { name: from.1.into(), kind: Kind::Collection }];
+            let database = Database { name: from.0.into(), items, users: false };
+            let found = Found { path: "all".into(), archive: true, gzip: false, databases: vec![database] };
+            let picks = vec![Pick { from: own(from), to: own(to) }];
+            restore_args(&found, &Restore { picks, ..Restore::default() }).is_err()
+        };
+        assert!(!refused(("shop", "a.b*"), ("shop_2", "a.b*")));
+        assert!(!refused(("admin", "mine"), ("admin", "mine")));
+        for name in ["*", "admin.system", r"a\b", "a/b", "a b", "a\"b", "$a", "a\0b", "", ".."] {
+            assert!(refused((name, "users"), ("shop", "users")), "from {name:?}");
+            assert!(refused(("shop", "users"), (name, "users")), "to {name:?}");
+        }
+        // Accounts only come back when they are asked for.
+        assert!(refused(("shop", "system.users"), ("admin", "system.users")));
+    }
 
     #[test]
     fn the_reason_has_no_password_and_no_other_lines() {
