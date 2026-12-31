@@ -24,9 +24,11 @@ const CELL_CHARS: usize = 200;
 /// Has to be used inside a tokio runtime, but can be dropped anywhere.
 pub struct Connection {
     pub(crate) client: mongodb::Client,
+    /// Where it is, with the password, for tools that connect themselves.
+    pub(crate) uri: String,
     _sign_in: SignIn,
     /// Closes with the connection.
-    _tunnel: Option<SshTunnel>,
+    pub(crate) _tunnel: Option<SshTunnel>,
     pub(crate) mode: ConnectionMode,
 }
 
@@ -71,7 +73,8 @@ impl Connection {
             tunnel = Some(opened);
         }
 
-        let mut options = ClientOptions::parse(normalize_mongodb_uri_options(&uri))
+        let uri = normalize_mongodb_uri_options(&uri);
+        let mut options = ClientOptions::parse(&uri)
             .await
             .map_err(|e| {
                 let said = format!("Failed to parse connection URI: {e}");
@@ -89,7 +92,7 @@ impl Connection {
                 Some(key) => key.to_string(),
                 None => why_not(&e, &summarize(profile).hosts),
             })?;
-        Ok(Self { client, _sign_in: sign_in, _tunnel: tunnel, mode: profile.connection_mode })
+        Ok(Self { client, uri, _sign_in: sign_in, _tunnel: tunnel, mode: profile.connection_mode })
     }
 
     pub async fn databases(&self) -> Result<Vec<String>, String> {

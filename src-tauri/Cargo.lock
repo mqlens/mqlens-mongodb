@@ -3672,6 +3672,7 @@ dependencies = [
  "csv",
  "dirs",
  "fake",
+ "flate2",
  "futures",
  "jsonwebtoken",
  "mongodb",

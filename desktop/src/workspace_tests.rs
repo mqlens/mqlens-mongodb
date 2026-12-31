@@ -2099,7 +2099,7 @@ async fn collections_and_databases_can_be_made_renamed_and_dropped(cx: &mut Test
         let names = items.iter().filter_map(|item| item.label());
         names.map(str::to_string).collect::<Vec<_>>()
     });
-    assert_eq!(items, ["Read again", "Copy to"]);
+    assert_eq!(items, ["Read again", "Copy to", "Dump"]);
     press(cx, window, "escape");
 
     // A careful one asks for the name.
@@ -2972,4 +2972,182 @@ async fn documents_can_be_generated(cx: &mut TestAppContext) {
     assert_eq!(count("people", named), 100);
     wait_for(cx, window, format!("{database}/Collections/people")).await;
     runtime.block_on(async { db.drop().await.unwrap() });
+}
+
+#[gpui_kit::test]
+async fn databases_can_be_dumped_and_restored(cx: &mut TestAppContext) {
+    let uri = std::env::var("MQLENS_TEST_MONGO_URI");
+    let (Ok(uri), Ok(tools)) = (uri, std::env::var("MQLENS_TEST_TOOLS")) else {
+        return;
+    };
+    let name = format!("mqlens_desktop_dump_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let db = mongodb::Client::with_uri_str(&uri)
+            .await
+            .unwrap()
+            .database(&name);
+        let rows = |count: i32| (0..count).map(|n| doc! { "_id": n });
+        db.collection("orders").insert_many(rows(3)).await.unwrap();
+        db.collection("people").insert_many(rows(2)).await.unwrap();
+        db.create_collection("seen")
+            .view_on("people".to_string())
+            .await
+            .unwrap();
+        db
+    });
+    let count = |collection: &str| {
+        let collection = db.collection::<Document>(collection);
+        runtime.block_on(async { collection.count_documents(doc! {}).await.unwrap() })
+    };
+    let folder = std::env::temp_dir().join(&name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let waits = |cx: &mut TestAppContext, window, id: &'static str| {
+        look(cx, window, |window| window.find(id).disabled()) == Some(true)
+    };
+
+    // The tools are looked for, and can be pointed out.
+    let window = open(cx, &[&uri, &uri, &uri]);
+    click(cx, window, ("connect", 1usize)).await;
+    let database = format!("1/{name}");
+    choose_for(cx, window, &database, "Dump").await;
+    let missing = "This needs mongodump, which comes with MongoDB's Database Tools.";
+    wait_for_label(cx, window, "tool-missing", missing).await;
+    click(cx, window, "choose-tools").await;
+    let wrong = folder.clone();
+    cx.simulate_path_prompt_response(|_| Some(vec![wrong]));
+    wait_for_label(cx, window, "tools-error", "There is no working mongodump").await;
+    click(cx, window, "choose-tools").await;
+    cx.simulate_path_prompt_response(|_| Some(vec![tools.into()]));
+    wait_for(cx, window, "dump-browse").await;
+
+    // A read-only connection can be dumped, and has nothing to restore to.
+    let file = folder.join("all.archive.gz");
+    click(cx, window, "dump-browse").await;
+    let chosen = file.clone();
+    cx.simulate_new_path_selection(|_| Some(chosen));
+    cx.run_until_parked();
+    click(cx, window, "start-dump").await;
+    wait_for_label(cx, window, "dump-status", "5 documents dumped").await;
+    assert!(file.is_file());
+    // Not compressed, it has another name.
+    click(cx, window, "dump-gzip").await;
+    let path = look(cx, window, |window| {
+        window
+            .find("dump-path")
+            .value()
+            .unwrap_or_default()
+            .to_string()
+    });
+    assert!(path.ends_with("all.archive"), "{path}");
+    click(cx, window, ("dump-as", 1usize)).await;
+    click(cx, window, "start-dump").await;
+    wait_for_label(cx, window, "dump-status", "5 documents dumped").await;
+    assert!(folder.join("all").join(&name).join("orders.bson").is_file());
+    click(cx, window, "start-dump").await;
+    wait_for_label(cx, window, "dump-error", "There are files in this folder").await;
+    click(cx, window, "close-dump").await;
+    click(cx, window, database.clone()).await;
+    choose_for(
+        cx,
+        window,
+        &format!("{database}/Collections/orders"),
+        "Dump",
+    )
+    .await;
+    fill(cx, window, "dump-query", r#"{"_id": 1}"#).await;
+    let one = folder.join("one.archive.gz").to_string_lossy().into_owned();
+    fill(cx, window, "dump-path", &one).await;
+    click(cx, window, "start-dump").await;
+    wait_for_label(cx, window, "dump-status", "1 document dumped").await;
+    let offered = {
+        open_menu(cx, window, "1").await;
+        look(cx, window, |window| {
+            let elements = window.elements();
+            elements.iter().any(|e| e.label() == Some("Restore"))
+        })
+    };
+    assert!(!offered);
+
+    // What is in it can be chosen and named, and what would be lost is told.
+    runtime.block_on(async {
+        let orders = db.collection::<Document>("orders");
+        orders.insert_one(doc! { "_id": 99 }).await.unwrap();
+        orders.delete_one(doc! { "_id": 1 }).await.unwrap();
+    });
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 2usize)).await;
+    choose_for(cx, window, "2", "Restore").await;
+    click(cx, window, "restore-file").await;
+    let chosen = file.clone();
+    cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    let found = "all.archive.gz, 1 database with 2 collections and 1 view";
+    wait_for_label(cx, window, "restore-found", found).await;
+    let warning = "3 of them are there already. Their documents stay";
+    wait_for_label(cx, window, "restore-warning", warning).await;
+    let button = label(cx, window, "start-restore").unwrap();
+    assert_eq!(button, "Restore 3");
+    // The view, and what is beside the orders.
+    click(cx, window, ("restore-pick", 3usize)).await;
+    fill(cx, window, ("restore-name", 2usize), "folk").await;
+    wait_for_label(cx, window, "restore-warning", "1 of them is there already.").await;
+    click(cx, window, "restore-drop").await;
+    let warning = format!("1 of them is there and will be dropped first: {name}.orders");
+    wait_for_label(cx, window, "restore-warning", warning.leak()).await;
+    let button = label(cx, window, "start-restore").unwrap();
+    assert_eq!(button, "Drop 1 and restore 2");
+    assert!(waits(cx, window, "start-restore"));
+    fill(cx, window, "restore-confirm", "Server 2").await;
+    click(cx, window, "start-restore").await;
+    wait_for_label(cx, window, "restore-status", "5 documents restored").await;
+    assert_eq!((count("orders"), count("folk"), count("people")), (3, 2, 2));
+    wait_for_label(cx, window, "restore-warning", "2 of them are there").await;
+
+    // Nothing is dropped as long as it is not known what is there.
+    fill(cx, window, ("restore-name", 0usize), "a.b").await;
+    fill(cx, window, "restore-confirm", "Server 2").await;
+    wait_for(cx, window, "restore-error").await;
+    assert!(waits(cx, window, "start-restore"));
+    fill(cx, window, ("restore-name", 0usize), &name).await;
+
+    // Added to what is there, some are refused.
+    click(cx, window, "restore-drop").await;
+    click(cx, window, "start-restore").await;
+    let refused = "No documents were restored and 5 were refused. The first:";
+    wait_for_label(cx, window, "restore-error", refused).await;
+
+    // A whole database goes to another one, from a folder too.
+    click(cx, window, "restore-folder").await;
+    let chosen = folder.join("all");
+    cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    wait_for_label(cx, window, "restore-found", "all, 1 database").await;
+    let other = format!("mqlens_a_{}", std::process::id());
+    fill(cx, window, ("restore-name", 0usize), &other).await;
+    wait_until_gone(cx, window, "restore-warning").await;
+    click(cx, window, "start-restore").await;
+    wait_for_label(cx, window, "restore-status", "5 documents restored").await;
+    wait_for(cx, window, format!("2/{other}")).await;
+    click(cx, window, ("restore-pick", 0usize)).await;
+    assert!(waits(cx, window, "start-restore"));
+
+    click(cx, window, "restore-file").await;
+    let wrong = folder.join("wrong.csv");
+    std::fs::write(&wrong, "a,b").unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![wrong]));
+    wait_for_label(cx, window, "restore-error", "This file is not an archive").await;
+    // The path can be typed as well, and what was found before is gone.
+    let typed = file.to_string_lossy().into_owned();
+    fill(cx, window, "restore-path", &typed).await;
+    wait_for_label(cx, window, "restore-found", "all.archive.gz, 1 database").await;
+    fill(cx, window, "restore-path", "").await;
+    wait_until_gone(cx, window, "restore-found").await;
+    assert!(waits(cx, window, "start-restore"));
+    runtime.block_on(async {
+        let client = db.client();
+        client.database(&other).drop().await.unwrap();
+        db.drop().await.unwrap();
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
 }

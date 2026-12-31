@@ -6,11 +6,13 @@ use crate::collection::{CollectionView, SaveView};
 use crate::compare::{self, CompareView};
 use crate::copy::{CopyEvent, CopyView, Target};
 use crate::document::{Place, unless_unsaved};
+use crate::dump::{self, DumpView};
 use crate::engine;
 use crate::files::FilesView;
 use crate::generate::GenerateView;
 use crate::import::{ImportEvent, ImportView};
 use crate::monitor::MonitorView;
+use crate::restore::RestoreView;
 use crate::tasks::{State, Tasks};
 use crate::theme::danger_text;
 use crate::users::UsersView;
@@ -173,6 +175,8 @@ enum View {
     Watch(Entity<WatchView>),
     Monitor(Entity<MonitorView>),
     Import(Entity<ImportView>),
+    Dump(Entity<DumpView>),
+    Restore(Entity<RestoreView>),
     Generate(Entity<GenerateView>),
     Copy(Entity<CopyView>),
     Compare(Entity<CompareView>),
@@ -734,19 +738,29 @@ impl Workspace {
                 .listener(move |this: &mut Self, _, window, cx| this.copy(id.clone(), window, cx));
             PopupMenuItem::new("Copy to").on_click(copy)
         };
+        let dump = {
+            let id = id.clone();
+            let dump = cx
+                .listener(move |this: &mut Self, _, window, cx| this.dump(id.clone(), window, cx));
+            PopupMenuItem::new("Dump").on_click(dump)
+        };
         let view = |database: &str, source: &str| What::View {
             database: database.into(),
             source: source.into(),
             pipeline: "[\n  { $match: {  } }\n]".into(),
         };
         match Node::parse(id) {
-            Node::Connection(_) => menu.item(again).when(writable, |menu| {
-                menu.item(item("New database", What::Collection(None), false))
+            Node::Connection(ix) => menu.item(again).item(dump).when(writable, |menu| {
+                let restore =
+                    cx.listener(move |this: &mut Self, _, window, cx| this.restore(ix, window, cx));
+                menu.item(PopupMenuItem::new("Restore").on_click(restore))
+                    .item(item("New database", What::Collection(None), false))
             }),
             Node::Database(_, database) => {
                 let whole = Thing::Database(database.into());
                 menu.item(again)
                     .item(copy)
+                    .item(dump)
                     .when(writable, |menu| {
                         let collection = What::Collection(Some(database.into()));
                         let add = |generates| {
@@ -785,6 +799,7 @@ impl Workspace {
                         this.compare(id.clone(), window, cx)
                     });
                     menu.item(copy)
+                        .item(dump)
                         .item(PopupMenuItem::new("Compare with").on_click(compare))
                 });
                 match group.filter(|_| writable) {
@@ -900,6 +915,73 @@ impl Workspace {
         });
     }
 
+    /// Writes a server, a database or a collection to files.
+    fn dump(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx, move |this, window, cx| {
+            let (ix, database, collection) = match Node::parse(&id) {
+                Node::Connection(ix) => (ix, "", ""),
+                Node::Database(ix, database) => (ix, database, ""),
+                Node::Collection(ix, database, collection) => (ix, database, collection),
+                _ => return,
+            };
+            let from = this.open_connections().into_iter().find(|to| to.ix == ix);
+            let Some(from) = from else {
+                return;
+            };
+            let place = Place {
+                connection: from.connection,
+                database: database.into(),
+                collection: collection.into(),
+                writable: false,
+                is_view: false,
+            };
+            let view = cx.new(|cx| DumpView::new(place, &from.name, window, cx));
+            cx.subscribe(&view, |this, _, _: &dump::Closed, cx| {
+                this.showing = None;
+                this.select_shown(cx);
+                cx.notify();
+            })
+            .detach();
+            // It goes with what is dumped, and no row has this name.
+            let node = format!("{id}//dump").into();
+            let view = View::Dump(view);
+            this.showing = Some(Showing { node, view });
+            this.select_shown(cx);
+            cx.notify();
+        });
+    }
+
+    /// Restores a dump to a connection.
+    fn restore(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx, move |this, window, cx| {
+            let to = this.open_connections().into_iter().find(|to| to.ix == ix);
+            let Some(to) = to else {
+                return;
+            };
+            let view = cx.new(|cx| RestoreView::new(to.connection, ix, to.name, window, cx));
+            cx.subscribe(&view, Self::copied).detach();
+            let node = format!("{ix}//restore").into();
+            let view = View::Restore(view);
+            this.showing = Some(Showing { node, view });
+            this.select_shown(cx);
+            cx.notify();
+        });
+    }
+
+    /// Keeps up with a page that adds to databases.
+    fn copied<V>(&mut self, _: Entity<V>, event: &CopyEvent, cx: &mut Context<Self>) {
+        match event {
+            CopyEvent::Started(task, ix, database) => {
+                self.adding.push((*task, format!("{ix}/{database}").into()))
+            }
+            CopyEvent::Closed => {
+                self.showing = None;
+                self.select_shown(cx);
+                cx.notify();
+            }
+        }
+    }
+
     fn open_connections(&self) -> Vec<Target> {
         let open = self.saved.iter().enumerate();
         let open = open.filter_map(|(ix, saved)| match &saved.link {
@@ -967,17 +1049,7 @@ impl Workspace {
             };
             targets.retain(|to| !to.connection.is_read_only());
             let view = cx.new(|cx| CopyView::new(place, targets, window, cx));
-            cx.subscribe(&view, |this, _, event, cx| match event {
-                CopyEvent::Started(task, ix, database) => {
-                    this.adding.push((*task, format!("{ix}/{database}").into()))
-                }
-                CopyEvent::Closed => {
-                    this.showing = None;
-                    this.select_shown(cx);
-                    cx.notify();
-                }
-            })
-            .detach();
+            cx.subscribe(&view, Self::copied).detach();
             // It goes with what is copied, and no row has this name.
             let node = format!("{id}//copy").into();
             let view = View::Copy(view);
@@ -1009,6 +1081,8 @@ impl Workspace {
             View::Watch(_)
             | View::Monitor(_)
             | View::Import(_)
+            | View::Dump(_)
+            | View::Restore(_)
             | View::Generate(_)
             | View::Copy(_)
             | View::Compare(_)
@@ -1550,6 +1624,8 @@ impl Render for Workspace {
                         View::Watch(view) => view.clone().into_any_element(),
                         View::Monitor(view) => view.clone().into_any_element(),
                         View::Import(view) => view.clone().into_any_element(),
+                        View::Dump(view) => view.clone().into_any_element(),
+                        View::Restore(view) => view.clone().into_any_element(),
                         View::Generate(view) => view.clone().into_any_element(),
                         View::Copy(view) => view.clone().into_any_element(),
                         View::Compare(view) => view.clone().into_any_element(),

@@ -13,6 +13,7 @@ mod diff;
 mod document;
 mod document_tree;
 mod documents;
+mod dump;
 mod engine;
 mod export;
 mod files;
@@ -23,10 +24,12 @@ mod indexes;
 mod many;
 mod monitor;
 mod pipeline;
+mod restore;
 mod results;
 mod schema;
 mod tasks;
 mod theme;
+mod tools;
 mod users;
 mod watch;
 mod workspace;
@@ -62,6 +65,7 @@ fn main() {
                 }
             })
             .detach();
+            tools::init(folder.path(), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,

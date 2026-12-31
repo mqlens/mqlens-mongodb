@@ -84,6 +84,31 @@ fn is_top(field: &str) -> bool {
     !field.contains('.')
 }
 
+/// Asks before the file at `path` is lost.
+pub fn ask_to_replace(
+    path: PathBuf,
+    window: &mut Window,
+    cx: &mut App,
+    agreed: impl Fn(&mut App) + 'static,
+) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let title: SharedString = format!("Replace {name}?").into();
+    let agreed = std::rc::Rc::new(agreed);
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        let agreed = agreed.clone();
+        dialog
+            .confirm()
+            .title(title.clone())
+            .description("There is a file with this name. What it holds will be lost.")
+            .ok_text("Replace")
+            .cancel_text("Keep it")
+            .on_ok(move |_, _, cx| {
+                agreed(cx);
+                true
+            })
+    });
+}
+
 impl ExportView {
     /// `choices` has at least one, and `chosen` is one of them.
     pub fn new(
@@ -334,20 +359,8 @@ impl ExportView {
         }
         if self.agreed.take().as_ref() != Some(&path) && path.exists() {
             let this = cx.entity();
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let title: SharedString = format!("Replace {name}?").into();
-            window.open_alert_dialog(cx, move |dialog, _, _| {
-                let (this, path) = (this.clone(), path.clone());
-                dialog
-                    .confirm()
-                    .title(title.clone())
-                    .description("There is a file with this name. What it holds will be lost.")
-                    .ok_text("Replace")
-                    .cancel_text("Keep it")
-                    .on_ok(move |_, _, cx| {
-                        this.update(cx, |this, cx| this.write(path.clone(), cx));
-                        true
-                    })
+            ask_to_replace(path.clone(), window, cx, move |cx| {
+                this.update(cx, |this, cx| this.write(path.clone(), cx));
             });
             return;
         }
