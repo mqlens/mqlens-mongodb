@@ -1892,3 +1892,226 @@ async fn the_members_of_a_replica_set_are_listed(cx: &mut TestAppContext) {
         "{row}"
     );
 }
+
+/// Opens the menu of a tree row and chooses from it.
+async fn choose_for(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    row: &str,
+    item: &'static str,
+) {
+    open_menu(cx, window, row).await;
+    choose(cx, window, item).await;
+}
+
+async fn open_menu(cx: &mut TestAppContext, window: AnyWindowHandle, row: &str) {
+    // A closed dialog takes a moment to go.
+    cx.executor().advance_clock(Duration::from_secs(1));
+    let row = row.to_string();
+    wait_for(cx, window, row.clone()).await;
+    cx.update_window(window, |_, window, cx| window.right_click(row, cx))
+        .unwrap();
+}
+
+async fn wait_until_gone(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    let id = id.to_string();
+    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+        window.try_find(id.clone()).is_none()
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn collections_and_databases_can_be_made_renamed_and_dropped(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_shape_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = runtime
+        .block_on(mongodb::Client::with_uri_str(&uri))
+        .unwrap();
+    let db = client.database(&name);
+    let insert = |collection: &str| {
+        let work = db.collection(collection);
+        runtime
+            .block_on(async { work.insert_one(doc! { "_id": 1, "a": 1 }).await })
+            .unwrap();
+    };
+    let window = open(cx, &[&uri, &uri, &uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    wait_for(cx, window, "0//monitor").await;
+
+    // A database comes with its first collection, which opens.
+    choose_for(cx, window, "0", "New database").await;
+    fill(cx, window, "change-database", &name).await;
+    fill(cx, window, "change-name", "orders").await;
+    click(cx, window, "apply-change").await;
+    let at = |part: &str| format!("0/{name}/{part}");
+    wait_for(cx, window, at("Collections/orders")).await;
+    wait_for_label(cx, window, "documents", "Documents in ").await;
+    insert("orders");
+
+    // A collection of a fixed size.
+    choose_for(cx, window, &format!("0/{name}"), "New collection").await;
+    fill(cx, window, "change-name", "orders").await;
+    click(cx, window, "apply-change").await;
+    wait_for(cx, window, "change-error").await;
+    let taken = label(cx, window, "change-error").unwrap();
+    assert_eq!(taken, format!("{name} already has orders."));
+    fill(cx, window, "change-name", "log").await;
+    click(cx, window, ("kind", 2usize)).await;
+    fill(cx, window, "change-size", "x").await;
+    click(cx, window, "apply-change").await;
+    wait_for_label(cx, window, "change-error", "Type a size in MB.").await;
+    fill(cx, window, "change-size", "2").await;
+    click(cx, window, "apply-change").await;
+    wait_for(cx, window, at("Collections/log")).await;
+    let stats = db.run_command(doc! { "collStats": "log" });
+    let stats = runtime.block_on(async { stats.await }).unwrap();
+    assert_eq!(stats.get("maxSize").unwrap().to_string(), "2097152");
+
+    // What others make is there after reading again.
+    insert("customers");
+    choose_for(cx, window, &format!("0/{name}"), "Read again").await;
+    wait_for(cx, window, at("Collections/customers")).await;
+
+    // A view of a collection.
+    choose_for(cx, window, &at("Collections/orders"), "New view").await;
+    fill(cx, window, "change-name", "first").await;
+    write_in(cx, window, "change-pipeline", "[{ $match: { a: 1 } }]");
+    click(cx, window, "apply-change").await;
+    click(cx, window, at("Views/first")).await;
+    wait_for_first_row(cx, window, "1, 1").await;
+
+    // So does a pipeline become one.
+    cx.executor().advance_clock(Duration::from_secs(1));
+    wait_until_gone(cx, window, "change-name").await;
+    click(cx, window, at("Collections/orders")).await;
+    click(cx, window, "show-pipeline").await;
+    write_in(cx, window, "pipeline", "[{ $match: { a: 2 } }]");
+    click(cx, window, "save-view").await;
+    fill(cx, window, "change-name", "second").await;
+    click(cx, window, "apply-change").await;
+    wait_for(cx, window, at("Views/second")).await;
+    cx.executor().advance_clock(Duration::from_secs(1));
+    wait_until_gone(cx, window, "change-name").await;
+    let views = doc! { "find": "system.views", "filter": { "_id": format!("{name}.second") } };
+    let views = runtime
+        .block_on(async { db.run_command(views).await })
+        .unwrap();
+    assert!(
+        views.to_string().contains(r#"{ "$match": { "a": 2 } }"#),
+        "{views}"
+    );
+
+    // That pipeline is still on show, and would go with its collection.
+    choose_for(cx, window, &at("Collections/customers"), "Drop collection").await;
+    wait_for(cx, window, "change-held").await;
+    assert!(look(cx, window, |window| window
+        .try_find("change-unsaved")
+        .is_none()));
+    click(cx, window, "cancel-change").await;
+    choose_for(cx, window, &at("Collections/orders"), "Drop collection").await;
+    wait_for(cx, window, "change-unsaved").await;
+    click(cx, window, "cancel-change").await;
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    write_in(cx, window, "pipeline", "[\n  { $match: {  } }\n]");
+
+    // What is on show goes by its new name.
+    choose_for(cx, window, &at("Collections/orders"), "Rename").await;
+    fill(cx, window, "change-name", "log").await;
+    click(cx, window, "apply-change").await;
+    wait_for_label(cx, window, "change-error", "The server refused this: ").await;
+    fill(cx, window, "change-name", "sales").await;
+    press(cx, window, "enter");
+    wait_for(cx, window, at("Collections/sales")).await;
+    wait_until_gone(cx, window, &at("Collections/orders")).await;
+    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+        let shown = window.try_find("documents");
+        shown.is_some_and(|shown| shown.label().unwrap().ends_with(".sales"))
+    })
+    .await;
+
+    // Dropping says what goes, and takes it off the screen.
+    choose_for(cx, window, &at("Collections/sales"), "Drop collection").await;
+    wait_for_label(
+        cx,
+        window,
+        "change-held",
+        "It holds 1 document and 1 index.",
+    )
+    .await;
+    click(cx, window, "cancel-change").await;
+    cx.executor().advance_clock(Duration::from_secs(1));
+    wait_until_gone(cx, window, "change-held").await;
+    assert!(look(cx, window, |window| window
+        .try_find("documents")
+        .is_some()));
+    choose_for(cx, window, &at("Collections/sales"), "Drop collection").await;
+    click(cx, window, "apply-change").await;
+    wait_until_gone(cx, window, &at("Collections/sales")).await;
+    assert!(look(cx, window, |window| window
+        .try_find("documents")
+        .is_none()));
+
+    choose_for(cx, window, &at("Views/first"), "Drop view").await;
+    click(cx, window, "apply-change").await;
+    wait_until_gone(cx, window, &at("Views/first")).await;
+    choose_for(cx, window, &at("Views/second"), "Drop view").await;
+    click(cx, window, "apply-change").await;
+    wait_until_gone(cx, window, &at("Views")).await;
+
+    insert("fs.files");
+    insert("fs.chunks");
+    choose_for(cx, window, &format!("0/{name}"), "Read again").await;
+    let bucket = at("GridFS buckets/fs");
+    click(cx, window, at("GridFS buckets")).await;
+    choose_for(cx, window, &bucket, "Drop bucket").await;
+    click(cx, window, "apply-change").await;
+    wait_until_gone(cx, window, &bucket).await;
+
+    // A database, too.
+    let new = format!("{name}_new");
+    choose_for(cx, window, &format!("0/{name}"), "Rename").await;
+    fill(cx, window, "change-name", &new).await;
+    click(cx, window, "apply-change").await;
+    wait_for(cx, window, format!("0/{new}/Collections/customers")).await;
+    wait_until_gone(cx, window, &format!("0/{name}")).await;
+
+    // A read-only connection only looks.
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 1usize)).await;
+    open_menu(cx, window, &format!("1/{new}")).await;
+    let items = look(cx, window, |window| {
+        let items = window.find_all_by_role(Role::MenuItem);
+        let names = items.iter().filter_map(|item| item.label());
+        names.map(str::to_string).collect::<Vec<_>>()
+    });
+    assert_eq!(items, ["Read again"]);
+    press(cx, window, "escape");
+
+    // A careful one asks for the name.
+    click(cx, window, ("connect", 2usize)).await;
+    choose_for(cx, window, "2/admin", "New collection").await;
+    click(cx, window, "cancel-change").await;
+    choose_for(cx, window, &format!("2/{new}"), "Drop database").await;
+    wait_for_label(
+        cx,
+        window,
+        "change-held",
+        "It holds 2 collections with 1 document.",
+    )
+    .await;
+    fill(cx, window, "confirm-change", &name).await;
+    click(cx, window, "apply-change").await;
+    press(cx, window, "enter");
+    cx.run_until_parked();
+    let databases = || runtime.block_on(async { client.list_database_names().await.unwrap() });
+    assert!(databases().contains(&new));
+    fill(cx, window, "confirm-change", &new).await;
+    click(cx, window, "apply-change").await;
+    wait_until_gone(cx, window, &format!("2/{new}")).await;
+    assert!(!databases().contains(&new));
+}

@@ -7,7 +7,7 @@ use crate::engine;
 use crate::highlight;
 use crate::indexes::IndexesView;
 use crate::many::{ManyEvent, ManyView};
-use crate::pipeline::PipelineView;
+use crate::pipeline::{PipelineEvent, PipelineView};
 use crate::results::Results;
 use crate::schema::SchemaView;
 use crate::workspace::{alert, bar, panel, title};
@@ -25,8 +25,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Entity, Focusable as _, IntoElement, Role, SharedString,
-    Subscription, Task, Window, div, px,
+    Anchor, AnyElement, App, Context, Entity, EventEmitter, Focusable as _, IntoElement, Role,
+    SharedString, Subscription, Task, Window, div, px,
 };
 use mqlens_core::complete::{Place as Kind, ids_in_filter};
 use mqlens_core::connect::Find;
@@ -69,6 +69,11 @@ pub struct CollectionView {
     _enter: ([Subscription; 3], Subscription),
     _results: [Subscription; 2],
 }
+
+/// To make a view of this pipeline.
+pub struct SaveView(pub String);
+
+impl EventEmitter<SaveView> for CollectionView {}
 
 /// What is open beside the results.
 enum Beside {
@@ -283,9 +288,12 @@ impl CollectionView {
         if self.pipeline.is_none() {
             let place = self.place.clone();
             let pipeline = cx.new(|cx| PipelineView::new(place, window, cx));
-            cx.subscribe(&pipeline, |this, _, _, cx| {
-                this.aggregating = false;
-                cx.notify();
+            cx.subscribe(&pipeline, |this, _, event, cx| match event {
+                PipelineEvent::Closed => {
+                    this.aggregating = false;
+                    cx.notify();
+                }
+                PipelineEvent::Save(text) => cx.emit(SaveView(text.clone())),
             })
             .detach();
             self.pipeline = Some(pipeline);

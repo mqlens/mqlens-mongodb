@@ -62,10 +62,14 @@ struct Look {
 
 type Side = Result<(SharedString, Entity<EditorState>), SharedString>;
 
-/// To go back to the documents.
-pub struct Closed;
+pub enum PipelineEvent {
+    /// To go back to the documents.
+    Closed,
+    /// To make a view of this pipeline.
+    Save(String),
+}
 
-impl EventEmitter<Closed> for PipelineView {}
+impl EventEmitter<PipelineEvent> for PipelineView {}
 
 impl PipelineView {
     pub fn new(place: Place, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -325,6 +329,18 @@ impl PipelineView {
                                     }))
                             })),
                     )
+                    .when(!self.place.connection.is_read_only(), |this| {
+                        this.child(
+                            Button::new("save-view")
+                                .outline()
+                                .icon(IconName::Eye)
+                                .label("Save as view")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let text = this.text.read(cx).value().to_string();
+                                    cx.emit(PipelineEvent::Save(text));
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("run-pipeline")
                             .primary()
@@ -515,7 +531,9 @@ impl Render for PipelineView {
                                 .small()
                                 .icon(IconName::Table2)
                                 .label("Documents")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(PipelineEvent::Closed)),
+                                ),
                         ),
                     ),
             )

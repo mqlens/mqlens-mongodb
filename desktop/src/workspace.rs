@@ -1,7 +1,8 @@
 //! What an unlocked vault opens to: the saved connections, and the databases and
 //! documents of those that are open.
 
-use crate::collection::CollectionView;
+use crate::change::{ChangeView, Changed, Thing, What};
+use crate::collection::{CollectionView, SaveView};
 use crate::document::{Place, unless_unsaved};
 use crate::engine;
 use crate::files::FilesView;
@@ -17,6 +18,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     list::ListItem,
+    menu::{PopupMenu, PopupMenuItem},
     spinner::Spinner,
     tree::{TreeEvent, TreeItem, TreeState, tree},
     v_flex,
@@ -27,6 +29,7 @@ use gpui_kit::{
     Subscription, Task, Window, div, px, rgb,
 };
 use mqlens_core::browse::CollectionInfo;
+use mqlens_core::collections::OWN;
 use mqlens_core::connect::Connection;
 use mqlens_core::connection_test::{PhaseUpdate, TestPhase, test_saved};
 use mqlens_core::files::buckets;
@@ -198,6 +201,12 @@ impl<'a> Node<'a> {
     }
 }
 
+/// Whether `node` is `parent` or below it.
+fn belongs(node: &str, parent: &str) -> bool {
+    let rest = node.strip_prefix(parent);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 impl Saved {
     fn attempt(&self) -> Option<&Attempt> {
         match &self.link {
@@ -277,7 +286,7 @@ impl Workspace {
             cx.subscribe(&tree, |this, _, event, cx| match event {
                 TreeEvent::Expanded(id) => {
                     this.expanded.insert(id.clone());
-                    this.load(id, cx);
+                    this.load(id, false, cx);
                 }
                 TreeEvent::Collapsed(id) => {
                     this.expanded.remove(id);
@@ -339,10 +348,8 @@ impl Workspace {
         } else {
             saved.link = Link::Closed(None);
             let id = ix.to_string();
-            let children = format!("{id}/");
-            let belongs = |node: &SharedString| **node == *id || node.starts_with(&children);
-            self.expanded.retain(|node| !belongs(node));
-            self.showing.take_if(|showing| belongs(&showing.node));
+            self.expanded.retain(|node| !belongs(node, &id));
+            self.showing.take_if(|showing| belongs(&showing.node, &id));
             self.rebuild_tree(cx);
         }
         cx.notify();
@@ -429,27 +436,27 @@ impl Workspace {
                 });
                 let id: SharedString = ix.to_string().into();
                 self.expanded.insert(id.clone());
-                self.load(&id, cx);
+                self.load(&id, false, cx);
             }
             Err(error) => *link = Link::Closed(Some(error.into())),
         }
         cx.notify();
     }
 
-    /// Lists what an expanded row holds, unless it is listed already. A listing
-    /// that failed is tried again.
-    fn load(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Lists what an expanded row holds, unless it is listed already and need
+    /// not be `again`. A listing that failed is tried again.
+    fn load(&mut self, id: &str, again: bool, cx: &mut Context<Self>) {
         match Node::parse(id) {
             Node::Connection(ix) => {
                 let Some(open) = self.open_mut(ix) else {
                     return;
                 };
-                if !matches!(open.databases, Load::Failed(_)) {
+                if !again && !matches!(open.databases, Load::Failed(_)) {
                     return;
                 }
                 let connection = open.connection.clone();
                 let listed = engine::run(async move { connection.databases().await });
-                open.databases = Load::Busy(cx.spawn(async move |this, cx| {
+                let task = cx.spawn(async move |this, cx| {
                     let listed = listed.await;
                     this.update(cx, |this, cx| {
                         if let Some(open) = this.open_mut(ix) {
@@ -458,13 +465,19 @@ impl Workspace {
                         }
                     })
                     .ok();
-                }));
+                });
+                // The old list stays until the new one is there.
+                match open.databases {
+                    Load::Ready(_) => task.detach(),
+                    _ => open.databases = Load::Busy(task),
+                }
             }
             Node::Database(ix, database) => {
                 let Some(open) = self.open_mut(ix) else {
                     return;
                 };
-                if !matches!(open.collections.get(database), None | Some(Load::Failed(_))) {
+                let listed = open.collections.get(database);
+                if !again && !matches!(listed, None | Some(Load::Failed(_))) {
                     return;
                 }
                 let connection = open.connection.clone();
@@ -483,8 +496,13 @@ impl Workspace {
                     })
                     .ok();
                 });
-                open.collections
-                    .insert(database.to_string(), Load::Busy(task));
+                match open.collections.get(database) {
+                    Some(Load::Ready(_)) => task.detach(),
+                    _ => {
+                        let database = database.to_string();
+                        open.collections.insert(database, Load::Busy(task));
+                    }
+                }
             }
             _ => return,
         }
@@ -526,7 +544,20 @@ impl Workspace {
                     if id.starts_with(&format!("{ix}/{database}/{BUCKETS}/")) {
                         View::Files(cx.new(|cx| FilesView::new(place, window, cx)))
                     } else {
-                        View::Collection(cx.new(|cx| CollectionView::new(place, window, cx)))
+                        let (database, source) = (place.database.clone(), place.collection.clone());
+                        let view = cx.new(|cx| CollectionView::new(place, window, cx));
+                        cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
+                            let SaveView(pipeline) = event;
+                            let what = What::View {
+                                database: database.clone(),
+                                source: source.clone(),
+                                pipeline: pipeline.clone(),
+                            };
+                            // The pipeline stays on show.
+                            this.change(ix, what, None, false, window, cx);
+                        })
+                        .detach();
+                        View::Collection(view)
                     }
                 }
                 Node::Users(ix) => {
@@ -579,6 +610,143 @@ impl Workspace {
             this.select_shown(cx);
             cx.notify();
         });
+    }
+
+    /// Asks for what `what` needs and does it. `node` is what goes, or goes by
+    /// another name. What is made is shown if it `opens`.
+    fn change(
+        &mut self,
+        ix: usize,
+        what: What,
+        node: Option<SharedString>,
+        opens: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open_mut(ix) else {
+            return;
+        };
+        let connection = open.connection.clone();
+        let goes = |showing: &Showing| {
+            let node = node.as_ref();
+            node.is_some_and(|node| belongs(&showing.node, node))
+        };
+        let unsaved = self.showing.as_ref().is_some_and(goes) && self.is_unsaved(cx);
+        let view = ChangeView::open(connection, what, unsaved, window, cx);
+        cx.subscribe_in(&view, window, move |this, _, changed, window, cx| {
+            this.changed(ix, changed, node.as_deref(), opens, window, cx);
+        })
+        .detach();
+    }
+
+    fn changed(
+        &mut self,
+        ix: usize,
+        changed: &Changed,
+        gone: Option<&str>,
+        opens: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut opens = opens;
+        if let Some(gone) = gone {
+            let shown = |showing: &mut Showing| belongs(&showing.node, gone);
+            opens = self.showing.take_if(shown).is_some();
+            // Or the row, which is still there, would be shown again.
+            self.select_shown(cx);
+            self.expanded.retain(|node| !belongs(node, gone));
+            if let (Node::Database(_, name), Some(open)) = (Node::parse(gone), self.open_mut(ix)) {
+                open.collections.remove(name);
+            }
+        }
+        self.load(&ix.to_string(), true, cx);
+        if let Some(database) = &changed.database {
+            let id = format!("{ix}/{database}");
+            self.expanded.insert(id.clone().into());
+            self.load(&id, true, cx);
+            let made = changed.made.as_ref();
+            if let Some((group, _)) = made.and_then(|made| made.split_once('/')) {
+                self.expanded.insert(format!("{id}/{group}").into());
+            }
+            if let Some(made) = made.filter(|_| opens) {
+                self.show(format!("{id}/{made}").into(), window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// What can be done with a row of the tree.
+    fn menu(&self, id: &SharedString, menu: PopupMenu, cx: &Context<Self>) -> PopupMenu {
+        let (Node::Connection(ix) | Node::Database(ix, _) | Node::Collection(ix, ..)) =
+            Node::parse(id)
+        else {
+            return menu;
+        };
+        let Some(Link::Open(open)) = self.saved.get(ix).map(|saved| &saved.link) else {
+            return menu;
+        };
+        let writable = !open.connection.is_read_only();
+        let item = |name: &'static str, what: What, goes: bool| {
+            let node = goes.then(|| id.clone());
+            PopupMenuItem::new(name).on_click(cx.listener(move |this, _, window, cx| {
+                this.change(ix, what.clone(), node.clone(), !goes, window, cx)
+            }))
+        };
+        let again = {
+            let id = id.clone();
+            let again = cx.listener(move |this: &mut Self, _, _, cx| this.load(&id, true, cx));
+            PopupMenuItem::new("Read again").on_click(again)
+        };
+        let view = |database: &str, source: &str| What::View {
+            database: database.into(),
+            source: source.into(),
+            pipeline: "[\n  { $match: {  } }\n]".into(),
+        };
+        match Node::parse(id) {
+            Node::Connection(_) => menu.item(again).when(writable, |menu| {
+                menu.item(item("New database", What::Collection(None), false))
+            }),
+            Node::Database(_, database) => {
+                let whole = Thing::Database(database.into());
+                menu.item(again)
+                    .when(writable, |menu| {
+                        let collection = What::Collection(Some(database.into()));
+                        menu.item(item("New collection", collection, false))
+                            .item(item("New view", view(database, ""), false))
+                    })
+                    .when(writable && !OWN.contains(&database), |menu| {
+                        menu.separator()
+                            .item(item("Rename", What::Rename(whole.clone()), true))
+                            .item(item("Drop database", What::Drop(whole), true).danger())
+                    })
+            }
+            Node::Collection(_, database, name) if writable => {
+                let (place, name) = (database.to_string(), name.to_string());
+                let group = id.strip_prefix(&format!("{ix}/{database}/"));
+                let group = group.and_then(|rest| rest.split('/').next());
+                match group {
+                    Some("Collections") => {
+                        let thing = Thing::Collection(place, name.clone());
+                        menu.item(item("New view", view(database, &name), false))
+                            .separator()
+                            .item(item("Rename", What::Rename(thing.clone()), true))
+                            .item(item("Drop collection", What::Drop(thing), true).danger())
+                    }
+                    Some("Views") => {
+                        let thing = Thing::View(place, name.clone());
+                        menu.item(item("New view", view(database, &name), false))
+                            .separator()
+                            .item(item("Drop view", What::Drop(thing), true).danger())
+                    }
+                    Some(BUCKETS) => {
+                        let thing = Thing::Bucket(place, name);
+                        menu.item(item("Drop bucket", What::Drop(thing), true).danger())
+                    }
+                    _ => menu,
+                }
+            }
+            _ => menu,
+        }
     }
 
     /// Whether the window can go now. If not, the user is asked, and it closes
@@ -643,10 +811,11 @@ impl Workspace {
                 Some(self.folder(id, saved.row.name.clone(), children))
             })
             .collect();
+        let shown = self.showing.as_ref().map(|showing| showing.node.clone());
         self.tree.update(cx, |tree, cx| {
             let selected = tree.selected_item().map(|item| item.id.clone());
             tree.set_items(items, cx);
-            let ix = selected.and_then(|id| tree.index_of(&id));
+            let ix = selected.or(shown).and_then(|id| tree.index_of(&id));
             tree.set_selected_index(ix, cx);
         });
         cx.notify();
@@ -722,6 +891,7 @@ impl Workspace {
     }
 
     fn render_sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
         panel(cx)
             .w(px(280.))
             .flex_none()
@@ -739,61 +909,70 @@ impl Workspace {
                         });
                     })),
             )
-            .child(div().flex_1().min_h_0().px(px(6.)).pb(px(6.)).child(tree(
-                &self.tree,
-                |_, entry, _, _, cx| {
-                    let item = entry.item();
-                    let icon = match Node::parse(&item.id) {
-                        _ if entry.is_disabled() => None,
-                        Node::Connection(_) => Some(IconName::Server),
-                        Node::Database(..) => Some(IconName::Database),
-                        Node::Collection(..) if item.id.contains("/Views/") => Some(IconName::Eye),
-                        Node::Collection(..) if item.id.contains(&format!("/{BUCKETS}/")) => {
-                            Some(IconName::Archive)
-                        }
-                        Node::Collection(..) => Some(IconName::Layers),
-                        Node::Users(_) => Some(IconName::Users),
-                        Node::Changes(..) => Some(IconName::Activity),
-                        Node::Monitor(_) => Some(IconName::Gauge),
-                        Node::Other => Some(IconName::Folder),
-                    };
-                    let chevron = if entry.is_expanded() {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    };
-                    let muted = cx.theme().muted_foreground;
-                    ListItem::new(item.id.clone())
-                        .h(px(27.))
-                        .py_0()
-                        .px(px(6.))
-                        .pl(px(6. + 13. * entry.depth() as f32))
-                        .rounded(px(6.))
-                        .text_size(px(13.))
-                        .child(
-                            h_flex()
-                                .gap(px(6.))
-                                .child(div().w(px(12.)).flex_none().when(
-                                    entry.is_folder(),
-                                    |slot| {
-                                        slot.child(
-                                            Icon::new(chevron).with_size(px(12.)).text_color(muted),
-                                        )
-                                    },
-                                ))
-                                .children(icon.map(|icon| {
-                                    Icon::new(icon).with_size(px(14.)).text_color(muted)
-                                }))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(item.label.clone()),
-                                ),
-                        )
-                },
-            )))
+            .child(
+                div().flex_1().min_h_0().px(px(6.)).pb(px(6.)).child(
+                    tree(&self.tree, |_, entry, _, _, cx| {
+                        let item = entry.item();
+                        let icon = match Node::parse(&item.id) {
+                            _ if entry.is_disabled() => None,
+                            Node::Connection(_) => Some(IconName::Server),
+                            Node::Database(..) => Some(IconName::Database),
+                            Node::Collection(..) if item.id.contains("/Views/") => {
+                                Some(IconName::Eye)
+                            }
+                            Node::Collection(..) if item.id.contains(&format!("/{BUCKETS}/")) => {
+                                Some(IconName::Archive)
+                            }
+                            Node::Collection(..) => Some(IconName::Layers),
+                            Node::Users(_) => Some(IconName::Users),
+                            Node::Changes(..) => Some(IconName::Activity),
+                            Node::Monitor(_) => Some(IconName::Gauge),
+                            Node::Other => Some(IconName::Folder),
+                        };
+                        let chevron = if entry.is_expanded() {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        };
+                        let muted = cx.theme().muted_foreground;
+                        ListItem::new(item.id.clone())
+                            .h(px(27.))
+                            .py_0()
+                            .px(px(6.))
+                            .pl(px(6. + 13. * entry.depth() as f32))
+                            .rounded(px(6.))
+                            .text_size(px(13.))
+                            .child(
+                                h_flex()
+                                    .gap(px(6.))
+                                    .child(div().w(px(12.)).flex_none().when(
+                                        entry.is_folder(),
+                                        |slot| {
+                                            slot.child(
+                                                Icon::new(chevron)
+                                                    .with_size(px(12.))
+                                                    .text_color(muted),
+                                            )
+                                        },
+                                    ))
+                                    .children(icon.map(|icon| {
+                                        Icon::new(icon).with_size(px(14.)).text_color(muted)
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(item.label.clone()),
+                                    ),
+                            )
+                    })
+                    .context_menu(move |_, entry, menu, _, cx| {
+                        let id = entry.item().id.clone();
+                        this.update(cx, |this, cx| this.menu(&id, menu, cx))
+                    }),
+                ),
+            )
     }
 
     fn render_connections(&self, cx: &Context<Self>) -> AnyElement {
