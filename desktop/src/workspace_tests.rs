@@ -871,7 +871,7 @@ async fn many_documents_can_be_changed_and_deleted(cx: &mut TestAppContext) {
             let asked = window.find_by_label("Discard your changes?");
             asked.description().unwrap().to_string()
         }),
-        "What you typed is not saved."
+        "What is not saved or finished yet will be lost."
     );
     click(cx, window, "cancel").await;
     click(cx, window, "apply-many").await;
@@ -1407,4 +1407,147 @@ async fn users_and_roles_can_be_managed(cx: &mut TestAppContext) {
             .await
             .unwrap()
     });
+}
+
+#[gpui_kit::test]
+async fn files_can_be_stored_and_fetched(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_files_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+        let db = client.database(&name);
+        let date = mongodb::bson::DateTime::from_millis(0);
+        let file = doc! { "_id": 1, "filename": "a.txt", "length": 3_i64, "chunkSize": 255, "uploadDate": date };
+        db.collection("fs.files").insert_one(file).await.unwrap();
+        let data = mongodb::bson::Binary {
+            subtype: mongodb::bson::spec::BinarySubtype::Generic,
+            bytes: b"abc".to_vec(),
+        };
+        let chunk = doc! { "files_id": 1, "n": 0, "data": data };
+        db.collection("fs.chunks").insert_one(chunk).await.unwrap();
+        db
+    });
+    let folder = std::env::temp_dir().join(&name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let window = open(cx, &[&uri, &uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    let database = format!("0/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/GridFS buckets")).await;
+    click(cx, window, format!("{database}/GridFS buckets/fs")).await;
+    wait_for_label(cx, window, "files-summary", "1 file, 3 bytes").await;
+    assert!(!tree(cx, window).iter().any(|row| row == "fs.files"));
+
+    // Choosing no file does nothing.
+    click(cx, window, "upload").await;
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert!(look(cx, window, |window| window
+        .try_find("start-upload")
+        .is_none()));
+
+    // One that cannot be read does not keep the other from being stored.
+    let source = folder.join("b.json");
+    std::fs::write(&source, "{}").unwrap();
+    let paths = vec![folder.join("gone.png"), source];
+    click(cx, window, "upload").await;
+    cx.simulate_path_prompt_response(|options| options.multiple.then_some(paths));
+    wait_for(cx, window, "start-upload").await;
+    write_in(cx, window, "upload-metadata", "{ store: ");
+    click(cx, window, "start-upload").await;
+    wait_for_label(cx, window, "files-error", "Line 1").await;
+    write_in(cx, window, "upload-metadata", "{ store: 'ST-4' }");
+    click(cx, window, ("upload-name", 1usize)).await;
+    cx.update_window(window, |_, window, cx| {
+        window.press("secondary-a", cx);
+        window.input("c.json", cx);
+    })
+    .unwrap();
+    click(cx, window, "start-upload").await;
+    wait_for_label(
+        cx,
+        window,
+        "files-summary",
+        "Uploaded 1 of 2 files. 2 files",
+    )
+    .await;
+    let error = label(cx, window, "files-error").unwrap();
+    assert!(error.starts_with("gone.png: "), "{error}");
+
+    // Found by name, looked into and fetched.
+    fill(cx, window, "files-filter", "C.J").await;
+    wait_for_label(
+        cx,
+        window,
+        "files-summary",
+        "Uploaded 1 of 2 files. 1 file, 2 bytes",
+    )
+    .await;
+    click(cx, window, ("row", 0usize)).await;
+    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+        window
+            .try_find_by_label("About the file")
+            .is_some_and(|about| about.value().is_some_and(|text| text.contains("ST-4")))
+    })
+    .await;
+    let target = folder.join("fetched.json");
+    let chosen = target.clone();
+    click(cx, window, "download").await;
+    cx.simulate_new_path_selection(|_| Some(chosen));
+    wait_for_label(cx, window, "files-summary", "Downloaded c.json. ").await;
+    assert_eq!(std::fs::read(&target).unwrap(), b"{}");
+
+    fill(cx, window, "file-name", "d.json").await;
+    fill(cx, window, "files-filter", "").await;
+    click(cx, window, "rename-file").await;
+    wait_for_label(
+        cx,
+        window,
+        "files-summary",
+        "Renamed c.json to d.json. 2 files",
+    )
+    .await;
+    click(cx, window, ("row", 1usize)).await;
+    click(cx, window, "delete-file").await;
+    click(cx, window, "cancel").await;
+    click(cx, window, "delete-file").await;
+    click(cx, window, "ok").await;
+    wait_for_label(cx, window, "files-summary", "Deleted d.json. 1 file").await;
+
+    // An upload can be stopped, and leaves nothing.
+    let large = folder.join("large.bin");
+    let file = std::fs::File::create(&large).unwrap();
+    file.set_len(4_000_000_000).unwrap();
+    click(cx, window, "upload").await;
+    cx.simulate_path_prompt_response(|_| Some(vec![large]));
+    click(cx, window, "start-upload").await;
+    wait_for_label(cx, window, "files-summary", "Uploading large.bin, ").await;
+    click(cx, window, "stop").await;
+    wait_for_label(cx, window, "files-summary", "Stopped. 1 file").await;
+    let chunks = db.collection::<Document>("fs.chunks");
+    let left = || runtime.block_on(async { chunks.count_documents(doc! {}).await.unwrap() });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while left() > 1 && std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(left(), 1);
+
+    // On a read-only connection files can only be fetched.
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 1usize)).await;
+    let database = format!("1/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/GridFS buckets")).await;
+    click(cx, window, format!("{database}/GridFS buckets/fs")).await;
+    click_row(cx, window, "a.txt, 3 bytes, 1970-01-01 00:00 UTC").await;
+    wait_for(cx, window, "download").await;
+    for id in ["upload", "rename-file", "delete-file"] {
+        assert!(look(cx, window, |window| window.try_find(id).is_none()));
+    }
+    runtime.block_on(async { db.drop().await.unwrap() });
+    std::fs::remove_dir_all(&folder).unwrap();
 }

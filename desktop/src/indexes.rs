@@ -58,7 +58,7 @@ pub struct Closed;
 
 impl EventEmitter<Closed> for IndexesView {}
 
-fn bytes(size: u64) -> String {
+pub fn bytes(size: u64) -> String {
     let (mut size, mut unit) = (size as f64, "bytes");
     for larger in ["KB", "MB", "GB", "TB"] {
         if size < 1024. {

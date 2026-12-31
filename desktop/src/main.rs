@@ -10,6 +10,7 @@ mod document;
 mod document_tree;
 mod documents;
 mod engine;
+mod files;
 mod highlight;
 mod indexes;
 mod many;

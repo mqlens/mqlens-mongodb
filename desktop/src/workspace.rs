@@ -4,6 +4,7 @@
 use crate::collection::CollectionView;
 use crate::document::{Place, unless_unsaved};
 use crate::engine;
+use crate::files::FilesView;
 use crate::theme::danger_text;
 use crate::users::UsersView;
 use gpui_kit::TestSupportExt as _;
@@ -26,12 +27,16 @@ use gpui_kit::{
 use mqlens_core::browse::CollectionInfo;
 use mqlens_core::connect::Connection;
 use mqlens_core::connection_test::{PhaseUpdate, TestPhase, test_saved};
+use mqlens_core::files::buckets;
 use mqlens_core::oidc::{BrowserOpener, OidcError};
 use mqlens_core::profiles::{ConnectionMode, ConnectionProfile};
 use mqlens_core::summary::summarize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::mpsc::unbounded_channel;
+
+/// The group of the tree that holds them.
+const BUCKETS: &str = "GridFS buckets";
 
 pub struct Workspace {
     saved: Vec<Saved>,
@@ -150,6 +155,7 @@ struct Showing {
 enum View {
     Collection(Entity<CollectionView>),
     Users(Entity<UsersView>),
+    Files(Entity<FilesView>),
 }
 
 /// What a tree row stands for, written as its id: "0/shop/Collections/orders",
@@ -504,7 +510,11 @@ impl Workspace {
                         database: database.into(),
                         collection: collection.into(),
                     };
-                    View::Collection(cx.new(|cx| CollectionView::new(place, window, cx)))
+                    if id.starts_with(&format!("{ix}/{database}/{BUCKETS}/")) {
+                        View::Files(cx.new(|cx| FilesView::new(place, window, cx)))
+                    } else {
+                        View::Collection(cx.new(|cx| CollectionView::new(place, window, cx)))
+                    }
                 }
                 Node::Users(ix) => {
                     let server = this.saved[ix].row.name.clone();
@@ -538,6 +548,7 @@ impl Workspace {
         showing.is_some_and(|showing| match &showing.view {
             View::Collection(view) => view.read(cx).is_unsaved(cx),
             View::Users(view) => view.read(cx).is_changed(cx),
+            View::Files(view) => view.read(cx).is_changed(cx),
         })
     }
 
@@ -616,11 +627,24 @@ impl Workspace {
         let mut groups = [
             ("Collections", Vec::new()),
             ("Views", Vec::new()),
+            (BUCKETS, Vec::new()),
             ("System", Vec::new()),
         ];
-        for collection in collections {
+        let names = collections
+            .iter()
+            .map(|collection| collection.name.as_str());
+        groups[2].1 = buckets(names).into_iter().map(String::from).collect();
+        let in_bucket = |name: &str| {
+            let bucket = name.strip_suffix(".files").or(name.strip_suffix(".chunks"));
+            bucket.is_some_and(|bucket| groups[2].1.iter().any(|other| other == bucket))
+        };
+        let others: Vec<_> = collections
+            .iter()
+            .filter(|collection| !in_bucket(&collection.name))
+            .collect();
+        for collection in others {
             let group = match collection.collection_type.as_str() {
-                _ if collection.name.starts_with("system.") => 2,
+                _ if collection.name.starts_with("system.") => 3,
                 "view" => 1,
                 _ => 0,
             };
@@ -669,6 +693,9 @@ impl Workspace {
                         Node::Connection(_) => Some(IconName::Server),
                         Node::Database(..) => Some(IconName::Database),
                         Node::Collection(..) if item.id.contains("/Views/") => Some(IconName::Eye),
+                        Node::Collection(..) if item.id.contains(&format!("/{BUCKETS}/")) => {
+                            Some(IconName::Archive)
+                        }
                         Node::Collection(..) => Some(IconName::Layers),
                         Node::Users(_) => Some(IconName::Users),
                         Node::Other => Some(IconName::Folder),
@@ -1013,6 +1040,7 @@ impl Render for Workspace {
                     .child(match &showing.view {
                         View::Collection(view) => view.clone().into_any_element(),
                         View::Users(view) => view.clone().into_any_element(),
+                        View::Files(view) => view.clone().into_any_element(),
                     })
                     .into_any_element(),
                 None => self.render_connections(cx),
