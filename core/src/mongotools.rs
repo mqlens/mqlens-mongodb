@@ -9,7 +9,7 @@ use serde::Serialize;
 
 /// URI options whose values are secrets in their own right (lowercase, with
 /// `=`): every spelling `normalize_mongodb_uri_options` accepts.
-const SECRET_URI_OPTIONS: &[&str] = &[
+pub(crate) const SECRET_URI_OPTIONS: &[&str] = &[
     "proxypassword=",
     "tlscertificatekeyfilepassword=",
     "sslcertificatekeyfilepassword=",

@@ -13,6 +13,7 @@ use crate::generate::GenerateView;
 use crate::import::{ImportEvent, ImportView};
 use crate::monitor::MonitorView;
 use crate::restore::RestoreView;
+use crate::share::{self, ShareView};
 use crate::tasks::{State, Tasks};
 use crate::theme::danger_text;
 use crate::users::UsersView;
@@ -176,6 +177,7 @@ enum View {
     Monitor(Entity<MonitorView>),
     Import(Entity<ImportView>),
     Dump(Entity<DumpView>),
+    Share(Entity<ShareView>),
     Restore(Entity<RestoreView>),
     Generate(Entity<GenerateView>),
     Copy(Entity<CopyView>),
@@ -915,6 +917,25 @@ impl Workspace {
         });
     }
 
+    /// Writes the saved connections down.
+    fn share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let profiles = self.saved.iter().map(|saved| saved.profile.clone());
+        let profiles = profiles.collect();
+        let view = cx.new(|cx| ShareView::new(profiles, window, cx));
+        cx.subscribe(&view, |this, _, _: &share::Closed, cx| {
+            this.showing = None;
+            this.select_shown(cx);
+            cx.notify();
+        })
+        .detach();
+        // No row of the tree has this name.
+        let node = "share".into();
+        let view = View::Share(view);
+        self.showing = Some(Showing { node, view });
+        self.select_shown(cx);
+        cx.notify();
+    }
+
     /// Writes a server, a database or a collection to files.
     fn dump(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx, move |this, window, cx| {
@@ -1082,6 +1103,7 @@ impl Workspace {
             | View::Monitor(_)
             | View::Import(_)
             | View::Dump(_)
+            | View::Share(_)
             | View::Restore(_)
             | View::Generate(_)
             | View::Copy(_)
@@ -1325,7 +1347,19 @@ impl Workspace {
             .child(
                 bar(cx)
                     .child(title("Connections"))
-                    .child(div().text_color(muted).child(self.saved.len().to_string())),
+                    .child(div().text_color(muted).child(self.saved.len().to_string()))
+                    .child(div().flex_1())
+                    .when(!self.saved.is_empty(), |bar| {
+                        bar.child(
+                            Button::new("export-connections")
+                                .ghost()
+                                .icon(IconName::Upload)
+                                .label("Export")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.share(window, cx)),
+                                ),
+                        )
+                    }),
             )
             .child(
                 v_flex()
@@ -1625,6 +1659,7 @@ impl Render for Workspace {
                         View::Monitor(view) => view.clone().into_any_element(),
                         View::Import(view) => view.clone().into_any_element(),
                         View::Dump(view) => view.clone().into_any_element(),
+                        View::Share(view) => view.clone().into_any_element(),
                         View::Restore(view) => view.clone().into_any_element(),
                         View::Generate(view) => view.clone().into_any_element(),
                         View::Copy(view) => view.clone().into_any_element(),

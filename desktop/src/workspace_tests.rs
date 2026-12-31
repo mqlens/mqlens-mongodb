@@ -3151,3 +3151,78 @@ async fn databases_can_be_dumped_and_restored(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[gpui_kit::test]
+async fn connections_can_be_exported(cx: &mut TestAppContext) {
+    let window = open(
+        cx,
+        &[
+            "mongodb://ada:s3cret@one:27017/?appName=x",
+            "mongodb://two:27017/",
+            "mongodb+srv://nowhere.invalid/",
+        ],
+    );
+    let copied = |cx: &mut TestAppContext| {
+        let item = cx.read_from_clipboard().unwrap();
+        item.text().unwrap_or_default()
+    };
+    let waits = |cx: &mut TestAppContext, id: &'static str| {
+        look(cx, window, |window| window.find(id).disabled()) == Some(true)
+    };
+    click(cx, window, "export-connections").await;
+    wait_for_label(
+        cx,
+        window,
+        "share-status",
+        "3 connections, without passwords",
+    )
+    .await;
+    click(cx, window, "share-copy").await;
+    let text = copied(cx);
+    let all: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(all["connections"][0]["name"], "Server 0");
+    assert_eq!(all["connections"].as_array().unwrap().len(), 3);
+    assert!(!text.contains("s3cret"), "{text}");
+
+    // Names that need DNS can be looked up, which may fail.
+    click(cx, window, "share-hosts").await;
+    wait_for_label(cx, window, "share-error", "Server 2: ").await;
+    assert!(waits(cx, "share-copy") && waits(cx, "share-save"));
+    click(cx, window, ("share-pick", 2usize)).await;
+    wait_for_label(cx, window, "share-status", "2 connections").await;
+
+    // One alone is only its address.
+    click(cx, window, ("share-pick", 1usize)).await;
+    click(cx, window, "share-passwords").await;
+    wait_for_label(
+        cx,
+        window,
+        "share-status",
+        "1 connection, with its password",
+    )
+    .await;
+    click(cx, window, "share-copy").await;
+    assert_eq!(copied(cx), "mongodb://ada:s3cret@one:27017/?appName=x");
+    click(cx, window, "share-settings").await;
+    click(cx, window, "share-copy").await;
+    assert_eq!(copied(cx), "mongodb://ada:s3cret@one:27017/");
+
+    let folder = std::env::temp_dir().join(format!("mqlens_share_{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("one.txt");
+    click(cx, window, "share-save").await;
+    let chosen = file.clone();
+    cx.simulate_new_path_selection(|_| Some(chosen));
+    wait_for_label(cx, window, "share-status", "Saved to one.txt").await;
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(saved, "mongodb://ada:s3cret@one:27017/\n");
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    click(cx, window, "share-all").await;
+    wait_for_label(cx, window, "share-error", "Server 2: ").await;
+    click(cx, window, "share-all").await;
+    wait_for_label(cx, window, "share-status", "Choose a connection").await;
+    assert!(waits(cx, "share-copy"));
+    click(cx, window, "close-share").await;
+    wait_for(cx, window, "export-connections").await;
+}

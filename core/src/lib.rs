@@ -32,6 +32,7 @@ pub mod pipeline;
 pub mod profiles;
 pub mod query_text;
 pub mod schema;
+pub mod share;
 pub mod ssh_tunnel;
 pub mod store;
 pub mod summary;

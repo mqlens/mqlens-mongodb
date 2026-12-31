@@ -27,6 +27,7 @@ mod pipeline;
 mod restore;
 mod results;
 mod schema;
+mod share;
 mod tasks;
 mod theme;
 mod tools;
