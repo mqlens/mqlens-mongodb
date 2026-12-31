@@ -1,6 +1,6 @@
 use mongodb::bson::{doc, oid::ObjectId, Document};
 use mqlens_core::connect::Connection;
-use mqlens_core::mcp::{Agents, Event, Server, Write};
+use mqlens_core::mcp::{Affects, Agents, Event, Server, Write};
 use mqlens_core::oidc_login::no_browser_opener;
 use mqlens_core::profiles::ConnectionProfile;
 use serde_json::{json, Value};
@@ -273,7 +273,7 @@ async fn a_person_decides_each_write() {
     let database = mongodb::Client::with_uri_str(&uri).await.unwrap().database(&name);
     let people = database.collection::<Document>("people");
     people.insert_many([doc! { "_id": 1, "a": 1 }, doc! { "_id": 2, "a": 1 }]).await.unwrap();
-    let profiles = ["normal", "read_only"].map(|mode| profile(mode, &uri, mode, true));
+    let profiles = ["normal", "read_only", "confirm_destructive"].map(|mode| profile(mode, &uri, mode, true));
     let (server, _agents, mut events) = start(profiles.to_vec()).await;
     let mut agent = Agent::new(&server).await;
     let normal = agent.call("connect", json!({ "profile_id": "normal" })).await.unwrap()["connectionId"].take();
@@ -303,7 +303,7 @@ async fn a_person_decides_each_write() {
     let (refused, _) = tokio::join!(agent.call("update_many", arguments.clone()), async {
         let write = asked(&mut events).await;
         assert_eq!((write.tool, write.connection.as_str()), ("update_many", "Server normal"));
-        assert_eq!((write.namespace.as_str(), write.affects), (&*format!("{name}.people"), Some(2)));
+        assert_eq!((write.namespace.as_str(), write.affects), (&*format!("{name}.people"), Affects::About(2)));
         assert!(write.what.contains("$set") && write.what.contains("ISODate"), "{}", write.what);
         assert_eq!(people.count_documents(doc! { "b": { "$exists": true } }).await.unwrap(), 0);
         write.answer.send(false).unwrap();
@@ -315,6 +315,42 @@ async fn a_person_decides_each_write() {
     });
     assert!(refused.unwrap_err().starts_with("update_many was not confirmed by the user"));
     assert_eq!(people.count_documents(doc! { "b": { "$exists": true } }).await.unwrap(), 0);
+
+    // One question at a time: a click on one must not land on the next.
+    let mut second = Agent::new(&server).await;
+    let (first, other, _) = tokio::join!(
+        agent.call("update_many", arguments.clone()),
+        second.call("update_many", arguments.clone()),
+        async {
+            let write = asked(&mut events).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!matches!(events.try_recv(), Ok(Event::Write(_))));
+            write.answer.send(false).unwrap();
+            asked(&mut events).await.answer.send(false).unwrap();
+        }
+    );
+    assert!(first.is_err() && other.is_err());
+
+    // The person is told when nobody knows how much it is, and types the name
+    // where the connection asks for that.
+    let careful = agent.call("connect", json!({ "profile_id": "confirm_destructive" })).await.unwrap();
+    let odd = json!({ "filter": { "$nothing": 1 }, "update": { "$set": { "b": 1 } } });
+    let odd = at(&careful["connectionId"], odd);
+    for tool in ["update_many", "delete_many"] {
+        let (refused, _) = tokio::join!(agent.call(tool, odd.clone()), async {
+            let write = asked(&mut events).await;
+            assert_eq!((write.affects, write.type_name.as_deref()), (Affects::Unknown, Some("people")));
+            write.answer.send(false).unwrap();
+        });
+        assert!(refused.is_err());
+    }
+    let insert = at(&careful["connectionId"], json!({ "document": { "a": 3 } }));
+    let (refused, _) = tokio::join!(agent.call("insert_one", insert), async {
+        let write = asked(&mut events).await;
+        assert_eq!((write.affects, write.type_name), (Affects::New, None));
+        write.answer.send(false).unwrap();
+    });
+    assert!(refused.is_err());
 
     let (done, _) = tokio::join!(agent.call("update_many", arguments), allow(&mut events));
     assert_eq!(done, Ok(json!({ "modifiedCount": 2 })));

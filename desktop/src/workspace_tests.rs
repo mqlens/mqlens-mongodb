@@ -9,6 +9,7 @@ use gpui_kit::{
     base::Root, px, size,
 };
 use mongodb::bson::{Document, doc};
+use mqlens_core::mcp::Affects;
 use mqlens_core::oidc::mock_idp::MockIdp;
 use mqlens_core::oidc::test_support::{browse, oidc_mongod};
 use mqlens_core::profiles::ConnectionProfile;
@@ -3765,6 +3766,7 @@ async fn agents_can_use_what_is_shared(cx: &mut TestAppContext) {
         let (address, insert) = (address.clone(), insert.clone());
         async move |_| call_as_agent(address, "insert_one", insert).await
     });
+    wait_until_allowed(cx, window).await;
     click(cx, window, "allow-write").await;
     assert_eq!(calling.await, "{\"insertedId\":1}");
     assert_eq!(count(), 1);
@@ -3818,6 +3820,15 @@ async fn agents_can_use_what_is_shared(cx: &mut TestAppContext) {
     runtime.block_on(async { database.drop().await }).unwrap();
 }
 
+async fn wait_until_allowed(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+        window
+            .try_find("allow-write")
+            .is_some_and(|button| button.disabled() != Some(true))
+    })
+    .await;
+}
+
 #[gpui_kit::test]
 async fn a_question_goes_when_nobody_waits_for_it(cx: &mut TestAppContext) {
     let window = open(cx, &[]);
@@ -3827,7 +3838,8 @@ async fn a_question_goes_when_nobody_waits_for_it(cx: &mut TestAppContext) {
         connection: "Server".into(),
         namespace: "shop.orders".into(),
         what: "{ filter: {} }".into(),
-        affects: Some(12),
+        affects: Affects::About(12),
+        type_name: None,
         answer,
     };
     cx.update_window(window, |_, window, cx| agents::ask(write, window, cx))
@@ -3845,12 +3857,41 @@ async fn a_question_goes_when_nobody_waits_for_it(cx: &mut TestAppContext) {
         connection: "Server".into(),
         namespace: "shop.orders".into(),
         what: "{ filter: {} }".into(),
-        affects: None,
+        affects: Affects::Unknown,
+        type_name: Some("orders".into()),
         answer,
     };
     cx.update_window(window, |_, window, cx| agents::ask(write, window, cx))
         .unwrap();
-    wait_for(cx, window, "agent-write").await;
+    let what = "An agent wants to use delete_many on shop.orders, Server. MQLens could not count the documents, so it may be all of them.";
+    wait_for_label(cx, window, "agent-write", what).await;
     press(cx, window, "escape");
     assert_eq!(waiting.await, Ok(false));
+    wait_until_gone(cx, window, "agent-write").await;
+
+    // A click that was meant for something else allows nothing.
+    let (answer, mut waiting) = tokio::sync::oneshot::channel();
+    let write = mqlens_core::mcp::Write {
+        tool: "delete_many",
+        connection: "Server".into(),
+        namespace: "shop.orders".into(),
+        what: "{ filter: {} }".into(),
+        affects: Affects::About(1),
+        type_name: Some("orders".into()),
+        answer,
+    };
+    cx.update_window(window, |_, window, cx| agents::ask(write, window, cx))
+        .unwrap();
+    fill(cx, window, "write-name", "orders").await;
+    click(cx, window, "allow-write").await;
+    assert!(waiting.try_recv().is_err());
+    // Later it still takes the right name.
+    std::thread::sleep(Duration::from_millis(1100));
+    fill(cx, window, "write-name", "order").await;
+    click(cx, window, "allow-write").await;
+    assert!(waiting.try_recv().is_err());
+    fill(cx, window, "write-name", "orders").await;
+    wait_until_allowed(cx, window).await;
+    click(cx, window, "allow-write").await;
+    assert_eq!(waiting.await, Ok(true));
 }

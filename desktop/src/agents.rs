@@ -7,7 +7,7 @@ use crate::highlight;
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     dialog::DialogId,
     h_flex,
@@ -20,7 +20,7 @@ use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Entity, IntoElement, Role, SharedString, Task, Window,
     div, px,
 };
-use mqlens_core::mcp::{ANSWER_WITHIN, Agents, Call, Event, Server, Write, new_token};
+use mqlens_core::mcp::{ANSWER_WITHIN, Affects, Agents, Call, Event, Server, Write, new_token};
 use mqlens_core::profiles::ConnectionProfile;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -28,6 +28,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 const MOST_CALLS: usize = 200;
+/// A click under way when the question opens was meant for something else.
+const ALLOW_AFTER: Duration = Duration::from_secs(1);
 
 pub struct AgentsView {
     pub agents: Arc<Agents>,
@@ -390,6 +392,8 @@ struct WriteView {
     what: SharedString,
     text: Entity<EditorState>,
     lines: usize,
+    /// What has to be typed first.
+    type_name: Option<(SharedString, Entity<InputState>)>,
     asked: Instant,
     answer: Option<oneshot::Sender<bool>>,
     dialog: Option<DialogId>,
@@ -422,12 +426,24 @@ impl WriteView {
             namespace,
             what: text,
             affects,
+            type_name,
             answer,
         } = write;
         let mut what = format!("An agent wants to use {tool} on {namespace}, {connection}.");
-        if let Some(count) = affects {
-            what += &format!(" It is about {}.", crate::tasks::documents(count));
+        match affects {
+            Affects::New => {}
+            Affects::About(count) => {
+                what += &format!(" It is about {}.", crate::tasks::documents(count));
+            }
+            Affects::Unknown => {
+                what += " MQLens could not count the documents, so it may be all of them.";
+            }
         }
+        let type_name = type_name.map(|name| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+            (name.into(), input)
+        });
         let waiting = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -456,6 +472,7 @@ impl WriteView {
                 editor.set_highlighter_factory(highlight::factory(), cx);
                 editor
             }),
+            type_name,
             asked: Instant::now(),
             answer: Some(answer),
             dialog: None,
@@ -479,6 +496,11 @@ impl WriteView {
 
 impl Render for WriteView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let typed = self
+            .type_name
+            .as_ref()
+            .is_none_or(|(name, input)| input.read(cx).value() == *name);
+        let may_allow = typed && self.asked.elapsed() >= ALLOW_AFTER;
         let left = ANSWER_WITHIN.saturating_sub(self.asked.elapsed()).as_secs();
         let button = |id: &'static str, allowed: bool| {
             Button::new(id).on_click(cx.listener(move |this, _, window, cx| {
@@ -507,12 +529,24 @@ impl Render for WriteView {
             .child(div().text_color(cx.theme().muted_foreground).child(format!(
                 "Allow it only if you asked for this. It is refused on its own in {left} seconds."
             )))
+            .children(self.type_name.as_ref().map(|(name, input)| {
+                let label = format!("Type {name} to allow it");
+                v_flex()
+                    .gap(px(6.))
+                    .child(label.clone())
+                    .child(Input::new(input).id("write-name").aria_label(label))
+            }))
             .child(
                 h_flex()
                     .justify_end()
                     .gap(px(8.))
                     .child(button("refuse-write", false).outline().label("Refuse"))
-                    .child(button("allow-write", true).primary().label("Allow once")),
+                    .child(
+                        button("allow-write", true)
+                            .primary()
+                            .label("Allow once")
+                            .disabled(!may_allow),
+                    ),
             )
     }
 }

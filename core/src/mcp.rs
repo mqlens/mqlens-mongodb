@@ -49,6 +49,8 @@ pub struct Agents {
     /// What the person opened.
     live: Mutex<Live>,
     events: mpsc::UnboundedSender<Event>,
+    /// Held while the person is asked, about one write at a time.
+    asking: tokio::sync::Mutex<()>,
 }
 
 type Live = BTreeMap<String, (usize, Arc<Connection>)>;
@@ -65,9 +67,19 @@ pub struct Write {
     pub connection: String,
     pub namespace: String,
     pub what: String,
-    /// How many documents it is about, if that could be counted.
-    pub affects: Option<u64>,
+    pub affects: Affects,
+    /// What the person types to allow it, where the connection asks for that.
+    pub type_name: Option<String>,
     pub answer: oneshot::Sender<bool>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Affects {
+    /// Nothing that is there already.
+    New,
+    About(u64),
+    /// It could not be counted.
+    Unknown,
 }
 
 /// What an agent did. It leaves out what was looked for or written.
@@ -105,7 +117,7 @@ fn lock(live: &Mutex<Live>) -> MutexGuard<'_, Live> {
 impl Agents {
     pub fn new(version: &'static str, profiles: Vec<ConnectionProfile>) -> (Arc<Self>, mpsc::UnboundedReceiver<Event>) {
         let (events, told) = mpsc::unbounded_channel();
-        (Arc::new(Self { version, profiles, live: Mutex::default(), events }), told)
+        (Arc::new(Self { version, profiles, live: Mutex::default(), events, asking: Default::default() }), told)
     }
 
     /// Shows agents a connection that the person opened, if its profile allows it.
@@ -293,9 +305,11 @@ impl Session {
 
     /// Waits until the person allows a write.
     async fn allowed(&self, tool: &'static str, asked: Asked<'_>) -> Result<(), String> {
+        let _asking = self.agents.asking.lock().await;
         let (answer, answered) = oneshot::channel();
-        let Asked { connection, namespace, what, affects } = asked;
-        let write = Write { tool, connection, namespace: namespace.into(), what: to_text(&what), affects, answer };
+        let Asked { connection, namespace, what, affects, type_name } = asked;
+        let what = to_text(&what);
+        let write = Write { tool, connection, namespace: namespace.into(), what, affects, type_name, answer };
         let sent = self.agents.events.send(Event::Write(write));
         sent.map_err(|_| format!("{tool} needs the user's confirmation and MQLens could not ask for it."))?;
         match tokio::time::timeout(ANSWER_WITHIN, answered).await {
@@ -317,7 +331,8 @@ struct Asked<'a> {
     connection: String,
     namespace: &'a str,
     what: Document,
-    affects: Option<u64>,
+    affects: Affects,
+    type_name: Option<String>,
 }
 
 fn may_write(connection: &Connection, confirmed: bool, tool: &str) -> Result<(), String> {
@@ -328,8 +343,11 @@ fn may_write(connection: &Connection, confirmed: bool, tool: &str) -> Result<(),
 }
 
 /// How many documents a write is about, unless that takes too long to tell.
-async fn affected(connection: &Connection, database: &str, collection: &str, query: &Find) -> Option<u64> {
-    tokio::time::timeout(COUNT_WITHIN, connection.count_exactly(database, collection, query)).await.ok()?.ok()
+async fn affected(connection: &Connection, database: &str, collection: &str, query: &Find) -> Affects {
+    match tokio::time::timeout(COUNT_WITHIN, connection.count_exactly(database, collection, query)).await {
+        Ok(Ok(count)) => Affects::About(count),
+        _ => Affects::Unknown,
+    }
 }
 
 #[tool_router]
@@ -554,7 +572,13 @@ impl Session {
         self.on("insert_one", &id, at, |connection, name| async move {
             may_write(&connection, args._confirm, "insert_one")?;
             let document = document(args.document, "document")?;
-            let asked = Asked { connection: name, namespace: at, what: document.clone(), affects: None };
+            let asked = Asked {
+                connection: name,
+                namespace: at,
+                what: document.clone(),
+                affects: Affects::New,
+                type_name: None,
+            };
             self.allowed("insert_one", asked).await?;
             let id = connection.insert(&args.database, &args.collection, document).await?;
             Ok((InsertOneResult { inserted_id: id.into_relaxed_extjson() }, "You allowed it, 1 added".to_string()))
@@ -579,6 +603,7 @@ impl Session {
                 namespace: at,
                 what: doc! { "filter": query.filter.clone(), "update": shown },
                 affects: affected(&connection, &args.database, &args.collection, &query).await,
+                type_name: connection.asks_for_name().then(|| args.collection.clone()),
             };
             self.allowed("update_many", asked).await?;
             let changed = connection.update_many(&args.database, &args.collection, &query, &update, true).await?;
@@ -601,6 +626,7 @@ impl Session {
                 namespace: at,
                 what: doc! { "filter": query.filter.clone() },
                 affects: affected(&connection, &args.database, &args.collection, &query).await,
+                type_name: connection.asks_for_name().then(|| args.collection.clone()),
             };
             self.allowed("delete_many", asked).await?;
             let gone = connection.delete_many(&args.database, &args.collection, &query, true).await?;
@@ -628,7 +654,11 @@ impl Session {
                 }
             }
             let text = to_text(&index);
-            self.allowed("create_index", Asked { connection: name, namespace: at, what: index, affects: None }).await?;
+            self.allowed(
+                "create_index",
+                Asked { connection: name, namespace: at, what: index, affects: Affects::New, type_name: None },
+            )
+            .await?;
             let name = connection.create_index(&args.database, &args.collection, &text).await?;
             Ok((CreateIndexResult { name }, "You allowed it, 1 index created".to_string()))
         })
