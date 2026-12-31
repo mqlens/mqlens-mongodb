@@ -687,6 +687,19 @@ async fn a_document_can_be_changed_added_and_deleted(cx: &mut TestAppContext) {
     .await;
     click(cx, window, ("row", 0usize)).await;
     wait_for_document(cx, window, Some("{\n  _id: 1,\n  name: \"Ada\"\n}")).await;
+    // Everything on the left still fits beside it.
+    look(cx, window, |window| {
+        let document = window.find("document").bounds().left();
+        for id in [
+            "show-pipeline",
+            "show-schema",
+            "show-indexes",
+            "view-json",
+            "insert",
+        ] {
+            assert!(window.find(id).bounds().right() < document, "{id}");
+        }
+    });
 
     // A mistake keeps what was typed.
     write_document(cx, window, "{ _id: 1, name: }");
@@ -1157,4 +1170,122 @@ async fn pipelines_can_be_run_and_looked_into(cx: &mut TestAppContext) {
     .await;
     assert_eq!(made(), 2);
     runtime.block_on(async { db.drop().await.unwrap() });
+}
+
+#[gpui_kit::test]
+async fn a_schema_is_shown_and_rules_can_be_changed(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_schema_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let db = mongodb::Client::with_uri_str(&uri)
+            .await
+            .unwrap()
+            .database(&name);
+        let people = [
+            doc! { "_id": 1, "a": "x", "b": 1 },
+            doc! { "_id": 2, "a": "y", "b": 1.5 },
+            doc! { "_id": 3 },
+        ];
+        db.collection("people").insert_many(people).await.unwrap();
+        db.create_collection("some")
+            .view_on("people".to_string())
+            .await
+            .unwrap();
+        db
+    });
+    let add = |id: i32| {
+        let people = db.collection::<Document>("people");
+        runtime.block_on(async { people.insert_one(doc! { "_id": id }).await.is_ok() })
+    };
+    let window = open(cx, &[&uri, &uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    let database = format!("0/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/people")).await;
+    click(cx, window, "show-schema").await;
+    wait_for_label(cx, window, "schema-summary", "3 documents read, 3 fields").await;
+    click_row(cx, window, "a, String, 66%, x, y").await;
+    click_row(cx, window, "b, Double 50%, Int32 50%, 66%, 1, 1.5").await;
+
+    click(cx, window, "show-rules").await;
+    wait_for_label(cx, window, "level-strict", "Every write, chosen").await;
+    wait_for_label(cx, window, "action-error", "Reject it, chosen").await;
+    let disabled = |cx: &mut TestAppContext, id: &'static str| {
+        look(cx, window, |window| window.find(id).disabled()) == Some(true)
+    };
+    assert!(disabled(cx, "apply-rules"));
+    write_in(cx, window, "rules", "{ a: ");
+    click(cx, window, "check-rules").await;
+    wait_for_label(cx, window, "rules-error", "Line 1").await;
+    write_in(cx, window, "rules", "{ a: { $exists: true } }");
+    click(cx, window, "check-rules").await;
+    let breaks = "1 stored document breaks these rules.";
+    wait_for_label(cx, window, "rules-done", breaks).await;
+    assert!(add(10));
+    // Leaving asks first.
+    click(cx, window, "show-documents").await;
+    click(cx, window, "cancel").await;
+    click(cx, window, "apply-rules").await;
+    wait_for_label(cx, window, "rules-done", "The rules were applied.").await;
+    assert!(!add(11));
+    assert!(disabled(cx, "apply-rules"));
+
+    // Only how strict they are.
+    click(cx, window, "level-off").await;
+    wait_for_label(cx, window, "level-off", "None, chosen").await;
+    click(cx, window, "apply-rules").await;
+    wait_for_label(cx, window, "rules-done", "The rules were applied.").await;
+    assert!(add(11));
+
+    click(cx, window, "generate-rules").await;
+    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+        window.try_find_by_label("Rules").is_some_and(|rules| {
+            rules
+                .value()
+                .is_some_and(|text| text.contains("$jsonSchema"))
+        })
+    })
+    .await;
+    click(cx, window, "show-documents").await;
+    click(cx, window, "ok").await;
+    wait_for_summary(cx, window, "Showing 1 to 3 of 3").await;
+
+    // A view has fields, and no rules of its own.
+    click(cx, window, format!("{database}/Views")).await;
+    click(cx, window, format!("{database}/Views/some")).await;
+    click(cx, window, "show-schema").await;
+    wait_for_label(cx, window, "schema-summary", "5 documents read, 3 fields").await;
+    assert!(look(cx, window, |window| window
+        .try_find("show-rules")
+        .is_none()));
+
+    // On a read-only connection they can only be read.
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 1usize)).await;
+    let database = format!("1/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/people")).await;
+    click(cx, window, "show-schema").await;
+    click(cx, window, "show-rules").await;
+    wait_for_label(cx, window, "level-off", "None, chosen").await;
+    for id in ["apply-rules", "generate-rules"] {
+        assert!(look(cx, window, |window| window.try_find(id).is_none()));
+    }
+    assert!(disabled(cx, "level-strict"));
+
+    // Rules that cannot be read cannot be replaced either.
+    click(cx, window, "show-documents").await;
+    click(cx, window, "show-connections").await;
+    let database = format!("0/{name}");
+    click(cx, window, format!("{database}/Collections/people")).await;
+    runtime.block_on(async { db.drop().await.unwrap() });
+    click(cx, window, "show-schema").await;
+    click(cx, window, "show-rules").await;
+    wait_for_label(cx, window, "rules-error", "There is no collection people.").await;
+    assert!(look(cx, window, |window| window
+        .try_find("apply-rules")
+        .is_none()));
 }

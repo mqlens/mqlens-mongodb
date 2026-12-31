@@ -9,6 +9,7 @@ use crate::indexes::IndexesView;
 use crate::many::{ManyEvent, ManyView};
 use crate::pipeline::PipelineView;
 use crate::results::Results;
+use crate::schema::SchemaView;
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -55,6 +56,8 @@ pub struct CollectionView {
     beside: Option<Beside>,
     /// On show instead of the documents.
     indexes: Option<Entity<IndexesView>>,
+    /// On show instead of the documents.
+    schema: Option<Entity<SchemaView>>,
     /// Kept, with what is typed in it, once opened.
     pipeline: Option<Entity<PipelineView>>,
     /// Whether the pipeline is on show instead of the documents.
@@ -145,6 +148,7 @@ impl CollectionView {
             running: None,
             beside: None,
             indexes: None,
+            schema: None,
             pipeline: None,
             aggregating: false,
             done: None,
@@ -264,6 +268,10 @@ impl CollectionView {
         if indexes.is_some_and(|indexes| indexes.read(cx).is_changed(cx)) {
             return true;
         }
+        let schema = self.schema.as_ref();
+        if schema.is_some_and(|schema| schema.read(cx).is_changed(cx)) {
+            return true;
+        }
         match &self.beside {
             Some(Beside::Document(document)) => document.read(cx).is_changed(cx),
             Some(Beside::Many(many)) => many.read(cx).is_changed(cx),
@@ -284,6 +292,23 @@ impl CollectionView {
         }
         self.aggregating = true;
         cx.notify();
+    }
+
+    fn show_schema(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = self.is_beside_unsaved(cx);
+        unless_unsaved(self, unsaved, window, cx, |this, window, cx| {
+            let place = this.place.clone();
+            let schema = cx.new(|cx| SchemaView::new(place, window, cx));
+            cx.subscribe(&schema, |this, _, _, cx| {
+                this.schema = None;
+                cx.notify();
+            })
+            .detach();
+            this._opening = Task::ready(());
+            this.beside = None;
+            this.schema = Some(schema);
+            cx.notify();
+        });
     }
 
     fn show_indexes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -686,6 +711,9 @@ impl Render for CollectionView {
         if let Some(indexes) = &self.indexes {
             return indexes.clone().into_any_element();
         }
+        if let Some(schema) = &self.schema {
+            return schema.clone().into_any_element();
+        }
         if let Some(pipeline) = self.pipeline.as_ref().filter(|_| self.aggregating) {
             return pipeline.clone().into_any_element();
         }
@@ -699,7 +727,6 @@ impl Render for CollectionView {
                     h_flex()
                         .flex_none()
                         .gap(px(12.))
-                        .child(Results::render_views(&self.results, cx))
                         .child(
                             Button::new("show-pipeline")
                                 .ghost()
@@ -709,6 +736,16 @@ impl Render for CollectionView {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.show_pipeline(window, cx)
                                 })),
+                        )
+                        .child(
+                            Button::new("show-schema")
+                                .ghost()
+                                .small()
+                                .icon(IconName::ListChecks)
+                                .label("Schema")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.show_schema(window, cx)),
+                                ),
                         )
                         .when(!self.place.is_view, |this| {
                             this.child(
@@ -721,11 +758,19 @@ impl Render for CollectionView {
                                         this.show_indexes(window, cx)
                                     })),
                             )
-                        })
-                        .children(self.render_writes(cx)),
+                        }),
                 ),
             )
             .child(self.render_query(window, cx))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .px(px(16.))
+                    .pb(px(10.))
+                    .justify_between()
+                    .child(Results::render_views(&self.results, cx))
+                    .children(self.render_writes(cx)),
+            )
             .child(div().flex_1().min_h_0().children(page))
             .child(self.render_footer(cx));
         h_flex()

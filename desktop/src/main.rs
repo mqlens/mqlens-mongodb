@@ -15,6 +15,7 @@ mod indexes;
 mod many;
 mod pipeline;
 mod results;
+mod schema;
 mod theme;
 mod workspace;
 #[cfg(test)]
