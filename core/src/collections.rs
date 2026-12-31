@@ -39,11 +39,15 @@ impl Connection {
         Ok(())
     }
 
-    /// Whether `name` may go, or go by another name.
-    fn may_lose(&self, name: &str, confirmed: bool) -> Result<(), String> {
+    /// Whether a collection, or else the database, may go or go by another name.
+    fn may_lose(&self, database: &str, collection: Option<&str>, confirmed: bool) -> Result<(), String> {
         self.may_make()?;
-        if OWN.contains(&name) || name.starts_with("system.") {
-            return Err(own(name));
+        // People do keep collections in admin.
+        if OWN.contains(&database) && !(database == "admin" && collection.is_some()) {
+            return Err(own(database));
+        }
+        if let Some(system) = collection.filter(|name| name.starts_with("system.")) {
+            return Err(own(system));
         }
         if self.asks_for_name() && !confirmed {
             return Err(CONFIRM_MSG.into());
@@ -102,7 +106,7 @@ impl Connection {
     }
 
     pub async fn rename_collection(&self, database: &str, from: &str, to: &str, confirmed: bool) -> Result<(), String> {
-        self.may_lose(from, confirmed)?;
+        self.may_lose(database, Some(from), confirmed)?;
         named(to)?;
         self.move_to((database, from), (database, to)).await
     }
@@ -110,10 +114,17 @@ impl Connection {
     /// Moves every collection to a database of the new name, for MongoDB has no
     /// renaming of its own. The server moves indexes and options along.
     pub async fn rename_database(&self, from: &str, to: &str, confirmed: bool) -> Result<(), String> {
-        self.may_lose(from, confirmed)?;
+        self.may_lose(from, None, confirmed)?;
         named(to)?;
+        // The server would take the rest for the start of a collection's name.
+        if to.contains('.') {
+            return Err("A database's name cannot have a dot.".into());
+        }
         if self.databases().await?.iter().any(|name| name == to) {
             return Err(format!("There is already a database called {to}."));
+        }
+        if OWN.contains(&to) {
+            return Err(own(to));
         }
         let mut held = self.collections(from).await?;
         // The list of views and what the profiler kept.
@@ -150,7 +161,7 @@ impl Connection {
 
     /// Drops a collection or a view.
     pub async fn drop_collection(&self, database: &str, name: &str, confirmed: bool) -> Result<(), String> {
-        self.may_lose(name, confirmed)?;
+        self.may_lose(database, Some(name), confirmed)?;
         let dropped = self.client.database(database).collection::<Document>(name).drop().await;
         dropped.map_err(|e| refusal_of("drop", name, e))
     }
@@ -162,7 +173,7 @@ impl Connection {
     }
 
     pub async fn drop_database(&self, name: &str, confirmed: bool) -> Result<(), String> {
-        self.may_lose(name, confirmed)?;
+        self.may_lose(name, None, confirmed)?;
         self.client.database(name).drop().await.map_err(|e| refusal_of("drop", name, e))
     }
 

@@ -107,6 +107,13 @@ async fn names_change_and_nothing_else() {
 
     let taken = connection.rename_database(&name, "admin", false).await.unwrap_err();
     assert_eq!(taken, "There is already a database called admin.");
+    // The server would read this as a collection of another database.
+    let dotted = connection.rename_database(&name, "shop.old", false).await.unwrap_err();
+    assert_eq!(dotted, "A database's name cannot have a dot.");
+    assert_eq!(client.list_database_names().await.unwrap().iter().filter(|name| *name == "shop.old").count(), 0);
+    assert_eq!(connection.held(&name, Some("a")).await.unwrap(), "2 documents and 2 indexes");
+    let own = connection.rename_database(&name, "config", false).await.unwrap_err();
+    assert!(own.starts_with("MongoDB keeps its own") || own.starts_with("There is already"), "{own}");
     connection.rename_database(&name, &new, false).await.unwrap();
     let databases = client.list_database_names().await.unwrap();
     assert!(databases.contains(&new) && !databases.contains(&name), "{databases:?}");
@@ -150,6 +157,12 @@ async fn guarded_connections_lose_nothing() {
     for own in ["admin", "config", "local"] {
         assert!(connection.drop_database(own, true).await.unwrap_err().starts_with("MongoDB keeps its own"));
         assert!(connection.rename_database(own, "b", true).await.unwrap_err().starts_with("MongoDB keeps its own"));
+    }
+    for own in ["config", "local"] {
+        let dropped = connection.drop_collection(own, "mqlens_none", true).await;
+        assert!(dropped.is_err_and(|error| error.starts_with("MongoDB keeps its own")));
+        let renamed = connection.rename_collection(own, "mqlens_none", "b", true).await;
+        assert!(renamed.is_err_and(|error| error.starts_with("MongoDB keeps its own")));
     }
     let system = connection.drop_collection(&name, "system.views", true).await.unwrap_err();
     assert!(system.starts_with("MongoDB keeps its own"), "{system}");
