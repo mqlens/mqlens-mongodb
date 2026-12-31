@@ -2,7 +2,6 @@
 
 use crate::connect::{first_of, refusal, refusal_of, Connection, READ_TIMEOUT};
 use crate::query_text::{parse, to_text};
-use futures::TryStreamExt;
 use mongodb::bson::{doc, Bson, Document};
 use serde::{Deserialize, Serialize};
 
@@ -239,10 +238,7 @@ impl Connection {
     }
 
     pub async fn rules(&self, database: &str, collection: &str) -> Result<Rules, String> {
-        let command = doc! { "listCollections": 1, "filter": { "name": collection } };
-        let failed = |e| refusal_of("read", "the rules", e);
-        let mut found = self.client.database(database).run_cursor_command(command).await.map_err(failed)?;
-        let Some(found) = found.try_next().await.map_err(failed)? else {
+        let Some(found) = self.described(database, collection).await? else {
             return Err(format!("There is no collection {collection}."));
         };
         let options = found.get_document("options").cloned().unwrap_or_default();

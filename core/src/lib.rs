@@ -11,6 +11,7 @@ pub mod browse;
 pub mod collections;
 pub mod complete;
 pub mod connect;
+pub mod copy;
 pub mod connection_test;
 pub mod driver_client;
 pub mod durable;

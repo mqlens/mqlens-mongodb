@@ -5,6 +5,7 @@ use crate::monitor::number;
 use crate::pipeline::Pipeline;
 use crate::profiles::{CONFIRM_MSG, READ_ONLY_MSG};
 use crate::query_text::parse;
+use futures::stream::TryStreamExt;
 use mongodb::bson::{doc, Document};
 
 /// The databases that MongoDB keeps for itself.
@@ -27,7 +28,7 @@ pub enum Kind {
     },
 }
 
-fn own(name: &str) -> String {
+pub(crate) fn own(name: &str) -> String {
     format!("MongoDB keeps its own data in {name}, so MQLens leaves it alone.")
 }
 
@@ -53,6 +54,14 @@ impl Connection {
             return Err(CONFIRM_MSG.into());
         }
         Ok(())
+    }
+
+    /// A collection or a view as the server lists it, if there is one.
+    pub(crate) async fn described(&self, database: &str, name: &str) -> Result<Option<Document>, String> {
+        let command = doc! { "listCollections": 1, "filter": { "name": name } };
+        let failed = |e| refusal_of("read about", name, e);
+        let mut found = self.client.database(database).run_cursor_command(command).await.map_err(failed)?;
+        found.try_next().await.map_err(failed)
     }
 
     /// The server says yes to making what is there already.

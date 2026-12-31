@@ -7,6 +7,7 @@ mod app_tests;
 mod change;
 mod collection;
 mod completion;
+mod copy;
 mod document;
 mod document_tree;
 mod documents;

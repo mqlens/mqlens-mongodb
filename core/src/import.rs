@@ -110,8 +110,8 @@ pub struct Done {
 }
 
 /// How many documents go to the server at once, and how many bytes they have.
-const BATCH: usize = 500;
-const BATCH_BYTES: usize = 16 << 20;
+pub(crate) const BATCH: usize = 500;
+pub(crate) const BATCH_BYTES: usize = 16 << 20;
 /// How many rows tell what a column holds.
 const SAMPLE: usize = 1000;
 /// The longest a document is as JSON. A stray quote may hide where it ends.
@@ -571,7 +571,7 @@ impl Import {
 }
 
 /// Adds `documents`, and to `done` what became of them.
-async fn add(
+pub(crate) async fn add(
     collection: &Collection<RawDocumentBuf>,
     documents: &[RawDocumentBuf],
     existing: Existing,
@@ -584,7 +584,7 @@ async fn add(
     };
     let errors = match error.kind.as_ref() {
         ErrorKind::InsertMany(InsertManyError { write_errors: Some(errors), .. }) if !errors.is_empty() => errors,
-        _ => return Err(refusal("import", error)),
+        _ => return Err(refusal("add", error)),
     };
     done.added += match stops {
         true => errors[0].index,
@@ -609,7 +609,7 @@ async fn add(
             // ponytail: one after another, as the same id may come twice.
             Existing::Replace => {
                 let replaced = collection.replace_one(doc! { "_id": id }, document).await;
-                replaced.map_err(|error| refusal("import", error))?;
+                replaced.map_err(|error| refusal("replace", error))?;
                 done.replaced += 1;
             }
         }

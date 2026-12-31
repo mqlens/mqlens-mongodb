@@ -2094,7 +2094,7 @@ async fn collections_and_databases_can_be_made_renamed_and_dropped(cx: &mut Test
         let names = items.iter().filter_map(|item| item.label());
         names.map(str::to_string).collect::<Vec<_>>()
     });
-    assert_eq!(items, ["Read again"]);
+    assert_eq!(items, ["Read again", "Copy to"]);
     press(cx, window, "escape");
 
     // A careful one asks for the name.
@@ -2448,4 +2448,102 @@ async fn documents_can_be_imported(cx: &mut TestAppContext) {
 
     std::fs::remove_dir_all(&folder).unwrap();
     runtime.block_on(async { db.drop().await }).unwrap();
+}
+
+#[gpui_kit::test]
+async fn collections_can_be_copied(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_copy_{}", std::process::id());
+    let other = format!("{name}_two");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = runtime
+        .block_on(mongodb::Client::with_uri_str(&uri))
+        .unwrap();
+    let (from, to) = (client.database(&name), client.database(&other));
+    let count = |db: &mongodb::Database, collection: &str| {
+        let work = db.collection::<Document>(collection);
+        runtime
+            .block_on(async { work.count_documents(doc! {}).await })
+            .unwrap()
+    };
+    let add = |db: &mongodb::Database, collection: &str, ids: std::ops::Range<i32>| {
+        let work = db.collection(collection);
+        runtime
+            .block_on(async { work.insert_many(ids.map(|id| doc! { "_id": id })).await })
+            .unwrap();
+    };
+    add(&from, "notes", 0..2);
+    add(&from, "orders", 0..3);
+    add(&from, "secret", 0..1);
+
+    // From a read-only connection to the only other one that is open.
+    let window = open(cx, &[&uri, &uri, &uri]);
+    click(cx, window, ("connect", 1usize)).await;
+    wait_for(cx, window, format!("1/{name}")).await;
+    choose_for(cx, window, &format!("1/{name}"), "Copy to").await;
+    let nowhere = "Connect to where it should go first.";
+    wait_for_label(cx, window, "copy-note", nowhere).await;
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 2usize)).await;
+    wait_for(cx, window, format!("2/{name}")).await;
+    choose_for(cx, window, &format!("1/{name}"), "Copy to").await;
+    assert_eq!(label(cx, window, "copy-to").unwrap(), "To, Server 2");
+    fill(cx, window, "copy-database", &other).await;
+    let row = |ix: usize| ("copy-row", ix);
+    wait_for_label(cx, window, row(1), "orders, 3 documents, Creates it").await;
+    click(cx, window, ("copied", 2usize)).await;
+    wait_for_label(cx, window, row(2), "secret, 1 document, Left out").await;
+    wait_for_label(cx, window, "start-copy", "Copy 2 collections").await;
+    click(cx, window, "start-copy").await;
+    let done = "2 collections copied, 5 documents added";
+    wait_for_label(cx, window, "copy-status", done).await;
+    assert_eq!((count(&to, "notes"), count(&to, "orders")), (2, 3));
+    // The tree has the new database, and the list what is there now.
+    wait_for(cx, window, format!("2/{other}")).await;
+    let there = "orders, 3 documents, 3 documents there, Adds what is new";
+    wait_for_label(cx, window, row(1), there).await;
+
+    // To replace what is there, its name has to be typed.
+    add(&to, "orders", 10..20);
+    click(cx, window, ("there", 2usize)).await;
+    let replaces = "orders, 3 documents, 3 documents there, Replaces it";
+    wait_for_label(cx, window, row(1), replaces).await;
+    let waits = |cx: &mut TestAppContext| {
+        look(cx, window, |window| window.find("start-copy").disabled()) == Some(true)
+    };
+    assert!(waits(cx));
+    fill(cx, window, "copy-confirm", &other).await;
+    click(cx, window, "start-copy").await;
+    wait_for_label(cx, window, "copy-status", done).await;
+    assert_eq!(count(&to, "orders"), 3);
+    click(cx, window, "close-copy").await;
+
+    // One collection can get another name, and only some documents.
+    click(cx, window, format!("2/{name}")).await;
+    let orders = format!("2/{name}/Collections/orders");
+    wait_for(cx, window, orders.clone()).await;
+    choose_for(cx, window, &orders, "Copy to").await;
+    let same = "This is where it comes from. Change the database or the name.";
+    wait_for_label(cx, window, "copy-status", same).await;
+    assert!(waits(cx));
+    fill(cx, window, "copy-name", "late_orders").await;
+    fill(cx, window, "copy-filter", "{ _id: ").await;
+    wait_for(cx, window, "copy-error").await;
+    assert!(waits(cx));
+    fill(cx, window, "copy-filter", "{ _id: { $gt: 0 } }").await;
+    wait_for_label(cx, window, "start-copy", "Copy 1 collection").await;
+    click(cx, window, "start-copy").await;
+    let done = "1 collection copied, 2 documents added";
+    wait_for_label(cx, window, "copy-status", done).await;
+    assert_eq!(count(&from, "late_orders"), 2);
+    wait_for(cx, window, format!("2/{name}/Collections/late_orders")).await;
+
+    runtime
+        .block_on(async {
+            from.drop().await?;
+            to.drop().await
+        })
+        .unwrap();
 }

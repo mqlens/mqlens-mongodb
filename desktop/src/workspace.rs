@@ -3,6 +3,7 @@
 
 use crate::change::{ChangeView, Changed, Thing, What};
 use crate::collection::{CollectionView, SaveView};
+use crate::copy::{CopyEvent, CopyView, Target};
 use crate::document::{Place, unless_unsaved};
 use crate::engine;
 use crate::files::FilesView;
@@ -52,7 +53,7 @@ pub struct Workspace {
     /// What is on show instead of the connection list.
     showing: Option<Showing>,
     tasks: Entity<Tasks>,
-    /// Tasks that may add a collection, each with the database.
+    /// Tasks that may add a collection or a database, each with the database.
     adding: Vec<(usize, SharedString)>,
     _tree_events: [Subscription; 2],
     _tasks: Subscription,
@@ -170,6 +171,7 @@ enum View {
     Watch(Entity<WatchView>),
     Monitor(Entity<MonitorView>),
     Import(Entity<ImportView>),
+    Copy(Entity<CopyView>),
     Tasks,
 }
 
@@ -315,6 +317,8 @@ impl Workspace {
             };
             let ended: Vec<_> = this.adding.extract_if(.., runs).collect();
             for (_, database) in ended {
+                let connection = database.split('/').next().unwrap_or_default();
+                this.load(connection, true, cx);
                 this.load(&database, true, cx);
             }
             cx.notify();
@@ -720,6 +724,12 @@ impl Workspace {
             let again = cx.listener(move |this: &mut Self, _, _, cx| this.load(&id, true, cx));
             PopupMenuItem::new("Read again").on_click(again)
         };
+        let copy = {
+            let id = id.clone();
+            let copy = cx
+                .listener(move |this: &mut Self, _, window, cx| this.copy(id.clone(), window, cx));
+            PopupMenuItem::new("Copy to").on_click(copy)
+        };
         let view = |database: &str, source: &str| What::View {
             database: database.into(),
             source: source.into(),
@@ -732,6 +742,7 @@ impl Workspace {
             Node::Database(_, database) => {
                 let whole = Thing::Database(database.into());
                 menu.item(again)
+                    .item(copy)
                     .when(writable, |menu| {
                         let collection = What::Collection(Some(database.into()));
                         let id = id.clone();
@@ -759,6 +770,8 @@ impl Workspace {
                     });
                     menu.item(PopupMenuItem::new("Export").on_click(export))
                 });
+                let copies = matches!(group, Some("Collections" | "Views"));
+                let menu = menu.when(copies, |menu| menu.item(copy));
                 match group.filter(|_| writable) {
                     Some("Collections") => {
                         let thing = Thing::Collection(place, name.clone());
@@ -845,6 +858,56 @@ impl Workspace {
         });
     }
 
+    /// Copies a collection, or a whole database, to an open connection.
+    fn copy(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx, move |this, window, cx| {
+            let (ix, database, collection) = match Node::parse(&id) {
+                Node::Database(ix, database) => (ix, database, ""),
+                Node::Collection(ix, database, collection) => (ix, database, collection),
+                _ => return,
+            };
+            let open = this.saved.iter().enumerate();
+            let open = open.filter_map(|(ix, saved)| match &saved.link {
+                Link::Open(open) => Some(Target {
+                    ix,
+                    name: saved.row.name.clone(),
+                    connection: open.connection.clone(),
+                }),
+                _ => None,
+            });
+            let mut targets: Vec<_> = open.collect();
+            let Some(source) = targets.iter().find(|to| to.ix == ix) else {
+                return;
+            };
+            let place = Place {
+                connection: source.connection.clone(),
+                database: database.into(),
+                collection: collection.into(),
+                writable: false,
+                is_view: false,
+            };
+            targets.retain(|to| !to.connection.is_read_only());
+            let view = cx.new(|cx| CopyView::new(place, targets, window, cx));
+            cx.subscribe(&view, |this, _, event, cx| match event {
+                CopyEvent::Started(task, ix, database) => {
+                    this.adding.push((*task, format!("{ix}/{database}").into()))
+                }
+                CopyEvent::Closed => {
+                    this.showing = None;
+                    this.select_shown(cx);
+                    cx.notify();
+                }
+            })
+            .detach();
+            // It goes with what is copied, and no row has this name.
+            let node = format!("{id}//copy").into();
+            let view = View::Copy(view);
+            this.showing = Some(Showing { node, view });
+            this.select_shown(cx);
+            cx.notify();
+        });
+    }
+
     /// Whether the window can go now. If not, the user is asked, and it closes
     /// when they agree.
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -864,7 +927,9 @@ impl Workspace {
             View::Collection(view) => view.read(cx).is_unsaved(cx),
             View::Users(view) => view.read(cx).is_changed(cx),
             View::Files(view) => view.read(cx).is_changed(cx),
-            View::Watch(_) | View::Monitor(_) | View::Import(_) | View::Tasks => false,
+            View::Watch(_) | View::Monitor(_) | View::Import(_) | View::Copy(_) | View::Tasks => {
+                false
+            }
         })
     }
 
@@ -1402,6 +1467,7 @@ impl Render for Workspace {
                         View::Watch(view) => view.clone().into_any_element(),
                         View::Monitor(view) => view.clone().into_any_element(),
                         View::Import(view) => view.clone().into_any_element(),
+                        View::Copy(view) => view.clone().into_any_element(),
                         View::Tasks => self.tasks.clone().into_any_element(),
                     })
                     .into_any_element(),
