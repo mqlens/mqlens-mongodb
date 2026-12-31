@@ -294,8 +294,13 @@ async fn a_server_can_be_browsed_to_its_documents(cx: &mut TestAppContext) {
 }
 
 /// Replaces what an input holds.
-async fn fill(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str, text: &str) {
-    click(cx, window, id).await;
+async fn fill(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    id: impl Into<ElementId>,
+    text: &str,
+) {
+    click(cx, window, id.into()).await;
     cx.update_window(window, |_, window, cx| {
         window.press("secondary-a", cx);
         window.press("backspace", cx);
@@ -2791,5 +2796,180 @@ async fn two_documents_can_be_compared(cx: &mut TestAppContext) {
     click(cx, window, ("row", 0usize)).await;
     wait_for_label(cx, window, "documents-error", "This document was deleted.").await;
     wait_for_document(cx, window, Some(bo)).await;
+    runtime.block_on(async { db.drop().await.unwrap() });
+}
+
+#[gpui_kit::test]
+async fn documents_can_be_generated(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_generate_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let db = mongodb::Client::with_uri_str(&uri)
+            .await
+            .unwrap()
+            .database(&name);
+        let orders = (0..30).map(|n| doc! { "_id": n, "age": n, "place": { "zip": n } });
+        db.collection("orders").insert_many(orders).await.unwrap();
+        db
+    });
+    let count = |collection: &str, filter: Document| {
+        let collection = db.collection::<Document>(collection);
+        runtime.block_on(async { collection.count_documents(filter).await.unwrap() })
+    };
+    fn preview(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
+        look(cx, window, |window| {
+            let editor = window.try_find_by_label("Preview");
+            editor.and_then(|editor| editor.value().map(str::to_string))
+        })
+        .unwrap_or_default()
+    }
+    fn value(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        id: (&'static str, usize),
+    ) -> String {
+        look(cx, window, |window| {
+            window.find(id).value().unwrap_or_default().to_string()
+        })
+    }
+    let window = open(cx, &[&uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    let database = format!("0/{name}");
+    click(cx, window, database.clone()).await;
+    let orders = format!("{database}/Collections/orders");
+
+    // The fields are those of the documents there.
+    choose_for(cx, window, &orders, "Generate").await;
+    wait_for_label(cx, window, ("field-kind", 0usize), "Whole number").await;
+    assert_eq!(value(cx, window, ("field-name", 0)), "age");
+    assert_eq!(value(cx, window, ("field-options", 0)), "0 to 1000");
+    assert_eq!(label(cx, window, ("field-kind", 1usize)).unwrap(), "Object");
+    assert_eq!(value(cx, window, ("field-name", 2)), "zip");
+    fill(cx, window, ("field-options", 0usize), "7 to 7").await;
+    let shown = preview(cx, window);
+    assert_eq!(
+        shown.matches("age: NumberLong(\"7\")").count(),
+        3,
+        "{shown}"
+    );
+    assert_eq!(shown.matches("zip: ").count(), 3);
+
+    // Other values, and the same again for a seed.
+    click(cx, window, "generate-other").await;
+    assert_ne!(preview(cx, window), shown);
+    fill(cx, window, "generate-seed", "5").await;
+    let seeded = preview(cx, window);
+    fill(cx, window, "generate-seed", "6").await;
+    assert_ne!(preview(cx, window), seeded);
+    fill(cx, window, "generate-seed", "5").await;
+    assert_eq!(preview(cx, window), seeded);
+
+    // An object goes with what is in it.
+    click(cx, window, ("field-kind", 1usize)).await;
+    choose(cx, window, "Email").await;
+    let gone = look(cx, window, |window| {
+        window.try_find(("field-kind", 2usize)).is_none()
+    });
+    assert!(gone);
+    click(cx, window, ("field-kind", 1usize)).await;
+    choose(cx, window, "Object").await;
+    click(cx, window, ("field-add", 1usize)).await;
+    fill(cx, window, ("field-name", 2usize), "zip").await;
+    assert!(preview(cx, window).contains("zip"));
+    click(cx, window, ("field-remove", 1usize)).await;
+    assert!(!preview(cx, window).contains("zip"));
+    click(cx, window, "add-field").await;
+    wait_for_label(
+        cx,
+        window,
+        "generate-error",
+        "Row 2: This field needs a name.",
+    )
+    .await;
+    let waits = look(cx, window, |window| {
+        window.find("start-generate").disabled()
+    });
+    assert_eq!(waits, Some(true));
+    fill(cx, window, ("field-name", 1usize), "tags").await;
+    click(cx, window, ("field-kind", 1usize)).await;
+    choose(cx, window, "List").await;
+    assert_eq!(value(cx, window, ("field-options", 1)), "1 to 3 values");
+    fill(cx, window, ("field-options", 1usize), "2").await;
+    click(cx, window, ("field-kind", 2usize)).await;
+    choose(cx, window, "One of a list").await;
+    fill(cx, window, ("field-options", 2usize), "red").await;
+    let shown = preview(cx, window);
+    assert_eq!(
+        shown.matches("tags: [\"red\", \"red\"]").count(),
+        3,
+        "{shown}"
+    );
+    click(cx, window, ("field-add", 1usize)).await;
+    let error = "Row 3, tags: This field needs a name.";
+    wait_for_label(cx, window, "generate-error", error).await;
+    click(cx, window, ("field-remove", 3usize)).await;
+
+    // As JSON it is the same, and stays there if a list cannot show it.
+    click(cx, window, "generate-as-json").await;
+    let template = |cx: &mut TestAppContext| {
+        look(cx, window, |window| {
+            let editor = window.try_find_by_label("Template");
+            editor.and_then(|editor| editor.value().map(str::to_string))
+        })
+    };
+    assert!(template(cx).unwrap().contains("\"$pick\""));
+    write_in(
+        cx,
+        window,
+        "generate-template",
+        r#"{"a": {"$pick": [{"b": 1}]}}"#,
+    );
+    assert_eq!(preview(cx, window).matches("a: { b: 1 }").count(), 3);
+    click(cx, window, "generate-as-list").await;
+    let error = "A list of fields cannot show this template. It works as JSON.";
+    wait_for_label(cx, window, "generate-error", error).await;
+    write_in(cx, window, "generate-template", r#"{"a": "$emial"}"#);
+    wait_for_label(cx, window, "generate-error", "a: unknown generator $emial").await;
+    write_in(
+        cx,
+        window,
+        "generate-template",
+        r#"{"kind": "new", "n": {"$int": {}}}"#,
+    );
+    click(cx, window, "generate-as-list").await;
+    assert_eq!(value(cx, window, ("field-options", 0)), "new");
+
+    fill(cx, window, "generate-count", "700").await;
+    let ready = "Generate 700 documents";
+    assert_eq!(label(cx, window, "start-generate").unwrap(), ready);
+    click(cx, window, "start-generate").await;
+    wait_for_label(cx, window, "generate-status", "700 documents added").await;
+    assert_eq!(count("orders", doc! { "kind": "new" }), 700);
+    click(cx, window, "close-generate").await;
+    wait_for_summary(cx, window, "Showing 1 to 50 of 730").await;
+
+    // And into a collection that is not there yet.
+    choose_for(cx, window, &database, "Generate").await;
+    wait_for(cx, window, ("field-name", 0usize)).await;
+    let waits = look(cx, window, |window| {
+        window.find("start-generate").disabled()
+    });
+    assert_eq!(waits, Some(true));
+    fill(cx, window, "generate-into", "people").await;
+    let shown = preview(cx, window);
+    click(cx, window, "start-generate").await;
+    wait_for_label(cx, window, "generate-status", "100 documents added").await;
+    // The next ones are others.
+    let first = |shown: &str| shown.lines().nth(1).unwrap().to_string();
+    assert_ne!(first(&preview(cx, window)), first(&shown));
+    let name = first(&shown);
+    let name = name.split('"').nth(1).unwrap();
+    assert!(count("people", doc! { "name": name }) > 0);
+    let named = doc! { "email": { "$regex": "@" }, "createdAt": { "$type": "date" } };
+    assert_eq!(count("people", named), 100);
+    wait_for(cx, window, format!("{database}/Collections/people")).await;
     runtime.block_on(async { db.drop().await.unwrap() });
 }

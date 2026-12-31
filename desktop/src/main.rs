@@ -16,6 +16,7 @@ mod documents;
 mod engine;
 mod export;
 mod files;
+mod generate;
 mod highlight;
 mod import;
 mod indexes;

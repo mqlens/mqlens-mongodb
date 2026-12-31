@@ -6,6 +6,7 @@ use crate::document::{DocumentEvent, DocumentView, Place, unless_unsaved};
 use crate::document_tree::OpenDocument;
 use crate::engine;
 use crate::export::{Choice, ExportView};
+use crate::generate::GenerateView;
 use crate::highlight;
 use crate::import::{ImportEvent, ImportView};
 use crate::indexes::IndexesView;
@@ -69,6 +70,7 @@ pub struct CollectionView {
     /// On show instead of all else.
     compared: Option<Entity<Compared>>,
     import: Option<Entity<ImportView>>,
+    generate: Option<Entity<GenerateView>>,
     /// Kept, with what is typed in it, once opened.
     pipeline: Option<Entity<PipelineView>>,
     /// Whether the pipeline is on show instead of the documents.
@@ -179,6 +181,7 @@ impl CollectionView {
             export: None,
             compared: None,
             import: None,
+            generate: None,
             pipeline: None,
             aggregating: false,
             done: None,
@@ -380,6 +383,24 @@ impl CollectionView {
         })
         .detach();
         self.export = Some(export);
+        cx.notify();
+    }
+
+    /// Opens the page that makes documents up.
+    pub fn show_generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.place.clone();
+        let generate = cx.new(|cx| GenerateView::new(place, window, cx));
+        cx.subscribe_in(&generate, window, |this, _, event, window, cx| {
+            if let ImportEvent::Closed = event {
+                this.generate = None;
+                // They may be on this page.
+                let skip = this.page.as_ref().map_or(0, |page| page.skip);
+                this.start_count(cx);
+                this.read(skip, window, cx);
+            }
+        })
+        .detach();
+        self.generate = Some(generate);
         cx.notify();
     }
 
@@ -879,6 +900,9 @@ impl Render for CollectionView {
         }
         if let Some(import) = &self.import {
             return import.clone().into_any_element();
+        }
+        if let Some(generate) = &self.generate {
+            return generate.clone().into_any_element();
         }
         if let Some(indexes) = &self.indexes {
             return indexes.clone().into_any_element();

@@ -8,6 +8,7 @@ use crate::copy::{CopyEvent, CopyView, Target};
 use crate::document::{Place, unless_unsaved};
 use crate::engine;
 use crate::files::FilesView;
+use crate::generate::GenerateView;
 use crate::import::{ImportEvent, ImportView};
 use crate::monitor::MonitorView;
 use crate::tasks::{State, Tasks};
@@ -172,6 +173,7 @@ enum View {
     Watch(Entity<WatchView>),
     Monitor(Entity<MonitorView>),
     Import(Entity<ImportView>),
+    Generate(Entity<GenerateView>),
     Copy(Entity<CopyView>),
     Compare(Entity<CompareView>),
     Tasks,
@@ -747,12 +749,16 @@ impl Workspace {
                     .item(copy)
                     .when(writable, |menu| {
                         let collection = What::Collection(Some(database.into()));
-                        let id = id.clone();
-                        let import = cx.listener(move |this: &mut Self, _, window, cx| {
-                            this.import(id.clone(), window, cx)
-                        });
+                        let add = |generates| {
+                            let id = id.clone();
+                            cx.listener(move |this: &mut Self, _, window, cx| {
+                                this.add_to(id.clone(), generates, window, cx)
+                            })
+                        };
+                        let (import, generate) = (add(false), add(true));
                         menu.item(item("New collection", collection, false))
                             .item(PopupMenuItem::new("Import").on_click(import))
+                            .item(PopupMenuItem::new("Generate").on_click(generate))
                             .item(item("New view", view(database, ""), false))
                     })
                     .when(writable && !OWN.contains(&database), |menu| {
@@ -785,10 +791,16 @@ impl Workspace {
                     Some("Collections") => {
                         let thing = Thing::Collection(place, name.clone());
                         let id = id.clone();
+                        let there = id.clone();
                         let import = cx.listener(move |this: &mut Self, _, window, cx| {
-                            this.open_page(id.clone(), window, cx, CollectionView::show_import)
+                            this.open_page(there.clone(), window, cx, CollectionView::show_import)
+                        });
+                        let id = id.clone();
+                        let generate = cx.listener(move |this: &mut Self, _, window, cx| {
+                            this.open_page(id.clone(), window, cx, CollectionView::show_generate)
                         });
                         menu.item(PopupMenuItem::new("Import").on_click(import))
+                            .item(PopupMenuItem::new("Generate").on_click(generate))
                             .item(item("New view", view(database, &name), false))
                             .separator()
                             .item(item("Rename", What::Rename(thing.clone()), true))
@@ -831,8 +843,32 @@ impl Workspace {
         }
     }
 
-    /// Imports into a collection of the database of a tree row, or a new one.
-    fn import(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+    /// Keeps up with a page that adds to a collection of the database `id`.
+    fn watch<V: gpui_kit::EventEmitter<ImportEvent> + 'static>(
+        view: &Entity<V>,
+        id: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe(view, move |this, _, event, cx| match event {
+            ImportEvent::Started(task) => this.adding.push((*task, id.clone())),
+            ImportEvent::Closed => {
+                this.showing = None;
+                this.select_shown(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+    }
+
+    /// Imports or generates into a collection of the database of a tree row, or
+    /// a new one.
+    fn add_to(
+        &mut self,
+        id: SharedString,
+        generates: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.leave(window, cx, move |this, window, cx| {
             let Node::Database(ix, database) = Node::parse(&id) else {
                 return;
@@ -847,20 +883,17 @@ impl Workspace {
                 writable: true,
                 is_view: false,
             };
-            let view = cx.new(|cx| ImportView::new(place, window, cx));
-            let database = id.clone();
-            cx.subscribe(&view, move |this, _, event, cx| match event {
-                ImportEvent::Started(task) => this.adding.push((*task, database.clone())),
-                ImportEvent::Closed => {
-                    this.showing = None;
-                    this.select_shown(cx);
-                    cx.notify();
-                }
-            })
-            .detach();
+            let view = if generates {
+                let view = cx.new(|cx| GenerateView::new(place, window, cx));
+                Self::watch(&view, id.clone(), cx);
+                View::Generate(view)
+            } else {
+                let view = cx.new(|cx| ImportView::new(place, window, cx));
+                Self::watch(&view, id.clone(), cx);
+                View::Import(view)
+            };
             // It goes with the database, and no row has this name.
             let node = format!("{id}//import").into();
-            let view = View::Import(view);
             this.showing = Some(Showing { node, view });
             this.select_shown(cx);
             cx.notify();
@@ -976,6 +1009,7 @@ impl Workspace {
             View::Watch(_)
             | View::Monitor(_)
             | View::Import(_)
+            | View::Generate(_)
             | View::Copy(_)
             | View::Compare(_)
             | View::Tasks => false,
@@ -1516,6 +1550,7 @@ impl Render for Workspace {
                         View::Watch(view) => view.clone().into_any_element(),
                         View::Monitor(view) => view.clone().into_any_element(),
                         View::Import(view) => view.clone().into_any_element(),
+                        View::Generate(view) => view.clone().into_any_element(),
                         View::Copy(view) => view.clone().into_any_element(),
                         View::Compare(view) => view.clone().into_any_element(),
                         View::Tasks => self.tasks.clone().into_any_element(),

@@ -54,11 +54,6 @@ percent-encoding = "2"
 argon2 = "0.6"
 aes-gcm = "0.11"
 rand = "0.10"
-# Kept on the same rand major as `rand` above: determinism requires driving
-# fake's generators with OUR seeded StdRng via `Fake::fake_with_rng`, which only
-# type-checks when fake's rand and ours are the same major. fake 5.x is the line
-# built on rand 0.10 (3.x was rand 0.8, 4.x rand 0.9), so the two move together.
-fake = "5"
 base64 = "0.23"
 tempfile = "3.27.0"
 sha2 = "0.11.0"
