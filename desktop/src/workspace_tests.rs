@@ -242,8 +242,15 @@ async fn a_server_can_be_browsed_to_its_documents(cx: &mut TestAppContext) {
     let rows = tree(cx, window);
     let start = rows.iter().position(|row| *row == name).unwrap();
     assert_eq!(
-        rows[start..start + 5],
-        [&name, "Collections, 2", "a/b", "orders", "Views, 1"]
+        rows[start..start + 6],
+        [
+            &name,
+            "Live changes",
+            "Collections, 2",
+            "a/b",
+            "orders",
+            "Views, 1"
+        ]
     );
 
     click(cx, window, orders.clone()).await;
@@ -1550,4 +1557,135 @@ async fn files_can_be_stored_and_fetched(cx: &mut TestAppContext) {
     }
     runtime.block_on(async { db.drop().await.unwrap() });
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[gpui_kit::test]
+async fn changes_show_as_they_happen(cx: &mut TestAppContext) {
+    // A replica set of one, with directConnection=true.
+    let Ok(uri) = std::env::var("MQLENS_TEST_REPLICA_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_watch_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+        client.database(&name)
+    });
+    let orders = db.collection::<Document>("orders");
+    let insert = |id: &str| {
+        let document = doc! { "_id": id, "status": "paid" };
+        runtime.block_on(async { orders.insert_one(document).await.unwrap() });
+    };
+    let update = |id: &str, status: &str| {
+        let edit = doc! { "$set": { "status": status } };
+        runtime.block_on(async { orders.update_one(doc! { "_id": id }, edit).await.unwrap() });
+    };
+    insert("old");
+    let window = open(cx, &["mongodb://127.0.0.1:1", &uri]);
+    click(cx, window, ("connect", 1usize)).await;
+    let database = format!("1/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}//changes")).await;
+    wait_for_label(cx, window, "watch-summary", "Watching. No changes yet").await;
+
+    // The newest comes first, and what is looked at stays.
+    insert("ORD-1");
+    wait_for_label(cx, window, "watch-summary", "Watching. 1 change").await;
+    let row = first_row(cx, window);
+    assert!(
+        row.contains("Insert") && row.contains("orders") && row.contains("ORD-1"),
+        "{row}"
+    );
+    update("ORD-1", "shipped");
+    wait_for_label(cx, window, "watch-summary", "Watching. 2 changes").await;
+    click(cx, window, ("row", 0usize)).await;
+    let shows = |cx: &mut TestAppContext, name: &'static str, part: &'static str| {
+        let mut cx = cx.clone();
+        async move {
+            cx.wait_for(window, Duration::from_secs(5), move |window, _| {
+                let shown = window.try_find_by_label(name);
+                shown.is_some_and(|shown| shown.value().is_some_and(|text| text.contains(part)))
+            })
+            .await
+        }
+    };
+    shows(cx, "What changed", "updatedFields").await;
+    shows(cx, "Document now", "_id: \"ORD-1\"").await;
+    insert("ORD-2");
+    wait_for_label(cx, window, "watch-summary", "Watching. 3 changes").await;
+    assert!(first_row(cx, window).contains("ORD-2"));
+    shows(cx, "What changed", "updatedFields").await;
+    let selected = look(cx, window, |window| {
+        let rows = window.elements();
+        let mut rows = rows.iter().filter(|e| e.role() == Some(Role::Row));
+        rows.position(|row| row.selected() == Some(true))
+    });
+    assert_eq!(selected, Some(1));
+
+    // Nothing is missed while it is paused, and nothing is told twice.
+    click(cx, window, "pause").await;
+    wait_for_label(cx, window, "watch-summary", "Paused. 3 changes").await;
+    update("ORD-2", "shipped");
+    insert("ORD-3");
+    std::thread::sleep(Duration::from_millis(300));
+    cx.run_until_parked();
+    wait_for_label(cx, window, "watch-summary", "Paused. 3 changes").await;
+    click(cx, window, "resume").await;
+    wait_for_label(cx, window, "watch-summary", "Watching. 5 changes").await;
+
+    // Only some kinds, then only one collection.
+    click(cx, window, ("kind", 0usize)).await;
+    wait_for_label(cx, window, "watch-summary", "Watching. 3 changes").await;
+    update("ORD-3", "shipped");
+    insert("ORD-4");
+    wait_for_label(cx, window, "watch-summary", "Watching. 4 changes").await;
+    assert!(first_row(cx, window).contains("ORD-4"));
+    // The last one is not in the collection that is watched next.
+    let other = db.collection::<Document>("other");
+    runtime.block_on(async { other.insert_one(doc! { "_id": 1 }).await.unwrap() });
+    wait_for_label(cx, window, "watch-summary", "Watching. 5 changes").await;
+    click(cx, window, "collection").await;
+    choose(cx, window, "orders").await;
+    wait_for_label(cx, window, "watch-summary", "Watching. 4 changes").await;
+    click(cx, window, "clear").await;
+    wait_for_label(cx, window, "watch-summary", "Watching. No changes yet").await;
+
+    // When the collection goes, so does the watch.
+    runtime.block_on(async { orders.drop().await.unwrap() });
+    wait_for_label(cx, window, "watch-summary", "Stopped. No changes yet").await;
+    insert("ORD-5");
+    click(cx, window, "resume").await;
+    wait_for_label(cx, window, "watch-summary", "Watching. 1 change").await;
+
+    // The whole server.
+    click(cx, window, "1//changes").await;
+    wait_for_label(cx, window, "watch-summary", "Watching. No changes yet").await;
+    runtime.block_on(async { db.drop().await.unwrap() });
+    cx.wait_for(window, Duration::from_secs(5), |window, _| {
+        let rows = window.elements();
+        rows.iter().any(|row| {
+            let label = row.label();
+            row.role() == Some(Role::Row)
+                && label.is_some_and(|label| label.contains("Drop database"))
+        })
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn a_server_that_cannot_be_watched_says_why(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let window = open(cx, &[&uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    click(cx, window, "0//changes").await;
+    wait_for_label(
+        cx,
+        window,
+        "watch-error",
+        "Changes can only be watched on a replica set",
+    )
+    .await;
+    wait_for_label(cx, window, "watch-summary", "Stopped. No changes yet").await;
 }

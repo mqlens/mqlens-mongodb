@@ -7,7 +7,7 @@ use mongodb::change_stream::{event::ResumeToken, ChangeStream};
 use mongodb::error::{Error, ErrorKind};
 
 /// One change.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Change {
     /// As the server calls it: "insert", "dropDatabase".
     pub kind: String,

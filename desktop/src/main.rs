@@ -19,6 +19,7 @@ mod results;
 mod schema;
 mod theme;
 mod users;
+mod watch;
 mod workspace;
 #[cfg(test)]
 mod workspace_tests;

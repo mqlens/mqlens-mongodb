@@ -7,6 +7,7 @@ use crate::engine;
 use crate::files::FilesView;
 use crate::theme::danger_text;
 use crate::users::UsersView;
+use crate::watch::WatchView;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
@@ -156,10 +157,11 @@ enum View {
     Collection(Entity<CollectionView>),
     Users(Entity<UsersView>),
     Files(Entity<FilesView>),
+    Watch(Entity<WatchView>),
 }
 
 /// What a tree row stands for, written as its id: "0/shop/Collections/orders",
-/// or "0//users", for no database has an empty name.
+/// "0//users" or "0/shop//changes", for no database or group has an empty name.
 /// A collection's name may hold a slash, a database's may not.
 #[derive(Debug, PartialEq)]
 enum Node<'a> {
@@ -167,6 +169,8 @@ enum Node<'a> {
     Database(usize, &'a str),
     Collection(usize, &'a str, &'a str),
     Users(usize),
+    /// Of a database, or of the server when it has no name.
+    Changes(usize, &'a str),
     Other,
 }
 
@@ -179,6 +183,8 @@ impl<'a> Node<'a> {
         match (parts.next(), parts.next(), parts.next()) {
             (None, ..) => Node::Connection(ix),
             (Some(""), Some("users"), None) => Node::Users(ix),
+            (Some(""), Some("changes"), None) => Node::Changes(ix, ""),
+            (Some(database), Some(""), Some("changes")) => Node::Changes(ix, database),
             (Some(database), None, _) => Node::Database(ix, database),
             (Some(database), Some(_), Some(collection)) => {
                 Node::Collection(ix, database, collection)
@@ -483,7 +489,10 @@ impl Workspace {
 
     /// Opens a collection, or the users and roles, if `id` is one of them.
     fn show(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(Node::parse(&id), Node::Collection(..) | Node::Users(_)) {
+        if !matches!(
+            Node::parse(&id),
+            Node::Collection(..) | Node::Users(_) | Node::Changes(..)
+        ) {
             return;
         }
         if self
@@ -524,6 +533,27 @@ impl Workspace {
                     let connection = open.connection.clone();
                     View::Users(cx.new(|cx| UsersView::new(connection, server, window, cx)))
                 }
+                Node::Changes(ix, database) => {
+                    let server = this.saved[ix].row.name.clone();
+                    let Some(open) = this.open_mut(ix) else {
+                        return;
+                    };
+                    let connection = open.connection.clone();
+                    let mut names: Vec<_> = match open.collections.get(database) {
+                        Some(Load::Ready(collections)) => collections
+                            .iter()
+                            .filter(|collection| collection.collection_type != "view")
+                            .map(|collection| collection.name.clone())
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    names.sort();
+                    let database = (!database.is_empty()).then(|| database.to_string());
+                    let title = database.clone().map_or(server, Into::into);
+                    View::Watch(
+                        cx.new(|cx| WatchView::new(connection, title, database, names, window, cx)),
+                    )
+                }
                 _ => return,
             };
             let node = id.clone();
@@ -549,6 +579,7 @@ impl Workspace {
             View::Collection(view) => view.read(cx).is_unsaved(cx),
             View::Users(view) => view.read(cx).is_changed(cx),
             View::Files(view) => view.read(cx).is_changed(cx),
+            View::Watch(_) => false,
         })
     }
 
@@ -589,6 +620,7 @@ impl Workspace {
                         .collect()
                 });
                 children.insert(0, TreeItem::new(format!("{id}//users"), "Users and roles"));
+                children.insert(1, TreeItem::new(format!("{id}//changes"), "Live changes"));
                 Some(self.folder(id, saved.row.name.clone(), children))
             })
             .collect();
@@ -618,7 +650,11 @@ impl Workspace {
         let id = format!("{parent}/{name}");
         let children = match open.collections.get(name) {
             None => Vec::new(),
-            Some(load) => load.items(&id, |collections| self.groups(&id, collections)),
+            Some(load) => load.items(&id, |collections| {
+                let changes = TreeItem::new(format!("{id}//changes"), "Live changes");
+                let groups = self.groups(&id, collections);
+                std::iter::once(changes).chain(groups).collect()
+            }),
         };
         self.folder(id, name.to_string(), children)
     }
@@ -698,6 +734,7 @@ impl Workspace {
                         }
                         Node::Collection(..) => Some(IconName::Layers),
                         Node::Users(_) => Some(IconName::Users),
+                        Node::Changes(..) => Some(IconName::Activity),
                         Node::Other => Some(IconName::Folder),
                     };
                     let chevron = if entry.is_expanded() {
@@ -1041,6 +1078,7 @@ impl Render for Workspace {
                         View::Collection(view) => view.clone().into_any_element(),
                         View::Users(view) => view.clone().into_any_element(),
                         View::Files(view) => view.clone().into_any_element(),
+                        View::Watch(view) => view.clone().into_any_element(),
                     })
                     .into_any_element(),
                 None => self.render_connections(cx),
