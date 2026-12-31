@@ -737,7 +737,7 @@ fn is_loopback_url(url: &reqwest::Url) -> bool {
 /// The one exception is a plain scheme upgrade, `http` on its default port to
 /// `https` on its default port: the port changes only because the scheme did, and
 /// the result is strictly better than the request that was made.
-pub(crate) fn redirect_is_safe(target: &reqwest::Url, original: &reqwest::Url) -> bool {
+pub fn redirect_is_safe(target: &reqwest::Url, original: &reqwest::Url) -> bool {
     if target.host_str().is_none() || target.host_str() != original.host_str() {
         return false;
     }
@@ -805,7 +805,7 @@ const GENERATION_TIMEOUT: Duration = Duration::from_secs(120);
 /// One budget for the pair rather than one per step: wrapping only `send()`
 /// leaves the body read unbounded, and headers-then-silence is the stall that
 /// actually happens.
-pub(crate) async fn send_json_within(
+pub async fn send_json_within(
     request: reqwest::RequestBuilder,
     label: &str,
     budget: Duration,

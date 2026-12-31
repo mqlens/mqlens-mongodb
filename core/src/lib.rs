@@ -7,6 +7,8 @@
 #[cfg(all(feature = "test-support", not(debug_assertions)))]
 compile_error!("the test-support feature must never be in a release build");
 
+pub mod ai;
+pub mod ai_providers;
 pub mod browse;
 pub mod collections;
 pub mod compare;
@@ -33,6 +35,7 @@ pub mod profiles;
 pub mod query_text;
 pub mod schema;
 pub mod share;
+pub mod settings;
 pub mod shell;
 pub mod ssh_tunnel;
 pub mod store;

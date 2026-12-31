@@ -10,8 +10,6 @@ use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use uuid::Uuid;
 
 pub mod limits;
-pub mod ai;
-pub mod ai_providers;
 pub mod audit;
 #[cfg(test)]
 mod command_coverage;
@@ -22,6 +20,7 @@ pub mod discover;
 use mqlens_core::driver_client;
 mod db;
 pub use mqlens_core::durable;
+pub use mqlens_core::{ai, ai_providers};
 pub mod mcp;
 pub mod mcp_tools;
 pub(crate) mod mock_db;

@@ -215,7 +215,7 @@ mod tests {
     fn every_request_shares_the_one_redirect_constrained_client() {
         // A new provider path is added by copying an existing one, and a bare
         // `Client::new()` silently restores reqwest's follow-anything default.
-        let src = include_str!("ai.rs");
+        let src = include_str!("../../core/src/ai.rs");
         assert_eq!(
             src.matches("Client::builder()").count(),
             1,
@@ -402,7 +402,7 @@ mod tests {
         // The deadline can only be verified per call site, and a new provider
         // path is added by copying an existing one. Keeping `send()` in exactly
         // one place is what makes "every request is bounded" checkable at all.
-        let src = include_str!("ai.rs");
+        let src = include_str!("../../core/src/ai.rs");
         assert_eq!(
             src.matches(".send()").count(),
             1,

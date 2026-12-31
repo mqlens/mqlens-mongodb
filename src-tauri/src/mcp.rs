@@ -55,7 +55,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 /// Bound when `mcp_set_enabled` is called without an explicit `port`.
-pub const DEFAULT_PORT: u16 = 8765;
+pub use mqlens_core::settings::DEFAULT_MCP_PORT as DEFAULT_PORT;
 
 /// HTTP path the streamable-HTTP service is nested under.
 const MCP_PATH: &str = "/mcp";
