@@ -38,11 +38,41 @@ pub struct Copied {
     /// Documents that were there already.
     pub kept: u64,
     pub indexes: u64,
+    /// Indexes that would have deleted documents that were there already.
+    pub expiring: u64,
     /// The collections that were left as they are.
     pub left: Vec<String>,
     /// The collections that could not be copied, and why.
     pub failed: Vec<(String, String)>,
 }
+
+/// What a collection or a view can be made with.
+const OPTIONS: [&str; 15] = [
+    "capped",
+    "size",
+    "max",
+    "collation",
+    "timeseries",
+    "expireAfterSeconds",
+    "clusteredIndex",
+    "changeStreamPreAndPostImages",
+    "storageEngine",
+    "indexOptionDefaults",
+    "validator",
+    "validationLevel",
+    "validationAction",
+    "viewOn",
+    "pipeline",
+];
+
+/// Another server's words become part of a command, so only these do.
+fn known(options: Document) -> Document {
+    options.into_iter().filter(|(name, _)| OPTIONS.contains(&name.as_str())).collect()
+}
+
+/// What came of one collection: its documents, how many indexes were made, and
+/// how many were not, as they delete documents.
+type Moved = (Done, u64, u64);
 
 /// One collection on its way. Owns all it needs, to clean up after itself also
 /// when nobody waits for it anymore.
@@ -63,7 +93,7 @@ struct Move {
 }
 
 impl Move {
-    async fn run(self) -> Result<(Done, u64), String> {
+    async fn run(self) -> Result<Moved, String> {
         let done = self.fill().await;
         if done.is_err() && self.replaces.is_some() {
             self.to.collection::<Document>(&self.into).drop().await.ok();
@@ -79,7 +109,7 @@ impl Move {
         Ok(())
     }
 
-    async fn fill(&self) -> Result<(Done, u64), String> {
+    async fn fill(&self) -> Result<Moved, String> {
         let mut rules = doc! { "collMod": &self.into };
         if let Some(options) = &self.options {
             let mut command = doc! { "create": &self.into };
@@ -115,7 +145,7 @@ impl Move {
                 break;
             }
         }
-        let indexes = if self.indexes { self.copy_indexes().await? } else { 0 };
+        let (made, expiring) = if self.indexes { self.copy_indexes().await? } else { (0, 0) };
         if rules.len() > 1 {
             self.to.run_command(rules).await.map_err(|e| refusal_of("copy", "the rules", e))?;
         }
@@ -126,16 +156,21 @@ impl Move {
             let swapped = self.to.client().database("admin").run_command(command).await;
             swapped.map_err(|e| refusal_of("replace", "the collection", e))?;
         }
-        Ok((done, indexes))
+        Ok((done, made, expiring))
     }
 
-    async fn copy_indexes(&self) -> Result<u64, String> {
+    async fn copy_indexes(&self) -> Result<(u64, u64), String> {
         let specs = list(&self.from, &self.name).await.map_err(|e| refusal_of("read", "the indexes", e))?;
-        let mut made = 0;
+        let (mut made, mut expiring) = (0, 0);
         for mut spec in specs {
             let name = spec.get_str("name").unwrap_or_default().to_string();
             // Comes with the collection.
             if name == "_id_" || is_set(&spec, "clustered") {
+                continue;
+            }
+            // It would delete old documents that were there before.
+            if self.options.is_none() && spec.contains_key("expireAfterSeconds") {
+                expiring += 1;
                 continue;
             }
             self.stopped()?;
@@ -150,7 +185,7 @@ impl Move {
                 },
             }
         }
-        Ok(made)
+        Ok((made, expiring))
     }
 }
 
@@ -169,9 +204,6 @@ impl Connection {
     ) -> Result<Copied, String> {
         if to.is_read_only() {
             return Err(READ_ONLY_MSG.into());
-        }
-        if to.asks_for_name() && !confirmed && copy.there == There::Replace {
-            return Err(CONFIRM_MSG.into());
         }
         if ["config", "local"].contains(&to_database) {
             return Err(own(to_database));
@@ -198,12 +230,13 @@ impl Connection {
                 told = count;
                 progress(read + count);
             };
-            match self.copy_one((database, from), to, (to_database, name), copy, &mut tell).await {
-                Ok(Some((done, indexes))) => {
+            match self.copy_one((database, from), to, (to_database, name), copy, confirmed, &mut tell).await {
+                Ok(Some((done, indexes, expiring))) => {
                     copied.collections += 1;
                     copied.added += done.added;
                     copied.kept += done.skipped;
                     copied.indexes += indexes;
+                    copied.expiring += expiring;
                 }
                 Ok(None) => copied.left.push(name.clone()),
                 Err(error) => copied.failed.push((name.clone(), error)),
@@ -220,8 +253,9 @@ impl Connection {
         to: &Connection,
         (to_database, name): (&str, &str),
         copy: &Copy,
+        confirmed: bool,
         progress: &mut (dyn FnMut(u64) + Send),
-    ) -> Result<Option<(Done, u64)>, String> {
+    ) -> Result<Option<Moved>, String> {
         let missing = || format!("There is no collection {from}.");
         let here = self.described(from_database, from).await?.ok_or_else(missing)?;
         let there = to.described(to_database, name).await?;
@@ -236,6 +270,9 @@ impl Connection {
         if there.is_some() && copy.there == There::Skip {
             return Ok(None);
         }
+        if there.is_some() && copy.there == There::Replace && to.asks_for_name() && !confirmed {
+            return Err(CONFIRM_MSG.into());
+        }
         if let Some(there) = &there {
             let is = kind(there)?;
             if is != what {
@@ -245,7 +282,7 @@ impl Connection {
                 return Err("MongoDB cannot tell which measurements are there already.".into());
             }
         }
-        let options = here.get_document("options").cloned().unwrap_or_default();
+        let options = known(here.get_document("options").cloned().unwrap_or_default());
         let target = to.client.database(to_database);
         if what == "a view" {
             let replaces = there.is_some();
@@ -256,7 +293,7 @@ impl Connection {
             // The order of a view cannot be changed.
             command.extend(options.into_iter().filter(|(option, _)| !replaces || option != "collation"));
             target.run_command(command).await.map_err(|e| refusal_of("create", "the view", e))?;
-            return Ok(Some((Done::default(), 0)));
+            return Ok(Some((Done::default(), 0, 0)));
         }
         let replaces = there.is_some() && copy.there == There::Replace;
         let (tell, mut told) = unbounded_channel();
@@ -277,5 +314,19 @@ impl Connection {
             progress(count);
         }
         work.await.map_err(|e| format!("Failed to copy the collection: {e}"))?.map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The source server says what they are, and must not say more than that.
+    #[test]
+    fn only_options_of_a_collection_go_along() {
+        let told = doc! { "create": "other", "capped": true, "size": 4096, "writeConcern": { "w": 0 }, "$db": "admin" };
+        assert_eq!(known(told), doc! { "capped": true, "size": 4096 });
+        let view = doc! { "viewOn": "c", "pipeline": [], "collMod": "other", "drop": "c" };
+        assert_eq!(known(view), doc! { "viewOn": "c", "pipeline": [] });
     }
 }

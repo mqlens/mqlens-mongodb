@@ -139,6 +139,18 @@ async fn what_is_there_is_kept_or_replaced() {
     assert_eq!(run(There::Replace, &["view"]).await.unwrap().collections, 1);
     assert_eq!(described(&to, "view").await, described(&from, "view").await);
 
+    // An index that deletes old documents would do so to those that are there.
+    let old = mongodb::bson::DateTime::from_millis(0);
+    from.collection("log").insert_one(doc! { "_id": 1 }).await.unwrap();
+    to.collection("log").insert_one(doc! { "_id": 2, "at": old }).await.unwrap();
+    let expiring = doc! { "key": { "at": 1 }, "name": "old", "expireAfterSeconds": 60 };
+    let indexes = doc! { "createIndexes": "log", "indexes": [expiring, { "key": { "b": 1 }, "name": "b" }] };
+    from.run_command(indexes).await.unwrap();
+    let done = run(There::Keep, &["log"]).await.unwrap();
+    assert_eq!(done, Copied { collections: 1, added: 1, indexes: 1, expiring: 1, ..Default::default() });
+    let done = run(There::Replace, &["log"]).await.unwrap();
+    assert_eq!(done, Copied { collections: 1, added: 1, indexes: 2, ..Default::default() });
+
     // What fails does not hold up the rest, nor harm what is there.
     fill(&from, "view2", 0..1, "new").await;
     to.run_command(doc! { "create": "view2", "viewOn": "c", "pipeline": [] }).await.unwrap();
@@ -196,7 +208,12 @@ async fn copies_are_guarded() {
     assert!(normal.copy(source, &fixed, target, &keep, true, &quiet).await.is_err());
     // Reading is all that a read-only connection has to do here.
     assert!(fixed.copy(source, &guarded, target, &keep, false, &quiet).await.is_ok());
-    assert!(normal.copy(source, &guarded, target, &replace, false, &quiet).await.is_err());
+    // Only what is there needs a confirmation, as it is when its turn comes.
+    let mixed = copy(&["new", "c"], There::Replace);
+    fill(&from, "new", 0..1, "new").await;
+    let done = normal.copy(source, &guarded, target, &mixed, false, &quiet).await.unwrap();
+    assert_eq!((done.collections, done.failed.len()), (1, 1));
+    assert_eq!(done.failed[0].1, mqlens_core::profiles::CONFIRM_MSG);
     assert_eq!(count(&to, "c", doc! { "v": "old" }).await, 3);
     assert!(normal.copy(source, &guarded, target, &replace, true, &quiet).await.is_ok());
     assert_eq!(count(&to, "c", doc! {}).await, 2);

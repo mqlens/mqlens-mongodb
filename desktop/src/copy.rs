@@ -206,7 +206,10 @@ impl CopyView {
                 this.error = None;
                 match read {
                     Ok(there) => this.there = Some(there),
-                    Err(error) => this.error = Some(error.into()),
+                    Err(error) => {
+                        this.there = None;
+                        this.error = Some(error.into());
+                    }
                 }
                 cx.notify();
             })
@@ -309,15 +312,16 @@ impl CopyView {
             counts.filter_map(|(_, count)| *count).sum()
         });
         let into = database.clone();
+        // What is there may change until its turn comes, so the engine asks too.
+        let confirmed = self.confirm.read(cx).value() == database;
         let task = self.tasks.update(cx, |tasks, cx| {
             tasks.start(name, total, None, cx, |tell| async move {
                 let tell = |done| {
                     tell.send(done).ok();
                 };
-                // The name was typed if it had to be.
-                let copied = from
-                    .connection
-                    .copy(&from.database, &to, &into, &copy, true, &tell);
+                let copied =
+                    from.connection
+                        .copy(&from.database, &to, &into, &copy, confirmed, &tell);
                 outcome(copied.await?)
             })
         });
@@ -620,6 +624,13 @@ fn outcome(copied: Copied) -> Result<String, String> {
         1 => parts.push("1 index".into()),
         count => parts.push(format!("{count} indexes")),
     }
+    match copied.expiring {
+        0 => {}
+        1 => parts.push("1 index left out, as it deletes old documents".into()),
+        count => parts.push(format!(
+            "{count} indexes left out, as they delete old documents"
+        )),
+    }
     if !copied.left.is_empty() {
         parts.push(format!("{} left as is", copied.left.len()));
     }
@@ -705,9 +716,13 @@ mod tests {
     fn the_outcome_is_told_in_words() {
         let mut copied = Copied {
             left: vec!["a".into()],
+            collections: 1,
+            expiring: 1,
             ..Default::default()
         };
-        assert_eq!(outcome(copied.clone()).unwrap(), "1 left as is");
+        let told = "1 collection copied, 0 documents added, 1 index left out, as it deletes old documents, 1 left as is";
+        assert_eq!(outcome(copied.clone()).unwrap(), told);
+        (copied.collections, copied.expiring) = (0, 0);
         copied.failed = vec![("b".into(), "No.".into())];
         let told = outcome(copied.clone()).unwrap_err();
         assert_eq!(told, "b was not copied: No. 1 left as is.");
