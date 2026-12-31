@@ -26,6 +26,8 @@ pub struct Connection {
     pub(crate) client: mongodb::Client,
     /// Where it is, with the password, for tools that connect themselves.
     pub(crate) uri: String,
+    /// Whether its company sign-in shows the server the ID token.
+    pub(crate) id_token: bool,
     _sign_in: SignIn,
     /// Closes with the connection.
     pub(crate) _tunnel: Option<SshTunnel>,
@@ -92,7 +94,7 @@ impl Connection {
                 Some(key) => key.to_string(),
                 None => why_not(&e, &summarize(profile).hosts),
             })?;
-        Ok(Self { client, uri, _sign_in: sign_in, _tunnel: tunnel, mode: profile.connection_mode })
+        Ok(Self { client, uri, id_token: oidc.use_id_token, _sign_in: sign_in, _tunnel: tunnel, mode: profile.connection_mode })
     }
 
     pub async fn databases(&self) -> Result<Vec<String>, String> {

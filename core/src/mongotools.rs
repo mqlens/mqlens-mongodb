@@ -540,11 +540,11 @@ pub fn locate_tool(tool: &str, configured_dir: Option<&str>, managed_dir: Option
     None
 }
 
-/// Where the app has installed the tools, the newest if there are several.
-pub fn managed_tools(config: &Path) -> Option<std::path::PathBuf> {
+/// Where the app has installed `package`, the newest if there are several.
+pub fn managed_tools(config: &Path, package: &str) -> Option<std::path::PathBuf> {
     let installed = std::fs::read_dir(config.join("tools")).ok()?.flatten().filter_map(|entry| {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let version = name.strip_prefix("database-tools-")?;
+        let version = name.strip_prefix(package)?.strip_prefix('-')?;
         let version: Vec<u32> = version.split('.').map(|part| part.parse().unwrap_or(0)).collect();
         Some((version, entry.path().join("bin")))
     });

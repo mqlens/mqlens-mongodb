@@ -14,6 +14,7 @@ use crate::import::{ImportEvent, ImportView};
 use crate::monitor::MonitorView;
 use crate::restore::RestoreView;
 use crate::share::{self, ShareView};
+use crate::shell::{self, ShellView};
 use crate::tasks::{State, Tasks};
 use crate::theme::danger_text;
 use crate::users::UsersView;
@@ -156,6 +157,8 @@ struct Open {
     _browser: Task<()>,
     databases: Load<Vec<String>>,
     collections: HashMap<String, Load<Vec<CollectionInfo>>>,
+    /// By the database each was opened for, and gone with the connection.
+    shells: HashMap<String, Entity<ShellView>>,
 }
 
 enum Load<T> {
@@ -179,6 +182,7 @@ enum View {
     Dump(Entity<DumpView>),
     Share(Entity<ShareView>),
     Restore(Entity<RestoreView>),
+    Shell(Entity<ShellView>),
     Generate(Entity<GenerateView>),
     Copy(Entity<CopyView>),
     Compare(Entity<CompareView>),
@@ -470,6 +474,7 @@ impl Workspace {
                     _browser: opening.browser,
                     databases: Load::Failed("".into()),
                     collections: HashMap::new(),
+                    shells: HashMap::new(),
                 });
                 let id: SharedString = ix.to_string().into();
                 self.expanded.insert(id.clone());
@@ -746,6 +751,12 @@ impl Workspace {
                 .listener(move |this: &mut Self, _, window, cx| this.dump(id.clone(), window, cx));
             PopupMenuItem::new("Dump").on_click(dump)
         };
+        let shell = {
+            let id = id.clone();
+            let shell = cx
+                .listener(move |this: &mut Self, _, window, cx| this.shell(id.clone(), window, cx));
+            PopupMenuItem::new("Open shell").on_click(shell)
+        };
         let view = |database: &str, source: &str| What::View {
             database: database.into(),
             source: source.into(),
@@ -756,6 +767,7 @@ impl Workspace {
                 let restore =
                     cx.listener(move |this: &mut Self, _, window, cx| this.restore(ix, window, cx));
                 menu.item(PopupMenuItem::new("Restore").on_click(restore))
+                    .item(shell)
                     .item(item("New database", What::Collection(None), false))
             }),
             Node::Database(_, database) => {
@@ -772,7 +784,8 @@ impl Workspace {
                             })
                         };
                         let (import, generate) = (add(false), add(true));
-                        menu.item(item("New collection", collection, false))
+                        menu.item(shell)
+                            .item(item("New collection", collection, false))
                             .item(PopupMenuItem::new("Import").on_click(import))
                             .item(PopupMenuItem::new("Generate").on_click(generate))
                             .item(item("New view", view(database, ""), false))
@@ -972,6 +985,43 @@ impl Workspace {
         });
     }
 
+    /// Shows the shell of a database, or of the connection.
+    fn shell(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx, move |this, window, cx| {
+            let (ix, database) = match Node::parse(&id) {
+                // Where mongosh starts by itself.
+                Node::Connection(ix) => (ix, "test"),
+                Node::Database(ix, database) => (ix, database),
+                _ => return,
+            };
+            let Some(open) = this.open_mut(ix) else {
+                return;
+            };
+            let view = match open.shells.get(database) {
+                Some(view) => view.clone(),
+                None => {
+                    let connection = open.connection.clone();
+                    let view = cx.new(|cx| ShellView::new(connection, database, window, cx));
+                    cx.subscribe(&view, |this, _, _: &shell::Closed, cx| {
+                        this.showing = None;
+                        this.select_shown(cx);
+                        cx.notify();
+                    })
+                    .detach();
+                    if let Some(open) = this.open_mut(ix) {
+                        open.shells.insert(database.into(), view.clone());
+                    }
+                    view
+                }
+            };
+            let node = format!("{id}//shell").into();
+            let view = View::Shell(view);
+            this.showing = Some(Showing { node, view });
+            this.select_shown(cx);
+            cx.notify();
+        });
+    }
+
     /// Restores a dump to a connection.
     fn restore(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx, move |this, window, cx| {
@@ -1105,6 +1155,8 @@ impl Workspace {
             | View::Dump(_)
             | View::Share(_)
             | View::Restore(_)
+            // It stays as long as the connection does.
+            | View::Shell(_)
             | View::Generate(_)
             | View::Copy(_)
             | View::Compare(_)
@@ -1661,6 +1713,7 @@ impl Render for Workspace {
                         View::Dump(view) => view.clone().into_any_element(),
                         View::Share(view) => view.clone().into_any_element(),
                         View::Restore(view) => view.clone().into_any_element(),
+                        View::Shell(view) => view.clone().into_any_element(),
                         View::Generate(view) => view.clone().into_any_element(),
                         View::Copy(view) => view.clone().into_any_element(),
                         View::Compare(view) => view.clone().into_any_element(),

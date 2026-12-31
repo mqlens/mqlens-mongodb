@@ -14,16 +14,16 @@ use gpui_kit::{
     Window, div, px,
 };
 use mqlens_core::mongotools::{ToolInfo, locate_tool, managed_tools};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-const DOWNLOAD: &str = "https://www.mongodb.com/try/download/database-tools";
 
 /// Where to look before the folders of `PATH`.
 #[derive(Clone, Default)]
 struct Folders {
     /// The settings folder, where today's app installs them.
     config: Option<PathBuf>,
-    chosen: Option<PathBuf>,
+    /// For each package.
+    chosen: HashMap<&'static str, PathBuf>,
 }
 
 impl Global for Folders {}
@@ -75,15 +75,28 @@ impl Tool {
     }
 
     /// Looks in `chosen` first, if it is given, and remembers it if it is there.
+    /// What it comes with, as today's app names the folder, and where to get it.
+    fn package(&self) -> (&'static str, &'static str) {
+        match self.name {
+            "mongosh" => ("mongosh", "https://www.mongodb.com/try/download/shell"),
+            _ => (
+                "database-tools",
+                "https://www.mongodb.com/try/download/database-tools",
+            ),
+        }
+    }
+
     fn look(&mut self, chosen: Option<PathBuf>, cx: &mut Context<Self>) {
         self.error = None;
         let (name, folders) = (self.name, cx.default_global::<Folders>().clone());
+        let (package, _) = self.package();
         let folder = chosen.clone();
         let found = engine::run(async move {
             let find = move || {
-                let folder = folder.or(folders.chosen);
+                let folder = folder.or(folders.chosen.get(package).cloned());
                 let folder = folder.map(|folder| folder.to_string_lossy().into_owned());
-                let managed = folders.config.as_deref().and_then(managed_tools);
+                let managed = folders.config.as_deref();
+                let managed = managed.and_then(|config| managed_tools(config, package));
                 locate_tool(name, folder.as_deref(), managed.as_deref())
             };
             let found = tokio::task::spawn_blocking(find).await;
@@ -94,8 +107,9 @@ impl Tool {
             this.update(cx, |this, cx| {
                 this.state = match (found, &chosen) {
                     (Some(tool), _) => {
-                        if chosen.is_some() {
-                            cx.default_global::<Folders>().chosen = chosen;
+                        if let Some(folder) = chosen {
+                            let folders = cx.default_global::<Folders>();
+                            folders.chosen.insert(package, folder);
                         }
                         State::Ready(tool)
                     }
@@ -149,11 +163,15 @@ impl Render for Tool {
                     .child(format!("Looking for {}", self.name)),
             );
         }
-        let needs: SharedString = format!(
-            "This needs {}, which comes with MongoDB's Database Tools.",
-            self.name
-        )
-        .into();
+        let (package, download) = self.package();
+        let needs: SharedString = match package {
+            "mongosh" => "This needs mongosh, MongoDB's own shell.".into(),
+            _ => format!(
+                "This needs {}, which comes with MongoDB's Database Tools.",
+                self.name
+            )
+            .into(),
+        };
         pane.child(
             div()
                 .id("tool-missing")
@@ -163,11 +181,10 @@ impl Render for Tool {
                 .font_weight(FontWeight::MEDIUM)
                 .child(needs),
         )
-        .child(
-            div()
-                .text_color(muted)
-                .child("If they are on this computer already, choose the folder they are in."),
-        )
+        .child(div().text_color(muted).child(match package {
+            "mongosh" => "If it is on this computer already, choose the folder it is in.",
+            _ => "If they are on this computer already, choose the folder they are in.",
+        }))
         .children(self.error.as_ref().map(|error| alert("tools-error", error)))
         .child(
             h_flex()
@@ -181,8 +198,11 @@ impl Render for Tool {
                 .child(
                     Button::new("download-tools")
                         .outline()
-                        .label("Get them from mongodb.com")
-                        .on_click(|_, _, cx| cx.open_url(DOWNLOAD)),
+                        .label(match package {
+                            "mongosh" => "Get it from mongodb.com",
+                            _ => "Get them from mongodb.com",
+                        })
+                        .on_click(move |_, _, cx| cx.open_url(download)),
                 )
                 .child(
                     Button::new("look-for-tools")

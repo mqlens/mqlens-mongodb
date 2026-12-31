@@ -278,9 +278,10 @@ async fn a_tool_that_cannot_connect_does_not_tell_the_password() {
 fn the_newest_installed_tools_are_used() {
     let config = tempfile::tempdir().unwrap();
     let tools = config.path().join("tools");
-    assert_eq!(managed_tools(config.path()), None);
+    assert_eq!(managed_tools(config.path(), "database-tools"), None);
     for name in ["database-tools-100.9.0", "database-tools-100.17.0", "mongosh-200.0.0"] {
         std::fs::create_dir_all(tools.join(name)).unwrap();
     }
-    assert_eq!(managed_tools(config.path()), Some(tools.join("database-tools-100.17.0").join("bin")));
+    assert_eq!(managed_tools(config.path(), "database-tools"), Some(tools.join("database-tools-100.17.0").join("bin")));
+    assert_eq!(managed_tools(config.path(), "mongosh"), Some(tools.join("mongosh-200.0.0").join("bin")));
 }

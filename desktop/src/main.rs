@@ -28,6 +28,7 @@ mod restore;
 mod results;
 mod schema;
 mod share;
+mod shell;
 mod tasks;
 mod theme;
 mod tools;

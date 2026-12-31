@@ -3226,3 +3226,191 @@ async fn connections_can_be_exported(cx: &mut TestAppContext) {
     click(cx, window, "close-share").await;
     wait_for(cx, window, "export-connections").await;
 }
+
+#[gpui_kit::test]
+async fn a_script_does_not_outlive_the_app(cx: &mut TestAppContext) {
+    let uri = std::env::var("MQLENS_TEST_MONGO_URI");
+    let (Ok(uri), Ok(program)) = (uri, std::env::var("MQLENS_TEST_MONGOSH")) else {
+        return;
+    };
+    let name = format!("mqlens_desktop_quit_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+        let db = client.database(&name);
+        let beat = doc! { "_id": 1, "n": 0 };
+        db.collection("beats").insert_one(beat).await.unwrap();
+        db
+    });
+    let beats = || {
+        std::thread::sleep(Duration::from_millis(400));
+        runtime.block_on(async {
+            let beat = db.collection::<Document>("beats").find_one(doc! {}).await;
+            beat.unwrap().unwrap().get_i32("n").unwrap()
+        })
+    };
+    let window = open(cx, &[&uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    choose_for(cx, window, &format!("0/{name}"), "Open shell").await;
+    click(cx, window, "choose-tools").await;
+    let folder = std::path::Path::new(&program).parent().unwrap().into();
+    cx.simulate_path_prompt_response(|_| Some(vec![folder]));
+    wait_for_label(cx, window, "shell-status", "Ready").await;
+    let script = "while (true) { db.beats.updateOne({}, { $inc: { n: 1 } }) }";
+    write_in(cx, window, "shell-script", script);
+    click(cx, window, "run-shell").await;
+    assert!(beats() < beats());
+    cx.quit();
+    beats();
+    assert_eq!(beats(), beats());
+    runtime.block_on(async { db.drop().await.unwrap() });
+}
+
+#[gpui_kit::test]
+async fn scripts_run_in_a_shell(cx: &mut TestAppContext) {
+    let uri = std::env::var("MQLENS_TEST_MONGO_URI");
+    let (Ok(uri), Ok(program)) = (uri, std::env::var("MQLENS_TEST_MONGOSH")) else {
+        return;
+    };
+    let name = format!("mqlens_desktop_shell_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+        let db = client.database(&name);
+        let rows = (0..3).map(|n| doc! { "_id": n });
+        db.collection("orders").insert_many(rows).await.unwrap();
+        db
+    });
+    let console = |cx: &mut TestAppContext, window| {
+        look(cx, window, |window| {
+            let console = window.find_by_label("What the shell said");
+            console.value().unwrap_or_default().to_string()
+        })
+    };
+    let script = |cx: &mut TestAppContext, window| {
+        look(cx, window, |window| {
+            window.find_by_label("Script").value().unwrap().to_string()
+        })
+    };
+
+    // A shell could change anything, so a read-only connection has none.
+    let window = open(cx, &[&uri, &uri, &uri]);
+    click(cx, window, ("connect", 1usize)).await;
+    open_menu(cx, window, "1").await;
+    assert!(look(cx, window, |window| {
+        window.try_find_by_label("Open shell").is_none()
+    }));
+    press(cx, window, "escape");
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 2usize)).await;
+    let database = format!("2/{name}");
+    choose_for(cx, window, &database, "Open shell").await;
+    let missing = "This needs mongosh, MongoDB's own shell.";
+    wait_for_label(cx, window, "tool-missing", missing).await;
+    click(cx, window, "choose-tools").await;
+    let folder = std::path::Path::new(&program).parent().unwrap().into();
+    cx.simulate_path_prompt_response(|_| Some(vec![folder]));
+    let ready = "Ready. Nothing asks before a script changes or deletes data.";
+    wait_for_label(cx, window, "shell-status", ready).await;
+
+    // What a script ends with is a table, and all it says is kept.
+    let both = "db.orders.countDocuments()\ndb.orders.find({ _id: { $gt: 0 } })";
+    write_in(cx, window, "shell-script", both);
+    click(cx, window, "run-shell").await;
+    wait_for_label(cx, window, "shell-status", "Finished in").await;
+    wait_for_first_row(cx, window, "1").await;
+    wait_for_label(cx, window, "show-results", "Results, 2").await;
+    click(cx, window, "show-console").await;
+    let first = "> db.orders.countDocuments() …\n3\n";
+    assert_eq!(console(cx, window), first);
+
+    // The keys run what is at the cursor, what is selected or all of it.
+    let lines = "print('one')\nprint('two')";
+    write_in(cx, window, "shell-script", lines);
+    press(cx, window, "secondary-enter");
+    wait_for_label(cx, window, "shell-status", "Finished in").await;
+    let second = format!("{first}> print('two')\ntwo\n");
+    assert_eq!(console(cx, window), second);
+    press(cx, window, "up");
+    press(cx, window, "home");
+    press(cx, window, "shift-end");
+    press(cx, window, "secondary-enter");
+    wait_for_label(cx, window, "shell-status", "Finished in").await;
+    let third = format!("{second}> print('one')\none\n");
+    assert_eq!(console(cx, window), third);
+    press(cx, window, "shift-enter");
+    wait_for_label(cx, window, "shell-status", "Finished in").await;
+    let fourth = format!("{third}> print('one') …\none\ntwo\n");
+    assert_eq!(console(cx, window), fourth);
+    assert_eq!(script(cx, window), lines);
+    click(cx, window, "clear-console").await;
+    assert_eq!(console(cx, window), "");
+
+    // It stays as it is while other pages are looked at.
+    let next = "var kept = 5; use admin\nthrow new Error('boom')";
+    write_in(cx, window, "shell-script", next);
+    click(cx, window, "show-results").await;
+    click(cx, window, "run-shell").await;
+    let failed = "The script stopped with an error.";
+    wait_for_label(cx, window, "shell-error", failed).await;
+    assert_eq!(
+        console(cx, window),
+        "> var kept = 5; use admin …\nswitched to db admin\nUncaught Error: boom\n"
+    );
+    wait_for_label(cx, window, "shell-database", "admin").await;
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/orders")).await;
+    wait_for_summary(cx, window, "Showing 1 to 3 of 3").await;
+    choose_for(cx, window, &database, "Open shell").await;
+    assert_eq!(script(cx, window), next);
+    write_in(cx, window, "shell-script", "kept + 1");
+    press(cx, window, "secondary-enter");
+    wait_for_label(cx, window, "shell-status", "Finished in").await;
+    assert!(console(cx, window).ends_with("> kept + 1\n6\n"));
+
+    // Stopping takes a new shell, which starts where the page did.
+    write_in(cx, window, "shell-script", "print('waits'); sleep(60000)");
+    click(cx, window, "run-shell").await;
+    wait_for_label(cx, window, "shell-status", "Running").await;
+    click(cx, window, "stop-shell").await;
+    wait_for_label(cx, window, "shell-status", ready).await;
+    let stopped = "The shell was stopped and started again. Its variables are gone.\n";
+    assert!(console(cx, window).ends_with(stopped));
+    wait_for_label(cx, window, "shell-database", name.clone().leak()).await;
+    write_in(cx, window, "shell-script", "typeof kept");
+    click(cx, window, "restart-shell").await;
+    wait_for_label(cx, window, "shell-status", ready).await;
+    click(cx, window, "run-shell").await;
+    wait_for_label(cx, window, "shell-status", "Finished in").await;
+    assert!(console(cx, window).ends_with("> typeof kept\nundefined\n"));
+
+    // A script from a file takes the place of what is typed.
+    let file = std::env::temp_dir().join(format!("{name}.js"));
+    std::fs::write(&file, "\u{feff}// from a file\r\n1").unwrap();
+    click(cx, window, "open-script").await;
+    let chosen = file.clone();
+    cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    wait_for(cx, window, "ok").await;
+    click(cx, window, "ok").await;
+    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+        window.find_by_label("Script").value() == Some("// from a file\n1")
+    })
+    .await;
+    // As it is in its file, there is nothing to lose.
+    std::fs::write(&file, "2").unwrap();
+    click(cx, window, "open-script").await;
+    let chosen = file.clone();
+    cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+        window.find_by_label("Script").value() == Some("2")
+    })
+    .await;
+    std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+    click(cx, window, "open-script").await;
+    let chosen = file.clone();
+    cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    wait_for_label(cx, window, "shell-error", "This file is not text.").await;
+    std::fs::remove_file(&file).unwrap();
+    click(cx, window, "close-shell").await;
+    runtime.block_on(async { db.drop().await.unwrap() });
+}
