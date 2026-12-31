@@ -1,6 +1,9 @@
 //! The grid of a collection's documents.
 
-use gpui_kit::component::table::{Column, TableDelegate, TableState};
+use gpui_kit::component::{
+    SelectionKey,
+    table::{Column, TableDelegate, TableState},
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, IntoElement, SharedString, Window, div};
 use mqlens_core::connect::Page;
@@ -8,6 +11,8 @@ use mqlens_core::connect::Page;
 pub struct Documents {
     columns: Vec<Column>,
     rows: Vec<Vec<SharedString>>,
+    /// One for each row, where what is selected stays so in new rows.
+    keys: Vec<u64>,
 }
 
 impl Documents {
@@ -30,11 +35,18 @@ impl Documents {
                 .into_iter()
                 .map(|row| row.into_iter().map(Into::into).collect())
                 .collect(),
+            keys: Vec::new(),
         }
     }
 }
 
 impl Documents {
+    pub fn replace(&mut self, rows: Vec<(u64, Vec<String>)>) {
+        let rows = rows.into_iter();
+        let rows = rows.map(|(key, row)| (key, row.into_iter().map(Into::into).collect()));
+        (self.keys, self.rows) = rows.unzip();
+    }
+
     /// One width for each column.
     pub fn widths(mut self, widths: &[f32]) -> Self {
         let columns = self.columns.into_iter().zip(widths);
@@ -56,6 +68,10 @@ impl TableDelegate for Documents {
 
     fn column(&self, ix: usize, _: &App) -> Column {
         self.columns[ix].clone()
+    }
+
+    fn row_key(&self, row: usize, _: &App) -> Option<SelectionKey> {
+        self.keys.get(row).map(|key| (*key).into())
     }
 
     fn render_td(

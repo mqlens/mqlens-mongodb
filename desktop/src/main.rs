@@ -14,6 +14,7 @@ mod files;
 mod highlight;
 mod indexes;
 mod many;
+mod monitor;
 mod pipeline;
 mod results;
 mod schema;

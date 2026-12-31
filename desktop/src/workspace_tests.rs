@@ -1690,3 +1690,205 @@ async fn a_server_that_cannot_be_watched_says_why(cx: &mut TestAppContext) {
     .await;
     wait_for_label(cx, window, "watch-summary", "Stopped. No changes yet").await;
 }
+
+#[gpui_kit::test]
+async fn a_server_can_be_monitored(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_monitor_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let db = mongodb::Client::with_uri_str(&uri)
+            .await
+            .unwrap()
+            .database(&name);
+        let one = doc! { "_id": 1 };
+        db.collection("slow").insert_one(one).await.unwrap();
+        db
+    });
+    let slow = || {
+        let slow = db.collection::<Document>("slow");
+        let ask = doc! { "$where": "sleep(30000) || true" };
+        runtime.spawn(async move { slow.find_one(ask).await })
+    };
+    let window = open(cx, &[&uri, &uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    click(cx, window, "0//monitor").await;
+    wait_for_label(cx, window, "monitor-summary", "MongoDB ").await;
+    wait_for(cx, window, "card-operations").await;
+    // The rates come with the second look, after a while.
+    assert!(
+        label(cx, window, "card-operations")
+            .unwrap()
+            .ends_with("Not known yet")
+    );
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.wait_for(window, Duration::from_secs(5), |window, _| {
+        let card = window.try_find("card-operations").unwrap();
+        card.label().unwrap().contains(" a second")
+    })
+    .await;
+    assert!(
+        label(cx, window, "card-connections")
+            .unwrap()
+            .contains(" of ")
+    );
+
+    // One operation is found, looked into and stopped.
+    let running = slow();
+    click(cx, window, "show-operations").await;
+    fill(
+        cx,
+        window,
+        "operations-filter",
+        &format!("{name}.SLOW").to_uppercase(),
+    )
+    .await;
+    let found = |cx: &mut TestAppContext| {
+        label(cx, window, "monitor-summary").is_some_and(|label| label.starts_with("1 operation"))
+    };
+    for _ in 0..50 {
+        if found(cx) {
+            break;
+        }
+        click(cx, window, "refresh").await;
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    let row = first_row(cx, window);
+    assert!(
+        row.contains(&format!("{name}.slow")) && row.contains("Find"),
+        "{row}"
+    );
+    click(cx, window, ("row", 0usize)).await;
+    click(cx, window, "stop-operation").await;
+    click(cx, window, "cancel").await;
+    assert!(!running.is_finished());
+    click(cx, window, "stop-operation").await;
+    click(cx, window, "ok").await;
+    assert!(runtime.block_on(running).unwrap().is_err());
+    // It is gone, and so is the button, but not what was looked at.
+    for _ in 0..50 {
+        if !found(cx) {
+            break;
+        }
+        click(cx, window, "refresh").await;
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    wait_for_label(cx, window, "monitor-summary", "No operations").await;
+    wait_for_label(cx, window, "operation-over", "This operation is over.").await;
+    assert!(look(cx, window, |window| window
+        .try_find("stop-operation")
+        .is_none()));
+
+    click(cx, window, "show-cluster").await;
+    wait_for_label(cx, window, "monitor-summary", "This server stands alone.").await;
+
+    // The profiler keeps what is slow, or everything.
+    click(cx, window, "show-profiler").await;
+    click(cx, window, "profiled-database").await;
+    choose(cx, window, name.clone().leak()).await;
+    wait_for_label(cx, window, "monitor-summary", "The profiler is off. ").await;
+    fill(cx, window, "slow-limit", "x").await;
+    click(cx, window, ("level", 2usize)).await;
+    wait_for_label(
+        cx,
+        window,
+        "monitor-error",
+        "Type a number of milliseconds.",
+    )
+    .await;
+    fill(cx, window, "slow-limit", "100").await;
+    click(cx, window, ("level", 2usize)).await;
+    wait_for_label(
+        cx,
+        window,
+        "monitor-summary",
+        "The profiler keeps everything. ",
+    )
+    .await;
+    runtime.block_on(async {
+        let slow = db.collection::<Document>("slow");
+        slow.find_one(doc! { "unusual": 5 }).await.unwrap();
+    });
+    click(cx, window, "refresh").await;
+    click_row(cx, window, "Find").await;
+    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+        let shown = window.try_find_by_label("The slowest one");
+        shown.is_some_and(|shown| {
+            shown
+                .value()
+                .is_some_and(|text| text.contains("unusual: 5"))
+        })
+    })
+    .await;
+    click(cx, window, ("level", 0usize)).await;
+    wait_for_label(cx, window, "monitor-summary", "The profiler is off. ").await;
+
+    // On a read-only connection it can only be looked at.
+    let running = slow();
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 1usize)).await;
+    click(cx, window, "1//monitor").await;
+    click(cx, window, "show-operations").await;
+    fill(cx, window, "operations-filter", &name).await;
+    for _ in 0..50 {
+        if found(cx) {
+            break;
+        }
+        click(cx, window, "refresh").await;
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    click(cx, window, ("row", 0usize)).await;
+    wait_for(cx, window, "operation-text").await;
+    assert!(look(cx, window, |window| window
+        .try_find("stop-operation")
+        .is_none()));
+    click(cx, window, "show-profiler").await;
+    click(cx, window, "profiled-database").await;
+    choose(cx, window, name.clone().leak()).await;
+    wait_for_label(cx, window, "monitor-summary", "The profiler is off. ").await;
+    assert!(look(cx, window, |window| window
+        .try_find(("level", 0usize))
+        .is_none()));
+    runtime.block_on(async {
+        let ask = doc! { "currentOp": 1, "ns": format!("{name}.slow") };
+        let admin = mongodb::Client::with_uri_str(&uri)
+            .await
+            .unwrap()
+            .database("admin");
+        let running = admin.run_command(ask).await.unwrap();
+        for operation in running.get_array("inprog").unwrap() {
+            let id = operation.as_document().unwrap().get("opid").unwrap();
+            admin
+                .run_command(doc! { "killOp": 1, "op": id.clone() })
+                .await
+                .unwrap();
+        }
+        db.drop().await.unwrap();
+    });
+    drop(running);
+}
+
+#[gpui_kit::test]
+async fn the_members_of_a_replica_set_are_listed(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_REPLICA_URI") else {
+        return;
+    };
+    let window = open(cx, &[&uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    click(cx, window, "0//monitor").await;
+    click(cx, window, "show-cluster").await;
+    wait_for_label(cx, window, "monitor-summary", "rs0, 1 member").await;
+    let row = first_row(cx, window);
+    assert!(
+        row.contains("localhost:27017") && row.contains("Primary"),
+        "{row}"
+    );
+}
