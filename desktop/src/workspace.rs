@@ -12,6 +12,7 @@ use crate::engine;
 use crate::files::FilesView;
 use crate::generate::GenerateView;
 use crate::import::{ImportEvent, ImportView};
+use crate::manage::{self, ManageView};
 use crate::monitor::MonitorView;
 use crate::restore::RestoreView;
 use crate::servers::{ServerEvent, ServerView};
@@ -218,6 +219,7 @@ enum View {
     Generate(Entity<GenerateView>),
     Copy(Entity<CopyView>),
     Compare(Entity<CompareView>),
+    Manage(Entity<ManageView>),
     Tasks,
     Agents,
 }
@@ -416,10 +418,10 @@ impl Workspace {
                 .enumerate()
                 .map(|(ix, account)| {
                     let view = cx.new(|cx| ServerView::new(ix, account, cx));
-                    let on_event = move |this: &mut Self, _, event: &_, cx: &mut Context<Self>| {
-                        this.on_server(ix, event, cx)
-                    };
-                    cx.subscribe(&view, on_event).detach();
+                    cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
+                        this.on_server(ix, event, window, cx)
+                    })
+                    .detach();
                     view
                 })
                 .collect(),
@@ -579,7 +581,13 @@ impl Workspace {
     /// Opens or closes what a server shares.
     //
     // Agents do not get these: what they may do is chosen for saved ones only.
-    fn on_server(&mut self, server: usize, event: &ServerEvent, cx: &mut Context<Self>) {
+    fn on_server(
+        &mut self,
+        server: usize,
+        event: &ServerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             ServerEvent::Opened(shared, connection) => {
                 self.shared.push(Some(ThroughServer {
@@ -596,6 +604,23 @@ impl Workspace {
                 if let Some(at) = all.position(|one| one.take_if(is_it).is_some()) {
                     self.closed(self.saved.len() + at, cx);
                 }
+            }
+            ServerEvent::Manage(signed_in, name) => {
+                let (signed_in, name) = (signed_in.clone(), name.clone());
+                let view = cx.new(|cx| ManageView::new(signed_in, name, window, cx));
+                cx.subscribe(&view, move |this, _, _: &manage::Closed, cx| {
+                    this.showing = None;
+                    this.select_shown(cx);
+                    // What it shares may have changed.
+                    this.servers[server].update(cx, |view, cx| view.read(cx));
+                    cx.notify();
+                })
+                .detach();
+                // No row of the tree has this name.
+                let node = "manage".into();
+                let view = View::Manage(view);
+                self.showing = Some(Showing { node, view });
+                self.select_shown(cx);
             }
         }
         cx.notify();
@@ -1279,6 +1304,7 @@ impl Workspace {
             View::Collection(view) => view.read(cx).is_unsaved(cx),
             View::Users(view) => view.read(cx).is_changed(cx),
             View::Files(view) => view.read(cx).is_changed(cx),
+            View::Manage(view) => view.read(cx).is_changed(cx),
             View::Watch(_)
             | View::Monitor(_)
             | View::Import(_)
@@ -1544,6 +1570,12 @@ impl Workspace {
     fn has_sidebar(&self, cx: &App) -> bool {
         let any_open = self.opens().next().is_some();
         let agents = matches!(&self.showing, Some(showing) if matches!(showing.view, View::Agents));
+        // It brings its own.
+        let manage =
+            matches!(&self.showing, Some(showing) if matches!(showing.view, View::Manage(_)));
+        if manage {
+            return false;
+        }
         any_open || agents || self.agents.read(cx).is_on() || !self.tasks.read(cx).is_empty()
     }
 
@@ -1913,6 +1945,7 @@ impl Render for Workspace {
                         View::Generate(view) => view.clone().into_any_element(),
                         View::Copy(view) => view.clone().into_any_element(),
                         View::Compare(view) => view.clone().into_any_element(),
+                        View::Manage(view) => view.clone().into_any_element(),
                         View::Tasks => self.tasks.clone().into_any_element(),
                         View::Agents => self.agents.clone().into_any_element(),
                     })

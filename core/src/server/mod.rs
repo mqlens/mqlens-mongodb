@@ -3,9 +3,12 @@
 
 pub mod accounts;
 pub mod channel;
+pub mod console;
 pub mod errors;
 #[cfg(feature = "test-support")]
 pub mod fake;
+#[cfg(feature = "test-support")]
+mod fake_console;
 pub(crate) mod jobs;
 pub mod pb;
 pub mod session;

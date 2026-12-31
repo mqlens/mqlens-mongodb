@@ -12,6 +12,7 @@ use crate::server::pb::mqlens::v1::auth_service_server::{AuthService, AuthServic
 use crate::server::pb::mqlens::v1::capability_service_server::{
     CapabilityService, CapabilityServiceServer,
 };
+use crate::server::pb::mqlens::v1::admin_service_server::AdminServiceServer;
 use crate::server::pb::mqlens::v1::change_stream_service_server::{
     ChangeStreamService, ChangeStreamServiceServer,
 };
@@ -174,6 +175,8 @@ pub struct FakeState {
     pub logout_failures: Vec<Code>,
     pub connections: Vec<ConnectionRef>,
     /// The MQLens API versions GetCapabilities announces and requests may speak.
+    /// What it knows of managing it.
+    pub console: super::fake_console::FakeConsole,
     pub min_api_version: u32,
     pub max_api_version: u32,
     /// The version each authenticated request spoke, 1 when it sent none.
@@ -323,12 +326,12 @@ impl FakeState {
             access_token,
             refresh_token,
             expires_at,
-            principal: Some(principal()),
+            principal: Some(principal(&self.console.my_roles)),
             license: None,
         }
     }
 
-    fn authenticate<T>(&self, request: &Request<T>) -> Result<(), Status> {
+    pub(super) fn authenticate<T>(&self, request: &Request<T>) -> Result<(), Status> {
         let version = match request.metadata().get("mqlens-api-version") {
             None => 1,
             Some(v) => v
@@ -395,12 +398,12 @@ fn bearer<T>(request: &Request<T>) -> Option<&str> {
         .strip_prefix("Bearer ")
 }
 
-fn principal() -> Principal {
+fn principal(roles: &[String]) -> Principal {
     Principal {
         tenant: TENANT.to_string(),
         user_id: "u1".to_string(),
         email: EMAIL.to_string(),
-        roles: vec!["operator".to_string()],
+        roles: roles.to_vec(),
     }
 }
 
@@ -474,6 +477,7 @@ impl Fake {
                     deployment_kind: "replica_set".to_string(),
                     op_classes: vec!["read".to_string(), "write".to_string()],
                 }],
+                console: Default::default(),
                 min_api_version: 1,
                 max_api_version: 2,
                 api_versions_seen: std::cell::RefCell::new(Vec::new()),
@@ -751,6 +755,7 @@ impl Fake {
                     },
                 ))
                 .add_service(AuthServiceServer::new(self.clone()))
+                .add_service(AdminServiceServer::new(self.clone()))
                 .add_service(ConnectionServiceServer::new(self.clone()))
                 .add_service(CapabilityServiceServer::new(self.clone()))
                 .add_service(MetadataServiceServer::new(self.clone()))
@@ -953,9 +958,10 @@ impl AuthService for Fake {
         &self,
         request: Request<WhoAmIRequest>,
     ) -> Result<Response<WhoAmIResponse>, Status> {
-        self.state.lock().unwrap().authenticate(&request)?;
+        let state = self.state.lock().unwrap();
+        state.authenticate(&request)?;
         Ok(Response::new(WhoAmIResponse {
-            principal: Some(principal()),
+            principal: Some(principal(&state.console.my_roles)),
         }))
     }
 }
@@ -1019,7 +1025,7 @@ impl CapabilityService for Fake {
             server_version: "fake".to_string(),
             min_api_version: state.min_api_version,
             max_api_version: state.max_api_version,
-            principal: Some(principal()),
+            principal: Some(principal(&state.console.my_roles)),
             connections,
         }))
     }

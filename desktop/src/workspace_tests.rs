@@ -15,6 +15,7 @@ use mqlens_core::oidc::test_support::{browse, oidc_mongod};
 use mqlens_core::profiles::{ConnectionMode, ConnectionProfile};
 use mqlens_core::server::accounts::ServerAccount;
 use mqlens_core::server::fake::{Code, Env, FakeAdmin, FakeWrite, PASSWORD};
+use mqlens_core::server::pb::mqlens::v1::OidcRoleMapping;
 use mqlens_core::settings::AppSettings;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -4640,4 +4641,399 @@ async fn a_server_dumps_and_restores_with_its_own_tools(cx: &mut TestAppContext)
     choose_for(cx, window, "1/orders", "Dump").await;
     wait_for(cx, window, "dump-users").await;
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Signs in to a server as someone who manages it, and opens a page of that.
+async fn manage(cx: &mut TestAppContext, role: &str, page: &'static str) -> (Env, AnyWindowHandle) {
+    cx.executor().allow_parking();
+    let env = engine::run(async { Ok(Env::new().await) }).await.unwrap();
+    env.fake.with(|fake| {
+        fake.max_api_version = 14;
+        fake.console.my_roles = vec![role.into()];
+    });
+    let window = open_with(cx, &[], vec![env.account.clone()]);
+    click(cx, window, ("server-sign-in", 0usize)).await;
+    fill(cx, window, "server-password", PASSWORD).await;
+    press(cx, window, "enter");
+    wait_until_gone(cx, window, "server-password").await;
+    wait_for(cx, window, "shared/0/c1").await;
+    if role != "operator" {
+        click(cx, window, ("server-manage", 0usize)).await;
+        wait_for_label(cx, window, "manage-summary", "1 connection").await;
+        click(cx, window, page).await;
+    }
+    (env, window)
+}
+
+fn rows(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+    look(cx, window, |window| {
+        let elements = window.elements();
+        let rows = elements.iter().filter(|e| e.role() == Some(Role::Row));
+        rows.filter_map(|e| e.label().map(str::to_string)).collect()
+    })
+}
+
+#[gpui_kit::test]
+async fn only_an_admin_manages_a_server(cx: &mut TestAppContext) {
+    let (_env, window) = manage(cx, "operator", "").await;
+    assert!(label(cx, window, ("server-manage", 0usize)).is_none());
+}
+
+#[gpui_kit::test]
+async fn people_are_managed_by_an_admin(cx: &mut TestAppContext) {
+    let (env, window) = manage(cx, "admin", "manage-people").await;
+    wait_for_label(cx, window, "manage-summary", "3 of 25 seats").await;
+    fill(cx, window, "manage-filter", "sam").await;
+    assert_eq!(rows(cx, window).len(), 1, "{:?}", rows(cx, window));
+    fill(cx, window, "manage-filter", "").await;
+
+    // Changing a role signs the person out, so it asks.
+    click_row(cx, window, "sam@acme.test").await;
+    wait_for(cx, window, "role-viewer").await;
+    assert!(label(cx, window, "role-owner").is_none());
+    let can_save = |cx: &mut TestAppContext| {
+        look(cx, window, |window| {
+            window.find("manage-save").disabled() != Some(true)
+        })
+    };
+    assert!(!can_save(cx));
+    click(cx, window, "role-operator").await;
+    assert!(can_save(cx));
+    // What is not saved is not lost by a click.
+    click(cx, window, "manage-access").await;
+    wait_for(cx, window, "cancel").await;
+    click(cx, window, "cancel").await;
+    cx.executor().advance_clock(Duration::from_secs(1));
+    click(cx, window, "manage-save").await;
+    click(cx, window, "ok").await;
+    wait_for_label(cx, window, "manage-summary", "Changed the role of sam").await;
+    let sam = || env.fake.with(|fake| fake.console.people[2].clone());
+    assert_eq!(sam().roles, ["operator"]);
+
+    // Closed, and opened again.
+    cx.executor().advance_clock(Duration::from_secs(1));
+    click_row(cx, window, "sam@acme.test").await;
+    click(cx, window, "close-beside").await;
+    wait_until_gone(cx, window, "role-viewer").await;
+    click_row(cx, window, "sam@acme.test").await;
+
+    // Deactivated, and back.
+    wait_for_label(cx, window, "reach-0", "Production, Through their role").await;
+    click(cx, window, "link-p1").await;
+    wait_for_label(
+        cx,
+        window,
+        "manage-summary",
+        "sam@acme.test can sign in with Okta",
+    )
+    .await;
+    assert_eq!(sam().oidc_provider_ids, ["p1"]);
+    click_row(cx, window, "sam@acme.test").await;
+    click(cx, window, "manage-active").await;
+    click(cx, window, "ok").await;
+    wait_for_label(cx, window, "manage-summary", "Deactivated sam").await;
+    assert_eq!(sam().status, "disabled");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    click_row(cx, window, "sam@acme.test").await;
+    click(cx, window, "manage-active").await;
+    wait_for_label(cx, window, "manage-summary", "Reactivated sam").await;
+
+    // An owner is for owners, and nobody locks themselves out.
+    click_row(cx, window, "owner@acme.test").await;
+    wait_for(cx, window, "manage-note").await;
+    assert!(label(cx, window, "manage-save").is_none());
+    assert!(label(cx, window, "manage-active").is_none());
+    click_row(cx, window, "ops@acme.test").await;
+    wait_for(cx, window, "manage-save").await;
+    assert!(label(cx, window, "manage-active").is_none());
+
+    click(cx, window, "manage-add").await;
+    fill(cx, window, "person-email", "new@acme.test").await;
+    assert!(!can_save(cx));
+    fill(cx, window, "person-password", "secret").await;
+    env.fake
+        .with(|fake| fake.console.refuses = Some((Code::ResourceExhausted, "no free seat")));
+    click(cx, window, "manage-save").await;
+    wait_for(cx, window, "manage-error").await;
+    let error = label(cx, window, "manage-error").unwrap();
+    assert!(error.contains("no free seat"), "{error}");
+    // What was typed is still there.
+    click(cx, window, "manage-save").await;
+    wait_for_label(cx, window, "manage-summary", "Added new@acme.test").await;
+    let new = env.fake.with(|fake| fake.console.people[4].clone());
+    assert_eq!(
+        (new.kind.as_str(), new.roles[0].as_str()),
+        ("local", "viewer")
+    );
+    click(cx, window, "manage-add").await;
+    fill(cx, window, "person-email", "okta@acme.test").await;
+    click(cx, window, "person-way").await;
+    choose(cx, window, "Okta").await;
+    assert!(label(cx, window, "person-password").is_none());
+    click(cx, window, "manage-save").await;
+    wait_for_label(cx, window, "manage-summary", "Added okta@acme.test").await;
+    let new = env.fake.with(|fake| fake.console.people[5].clone());
+    assert_eq!(new.oidc_provider_ids, ["p1"]);
+
+    click(cx, window, "leave-manage").await;
+    wait_for(cx, window, ("server-manage", 0usize)).await;
+}
+
+#[gpui_kit::test]
+async fn connections_are_shared_by_an_admin(cx: &mut TestAppContext) {
+    let (env, window) = manage(cx, "admin", "manage-connections").await;
+    let kept = || env.fake.with(|fake| fake.console.connections.clone());
+    let grants = || {
+        env.fake.with(|fake| {
+            let grants = fake.console.grants.iter();
+            grants
+                .map(|one| format!("{}:{}", one.principal_type, one.principal_id))
+                .collect::<Vec<_>>()
+        })
+    };
+    click(cx, window, "manage-add").await;
+    let uri = "mongodb://app:fixture-password@db.example.com";
+    fill(cx, window, "connection-uri", uri).await;
+    env.fake
+        .with(|fake| fake.console.unreachable = Some("no such host".into()));
+    click(cx, window, "manage-try").await;
+    wait_for_label(
+        cx,
+        window,
+        "manage-error",
+        "The server cannot reach it. no such host",
+    )
+    .await;
+    env.fake.with(|fake| fake.console.unreachable = None);
+    click(cx, window, "manage-try").await;
+    wait_for_label(cx, window, "manage-note", "The server can reach it").await;
+    // It is about what was typed then.
+    fill(cx, window, "connection-uri", uri).await;
+    assert!(label(cx, window, "manage-note").is_none());
+    fill(cx, window, "connection-name", "Reviews").await;
+    fill(cx, window, "connection-tags", "reviews, , team").await;
+    click(cx, window, "connection-kind").await;
+    choose(cx, window, "Sharded").await;
+    click(cx, window, "manage-save").await;
+    wait_for_label(cx, window, "manage-summary", "Added Reviews").await;
+    let new = kept().remove(1);
+    assert_eq!(
+        (new.deployment_kind.as_str(), new.tags),
+        ("sharded", vec!["reviews".to_string(), "team".into()])
+    );
+
+    // Shared with a group and a person, from the connection.
+    click_row(cx, window, "Reviews").await;
+    click(cx, window, "share-connection").await;
+    click(cx, window, "share-with").await;
+    choose(cx, window, "A group").await;
+    fill(cx, window, "share-group", "team").await;
+    click(cx, window, "manage-save").await;
+    wait_for_label(cx, window, "manage-summary", "Shared Reviews with team").await;
+    click_row(cx, window, "Reviews").await;
+    click(cx, window, "share-connection").await;
+    click(cx, window, "share-with").await;
+    choose(cx, window, "A person").await;
+    click(cx, window, "share-person").await;
+    choose(cx, window, "sam@acme.test").await;
+    click(cx, window, "manage-save").await;
+    wait_for_label(
+        cx,
+        window,
+        "manage-summary",
+        "Shared Reviews with sam@acme.test",
+    )
+    .await;
+    assert_eq!(grants(), ["role:operator", "group:team", "user:u3"]);
+    click_row(cx, window, "Reviews").await;
+    wait_for_label(cx, window, "grant-1", "sam@acme.test, Person").await;
+    click(cx, window, ("unshare", 1usize)).await;
+    wait_for_label(
+        cx,
+        window,
+        "manage-summary",
+        "sam@acme.test can no longer open Reviews",
+    )
+    .await;
+
+    // All of it in one place.
+    click(cx, window, "manage-access").await;
+    wait_for(cx, window, "access/role:viewer/c1").await;
+    let ticked = |cx: &mut TestAppContext, id: &'static str| {
+        look(cx, window, |window| window.find(id).checked())
+    };
+    assert_eq!(ticked(cx, "access/role:operator/c1"), Some(true));
+    assert_eq!(ticked(cx, "access/role:viewer/c1"), Some(false));
+    click(cx, window, "access/role:viewer/c1").await;
+    wait_for_label(
+        cx,
+        window,
+        "manage-summary",
+        "Shared Production with Viewers",
+    )
+    .await;
+    click(cx, window, "access/role:operator/c1").await;
+    wait_for_label(cx, window, "manage-summary", "Operators can no longer").await;
+    assert_eq!(grants(), ["group:team", "role:viewer"]);
+    fill(cx, window, "manage-filter", "team").await;
+    assert!(label(cx, window, "access/role:viewer/c1").is_none());
+    wait_for(cx, window, "access/group:team/new1").await;
+    fill(cx, window, "manage-filter", "").await;
+
+    click(cx, window, "manage-connections").await;
+    click_row(cx, window, "Reviews").await;
+    click(cx, window, "manage-remove").await;
+    click(cx, window, "ok").await;
+    wait_for_label(cx, window, "manage-summary", "Deleted Reviews").await;
+    assert_eq!(kept().len(), 1);
+}
+
+#[gpui_kit::test]
+async fn sign_in_providers_are_managed(cx: &mut TestAppContext) {
+    let (env, window) = manage(cx, "admin", "manage-sign-in").await;
+    let kept = |ix: usize| env.fake.with(|fake| fake.console.providers[ix].clone());
+    env.fake.with(|fake| {
+        let settings = fake.console.providers[0].settings.as_mut().unwrap();
+        settings.scopes = vec!["groups".into()];
+        let map = |claim: &str, value: &str, role: &str| OidcRoleMapping {
+            claim: claim.into(),
+            value: value.into(),
+            role: role.into(),
+        };
+        settings.role_mappings = vec![
+            map("team", "data", "viewer"),
+            map("", "CN=dba; DC=acme", "admin"),
+            map("", "support", "viewer"),
+        ];
+    });
+    click(cx, window, "manage-again").await;
+    wait_for_label(cx, window, "manage-summary", "1 identity provider").await;
+    cx.run_until_parked();
+    click_row(cx, window, "Okta").await;
+    click(cx, window, "manage-try").await;
+    wait_for_label(cx, window, "manage-note", "The server can reach it").await;
+    fill(cx, window, "provider-viewer", "support; sales, east").await;
+    click(cx, window, "provider-jit").await;
+    click(cx, window, "manage-save").await;
+    wait_for_label(cx, window, "manage-summary", "Saved Okta").await;
+    let settings = kept(0).settings.unwrap();
+    assert!(settings.jit_provisioning && kept(0).has_client_secret);
+    assert_eq!(settings.scopes, ["groups"]);
+    let mut mapped: Vec<_> = settings
+        .role_mappings
+        .iter()
+        .map(|one| format!("{}/{}/{}", one.claim, one.value, one.role))
+        .collect();
+    mapped.sort();
+    // What was not changed is as it was.
+    let expected = [
+        "/CN=dba; DC=acme/admin",
+        "/sales, east/viewer",
+        "/support/viewer",
+        "team/data/viewer",
+    ];
+    assert_eq!(mapped, expected);
+
+    click(cx, window, "manage-add").await;
+    fill(cx, window, "provider-issuer", "https://id.example.com").await;
+    fill(cx, window, "provider-name", "Entra ID").await;
+    fill(cx, window, "provider-client", "mqlens").await;
+    fill(cx, window, "provider-secret", "hush").await;
+    fill(cx, window, "provider-hours", "soon").await;
+    click(cx, window, "manage-save").await;
+    wait_for_label(cx, window, "manage-error", "Type the hours").await;
+    fill(cx, window, "provider-hours", "8").await;
+    click(cx, window, "provider-role").await;
+    choose(cx, window, "Viewer").await;
+    click(cx, window, "manage-save").await;
+    wait_for_label(cx, window, "manage-summary", "Added Entra ID").await;
+    let settings = kept(1).settings.unwrap();
+    assert_eq!(
+        (settings.session_hours, settings.default_role.as_str()),
+        (8, "viewer")
+    );
+
+    click_row(cx, window, "Entra ID").await;
+    click(cx, window, "manage-remove").await;
+    click(cx, window, "ok").await;
+    wait_for_label(cx, window, "manage-summary", "Removed Entra ID").await;
+}
+
+#[gpui_kit::test]
+async fn a_server_tells_how_it_is(cx: &mut TestAppContext) {
+    let (env, window) = manage(cx, "owner", "manage-overview").await;
+    wait_for_label(cx, window, "look-0", "mongorestore is missing").await;
+    wait_for_label(cx, window, "told-seats", "Seats in use, 3 of 25").await;
+
+    click(cx, window, "manage-audit").await;
+    cx.run_until_parked();
+    assert_eq!(rows(cx, window).len(), 3, "{:?}", rows(cx, window));
+    fill(cx, window, "manage-filter", "failed").await;
+    assert_eq!(rows(cx, window).len(), 1);
+    let folder = std::env::temp_dir().join(format!("mqlens-audit-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("audit.csv");
+    click(cx, window, "manage-export").await;
+    let chosen = file.clone();
+    cx.simulate_new_path_selection(|_| Some(chosen));
+    wait_for_label(cx, window, "manage-summary", "Exported 1 event").await;
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("sam@acme.test,Production,drop_collection"),
+        "{text}"
+    );
+    // The names of the columns, and only what the filter finds.
+    assert_eq!(text.lines().count(), 2, "{text}");
+    std::fs::remove_dir_all(&folder).unwrap();
+    // One that is not among those read.
+    env.fake.with(|fake| {
+        let mut old = fake.console.events[2].clone();
+        old.correlation_id = "0123456789abcdef0123456789abcdef".into();
+        old.coll = "found".into();
+        fake.console.events.push(old);
+    });
+    fill(
+        cx,
+        window,
+        "manage-filter",
+        "0123456789abcdef0123456789abcdef",
+    )
+    .await;
+    assert!(rows(cx, window).is_empty());
+    press(cx, window, "enter");
+    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+        window.elements().iter().any(|e| {
+            e.role() == Some(Role::Row) && e.label().is_some_and(|label| label.contains("found"))
+        })
+    })
+    .await;
+
+    click(cx, window, "manage-servers").await;
+    cx.run_until_parked();
+    assert!(
+        rows(cx, window)[0].starts_with("This server, Single, Ready"),
+        "{:?}",
+        rows(cx, window)
+    );
+    click(cx, window, "manage-settings").await;
+    wait_for_label(cx, window, "told-MQLENS_LISTEN_ADDR", "Listens on, :8443").await;
+    click(cx, window, "manage-copy").await;
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(copied.contains("MQLENS_LISTEN_ADDR=:8443"), "{copied}");
+
+    click(cx, window, "manage-license").await;
+    wait_for_label(cx, window, "told-state", "License, Trial").await;
+    let file = std::env::temp_dir().join(format!("mqlens-{}.lic", std::process::id()));
+    for (text, id, told) in [
+        ("broken", "manage-error", "the file is not signed"),
+        ("signed", "manage-summary", "Installed the license"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        click(cx, window, "manage-install").await;
+        let chosen = file.clone();
+        cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+        wait_for_label(cx, window, id, told).await;
+    }
+    std::fs::remove_file(&file).unwrap();
+    wait_for_label(cx, window, "told-state", "License, Licensed").await;
 }

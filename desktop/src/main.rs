@@ -23,6 +23,7 @@ mod generate;
 mod highlight;
 mod import;
 mod indexes;
+mod manage;
 mod many;
 mod monitor;
 mod pipeline;

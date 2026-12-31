@@ -32,6 +32,8 @@ pub struct ServerView {
     ix: usize,
     account: ServerAccount,
     signed_in: Option<Arc<SignedIn>>,
+    /// Whether who signed in may manage the server.
+    manages: bool,
     shared: Shared,
     /// By the id of the connection.
     links: HashMap<String, Link>,
@@ -46,6 +48,8 @@ pub enum ServerEvent {
     Opened(SharedConnection, Arc<Connection>),
     /// By its id, also when the server took it away.
     Closed(String),
+    /// The server is to be managed.
+    Manage(Arc<SignedIn>, SharedString),
 }
 
 impl EventEmitter<ServerEvent> for ServerView {}
@@ -109,6 +113,7 @@ impl ServerView {
             ix,
             account,
             signed_in: None,
+            manages: false,
             shared: Shared::Failed,
             links: HashMap::new(),
             error: None,
@@ -193,17 +198,21 @@ impl ServerView {
     }
 
     /// Lists what the server shares.
-    fn read(&mut self, cx: &mut Context<Self>) {
+    pub fn read(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.signed_in.clone() else {
             return;
         };
         self.error = None;
-        let listed = engine::run(async move { session.connections().await });
+        let listed = engine::run(async move {
+            let manages = session.manages().await;
+            Ok((session.connections().await?, manages))
+        });
         self.shared = Shared::Busy(cx.spawn(async move |this, cx| {
             let listed = listed.await;
             this.update(cx, |this, cx| {
                 this.shared = match listed {
-                    Ok(shared) => {
+                    Ok((shared, manages)) => {
+                        this.manages = manages;
                         this.close(|id| shared.iter().all(|shared| shared.id != id), cx);
                         Shared::Ready(shared)
                     }
@@ -331,18 +340,33 @@ impl Render for ServerView {
                     .outline()
                     .on_click(cx.listener(|this, _, window, cx| this.sign_in(window, cx))),
             ],
-            Some(_) => vec![
-                button(
-                    "server-again",
-                    "Read again",
-                    format!("Read again what {name} shares"),
-                )
-                .ghost()
-                .on_click(cx.listener(|this, _, _, cx| this.read(cx))),
-                button("server-sign-out", "Sign out", format!("Sign out of {name}"))
+            Some(session) => [
+                self.manages.then(|| {
+                    let (session, name) = (session.clone(), SharedString::from(name.clone()));
+                    button("server-manage", "Manage", format!("Manage {name}"))
+                        .outline()
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(ServerEvent::Manage(session.clone(), name.clone()))
+                        }))
+                }),
+                Some(
+                    button(
+                        "server-again",
+                        "Read again",
+                        format!("Read again what {name} shares"),
+                    )
                     .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
-            ],
+                    .on_click(cx.listener(|this, _, _, cx| this.read(cx))),
+                ),
+                Some(
+                    button("server-sign-out", "Sign out", format!("Sign out of {name}"))
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
+                ),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         };
         v_flex()
             .id(("server", ix))

@@ -7,6 +7,7 @@ use crate::oidc::{BrowserOpener, OidcSession};
 use crate::profiles::ConnectionMode;
 use crate::server::accounts::ServerAccount;
 use crate::server::channel::client;
+use crate::server::console::{manages, Console};
 use crate::server::pb::mqlens::v1::connection_service_client::ConnectionServiceClient;
 use crate::server::pb::mqlens::v1::{ListConnectionsRequest, OidcProvider};
 use crate::server::session::{self, AccountSession, Credentials, TokenStore, BROWSER_TIMEOUT};
@@ -98,18 +99,22 @@ impl SignedIn {
         self.session.is_ended()
     }
 
+    /// Whether this was the role of someone who manages the server at the sign-in.
+    pub async fn manages(&self) -> bool {
+        self.session.principal().await.is_some_and(|me| manages(&me.roles))
+    }
+
+    /// For managing the server, for as long as this sign-in.
+    pub async fn console(&self) -> Result<Console, String> {
+        Console::open(self.session.clone()).await
+    }
+
     pub async fn connections(&self) -> Result<Vec<SharedConnection>, String> {
         let listed = self.session.call(ListConnectionsRequest {}, |channel, request| async move {
             client!(ConnectionServiceClient, channel).list_connections(request).await
         });
         let shared = listed.await?.connections.into_iter().map(|shared| SharedConnection {
-            kind: match shared.deployment_kind.as_str() {
-                "standalone" => "Single server".into(),
-                "replica_set" => "Replica set".into(),
-                "sharded" => "Sharded".into(),
-                "atlas" => "Atlas".into(),
-                _ => shared.deployment_kind,
-            },
+            kind: kind_name(&shared.deployment_kind),
             mode: self.account.connection_modes.get(&shared.id).copied().unwrap_or_default(),
             id: shared.id,
             name: shared.name,
@@ -129,4 +134,12 @@ impl SignedIn {
     pub async fn sign_out(&self) -> Result<bool, String> {
         self.session.sign_out().await
     }
+}
+
+/// Those a server knows, with what each is called here.
+pub const KINDS: [(&str, &str); 4] =
+    [("standalone", "Single server"), ("replica_set", "Replica set"), ("sharded", "Sharded"), ("atlas", "Atlas")];
+
+pub fn kind_name(kind: &str) -> String {
+    KINDS.iter().find(|(id, _)| *id == kind).map_or(kind, |(_, name)| name).into()
 }
