@@ -630,17 +630,21 @@ impl MonitorView {
                 a_second,
                 cx,
             ))
-            .child(self.card(
-                "card-connections",
-                "Connections",
-                (
-                    format!("{} of {}", status.open, status.most),
-                    format!("{} active", status.active),
+            .child(
+                self.card(
+                    "card-connections",
+                    "Connections",
+                    (
+                        format!("{} of {}", status.open, status.most),
+                        status
+                            .active
+                            .map_or_else(String::new, |active| format!("{active} active")),
+                    ),
+                    |(status, _)| Some(status.open as f64),
+                    a_second,
+                    cx,
                 ),
-                |(status, _)| Some(status.open as f64),
-                a_second,
-                cx,
-            ))
+            )
             .child(self.card(
                 "card-network",
                 "Network",
@@ -732,7 +736,7 @@ impl MonitorView {
                     cx.listener(move |this, _, window, cx| this.set_level(ix as i32, window, cx)),
                 )
         });
-        let writable = !self.connection.is_read_only() && level.is_some();
+        let writable = self.connection.may_manage() && level.is_some();
         let muted = cx.theme().muted_foreground;
         v_flex()
             .flex_none()
@@ -796,7 +800,7 @@ impl MonitorView {
                     ),
                 ];
                 let stop = match now {
-                    Some(_) if self.connection.is_read_only() => None,
+                    Some(_) if !self.connection.may_manage() => None,
                     Some(operation) => {
                         let operation = operation.clone();
                         let button = Button::new("stop-operation")
@@ -910,8 +914,10 @@ impl Render for MonitorView {
             .py(px(10.))
             .gap(px(4.))
             .child(tab("show-overview", "Overview", Page::Overview))
-            .child(tab("show-operations", "Operations", Page::Operations))
-            .child(tab("show-profiler", "Profiler", Page::Profiler))
+            .when(self.connection.may_look_into(), |this| {
+                this.child(tab("show-operations", "Operations", Page::Operations))
+                    .child(tab("show-profiler", "Profiler", Page::Profiler))
+            })
             .child(tab("show-cluster", "Cluster", Page::Cluster));
         let error = match self.page {
             Page::Overview => &self.status_error,

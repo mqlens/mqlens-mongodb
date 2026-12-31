@@ -3,25 +3,37 @@
 
 use crate::browse::{CollectionInfo, UNKNOWN_COLLECTION_TYPE};
 use crate::connect::Documents;
+use crate::files::{on_disk, Parts, Progress, PART};
 use crate::server::channel::client;
 use crate::server::pb::mqlens::v1::capability_service_client::CapabilityServiceClient;
+use crate::server::pb::mqlens::v1::change_stream_service_client::ChangeStreamServiceClient;
 use crate::server::pb::mqlens::v1::data_service_client::DataServiceClient;
 use crate::server::pb::mqlens::v1::ddl_service_client::DdlServiceClient;
+use crate::server::pb::mqlens::v1::deployment_user_service_client::DeploymentUserServiceClient;
+use crate::server::pb::mqlens::v1::grid_fs_service_client::GridFsServiceClient;
 use crate::server::pb::mqlens::v1::metadata_service_client::MetadataServiceClient;
+use crate::server::pb::mqlens::v1::monitoring_service_client::MonitoringServiceClient;
 use crate::server::pb::mqlens::v1::stats_service_client::StatsServiceClient;
 use crate::server::pb::mqlens::v1::write_service_client::WriteServiceClient;
 use crate::server::pb::mqlens::v1::{
-    AggregateRequest, CollStatsRequest, CountRequest, CreateCollectionRequest, CreateIndexRequest, CreateViewRequest,
-    DbStatsRequest, DeleteDocumentRequest, DeleteManyRequest, DropCollectionRequest, DropDatabaseRequest,
-    DropIndexRequest, FindBatch, FindRequest, GetCapabilitiesRequest, GetCollectionOptionsRequest, IndexStat,
-    IndexStatsRequest, InsertManyRequest, ListCollectionsRequest, ListDatabasesRequest, ListIndexesRequest,
-    MongoVersionRequest, RenameCollectionRequest, RenameDatabaseDetailedRequest, SetValidatorRequest,
-    UpdateDocumentRequest, UpdateManyRequest,
+    AggregateRequest, CollStatsRequest, CountRequest, CreateCollectionRequest, CreateDeploymentUserRequest,
+    CreateIndexRequest, CreateViewRequest, CurrentOpsRequest, DbStatsRequest, DeleteDocumentRequest, DeleteFileRequest,
+    DeleteManyRequest, DownloadFileRequest, DropCollectionRequest, DropDatabaseRequest, DropDeploymentUserRequest,
+    DropIndexRequest, FindBatch, FindRequest, GetCapabilitiesRequest, GetCollectionOptionsRequest,
+    GetProfilingStatusRequest, IndexStat, IndexStatsRequest, InsertManyRequest, KillOpRequest, ListCollectionsRequest,
+    ListDatabasesRequest, ListDeploymentRolesRequest, ListDeploymentUsersRequest, ListFilesRequest, ListIndexesRequest,
+    MongoVersionRequest, ReadProfileRequest, RenameCollectionRequest, RenameDatabaseDetailedRequest,
+    ReplSetStatusRequest, RoleSpec, ServerStatusRequest, SetProfilingLevelRequest, SetValidatorRequest,
+    UpdateDeploymentUserRequest, UpdateDocumentRequest, UpdateManyRequest, UploadChunk, WatchRequest, WatchResponse,
 };
-use crate::server::session::{next_message, AccountSession, Speaking};
+use crate::server::session::{next_message, AccountSession, Speaking, STREAM_IDLE_TIMEOUT};
+use crate::users::RoleName;
 use futures::{StreamExt as _, TryStreamExt as _};
-use mongodb::bson::{doc, oid::ObjectId, Bson, Document, RawDocument, RawDocumentBuf};
+use mongodb::bson::{doc, oid::ObjectId, Bson, DateTime, Document, RawDocument, RawDocumentBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tokio::io::AsyncReadExt as _;
+use tokio::sync::mpsc;
 use tonic::Streaming;
 
 /// The MQLens API versions both apps speak. 2 is the first with documents
@@ -478,6 +490,363 @@ impl Shared {
         });
         Ok(documents(found.await?))
     }
+
+    /// What is stored about each file of a bucket.
+    pub(crate) async fn files(&self, database: &str, bucket: &str) -> Result<Vec<Document>, String> {
+        let found = ask!(
+            self,
+            GridFsServiceClient.list_files,
+            ListFilesRequest { database: database.into(), bucket: bucket.into(), raw_bson: true }
+        )?;
+        found.files_bson.iter().map(|bytes| stored(bytes)).collect()
+    }
+
+    pub(crate) async fn download(&self, database: &str, bucket: &str, file: &Bson) -> Result<Parts, String> {
+        let request = DownloadFileRequest {
+            connection_id: self.id.clone(),
+            database: database.into(),
+            bucket: bucket.into(),
+            file_id_ejson: wire(doc! { "_id": file }.into())?,
+        };
+        let sent = self.speaking.open_stream(request, |channel, request| async move {
+            client!(GridFsServiceClient, channel).download_file(request).await
+        });
+        let parts = futures::stream::try_unfold(sent.await?, |mut sent| async move {
+            Ok(next_message(&mut sent).await?.map(|part| (part.data.to_vec(), sent)))
+        });
+        Ok(parts.boxed())
+    }
+
+    pub(crate) async fn delete_file(&self, database: &str, bucket: &str, file: &Bson) -> Result<(), String> {
+        let file = wire(doc! { "_id": file }.into())?;
+        ask!(
+            self,
+            GridFsServiceClient.delete_file,
+            DeleteFileRequest { database: database.into(), bucket: bucket.into(), file_id_ejson: file }
+        )
+        .map(drop)
+    }
+
+    /// Stores the file at `path`. Dropping this breaks it off, and the server
+    /// takes back what it got.
+    pub(crate) async fn upload(
+        &self,
+        (database, bucket): (&str, &str),
+        path: &Path,
+        name: &str,
+        kind: &str,
+        metadata: Document,
+        progress: Progress<'_>,
+    ) -> Result<(), String> {
+        let (tell, mut told) = mpsc::unbounded_channel();
+        let metadata = if metadata.is_empty() { String::new() } else { wire(metadata.into())? };
+        let first = UploadChunk {
+            connection_id: self.id.clone(),
+            database: database.into(),
+            bucket: bucket.into(),
+            filename: name.into(),
+            content_type: kind.into(),
+            metadata_json: metadata,
+            ..Default::default()
+        };
+        let source = Source { first, path: path.into(), tell };
+        let call = self.speaking.call_unbounded(source, |channel, request| async move {
+            client!(GridFsServiceClient, channel).upload_file(request.map(chunks)).await
+        });
+        tokio::pin!(call);
+        // As long as it takes, but not without a sign of life.
+        loop {
+            tokio::select! {
+                done = &mut call => return done.map(drop),
+                sent = tokio::time::timeout(STREAM_IDLE_TIMEOUT, told.recv()) => match sent {
+                    Ok(Some(sent)) => progress(sent?),
+                    // All is sent.
+                    Ok(None) => return match tokio::time::timeout(STREAM_IDLE_TIMEOUT, &mut call).await {
+                        Ok(done) => done.map(drop),
+                        Err(_) => Err(STALLED.into()),
+                    },
+                    Err(_) => return Err(STALLED.into()),
+                },
+            }
+        }
+    }
+
+    /// Follows changes after `from`, or else from now on. The server first
+    /// tells where that is.
+    pub(crate) async fn watch(
+        &self,
+        database: Option<&str>,
+        collection: Option<&str>,
+        kinds: &[&str],
+        from: Option<Document>,
+    ) -> Result<Streaming<WatchResponse>, String> {
+        self.needs(4, "live changes")?;
+        let from = from.map(|from| RawDocumentBuf::from_document(&from)).transpose().map_err(|e| e.to_string())?;
+        let request = WatchRequest {
+            connection_id: self.id.clone(),
+            database: database.unwrap_or_default().into(),
+            collection: collection.unwrap_or_default().into(),
+            operation_types: kinds.iter().map(|kind| kind.to_string()).collect(),
+            resume_after: from.map(RawDocumentBuf::into_bytes).unwrap_or_default().into(),
+        };
+        let sent = self.speaking.open_stream(request, |channel, request| async move {
+            client!(ChangeStreamServiceClient, channel).watch(request).await
+        });
+        sent.await
+    }
+
+    /// As `serverStatus` has it, but without how many connections are active.
+    pub(crate) async fn status(&self) -> Result<Document, String> {
+        let told = ask!(self, MonitoringServiceClient.server_status, ServerStatusRequest {})?;
+        let (connections, counts) = (told.connections.unwrap_or_default(), told.opcounters.unwrap_or_default());
+        let network = told.network.unwrap_or_default();
+        let mut status = doc! {
+            "version": told.version,
+            "uptime": told.uptime_seconds,
+            // It tells whole seconds, too coarse to count by.
+            "uptimeMillis": DateTime::now().timestamp_millis(),
+            "connections": { "current": connections.current, "available": connections.available },
+            "opcounters": {
+                "insert": counts.insert,
+                "query": counts.query,
+                "update": counts.update,
+                "delete": counts.delete,
+                "getmore": counts.getmore,
+                "command": counts.command,
+            },
+            "network": { "bytesIn": network.bytes_in, "bytesOut": network.bytes_out },
+        };
+        if let Some(cache) = told.cache {
+            let cache = doc! {
+                "bytes currently in the cache": cache.bytes_in_cache,
+                "maximum bytes configured": cache.max_bytes,
+            };
+            status.insert("wiredTiger", doc! { "cache": cache });
+        }
+        if let Some(set) = told.repl_set {
+            status.insert("repl", doc! { "setName": set });
+        }
+        Ok(status)
+    }
+
+    /// What kind of cluster it is, and a replica set as `replSetGetStatus` has
+    /// it.
+    pub(crate) async fn cluster(&self) -> Result<(String, Document), String> {
+        let told = ask!(self, MonitoringServiceClient.repl_set_status, ReplSetStatusRequest {})?;
+        let members = told.members.into_iter().map(|member| {
+            let mut read = doc! {
+                "name": member.name,
+                "stateStr": member.state_str,
+                "health": member.health,
+                "uptime": member.uptime_secs,
+                "syncSourceHost": member.sync_source,
+            };
+            if member.optime_date_ms > 0 {
+                read.insert("optimeDate", DateTime::from_millis(member.optime_date_ms));
+            }
+            if let Some(ping) = member.ping_ms {
+                read.insert("pingMs", ping);
+            }
+            read
+        });
+        let status = doc! { "set": told.set, "members": members.collect::<Vec<_>>() };
+        Ok((told.cluster_type, status))
+    }
+
+    /// As `$currentOp` has them.
+    pub(crate) async fn operations(&self) -> Result<Vec<Document>, String> {
+        let told = ask!(self, MonitoringServiceClient.current_ops, CurrentOpsRequest {})?;
+        let operations = told.ops.into_iter().map(|told| {
+            let operation = doc! {
+                "opid": told.opid,
+                "op": told.op,
+                "ns": told.ns,
+                "secs_running": told.secs_running,
+                "client": told.client,
+            };
+            with_command(operation, told.command)
+        });
+        Ok(operations.collect())
+    }
+
+    pub(crate) async fn stop_operation(&self, id: &str) -> Result<(), String> {
+        ask!(self, MonitoringServiceClient.kill_op, KillOpRequest { opid: id.into() }).map(drop)
+    }
+
+    /// The level and how slow is slow.
+    pub(crate) async fn profiling(&self, database: &str) -> Result<(i64, i64), String> {
+        let told = ask!(
+            self,
+            MonitoringServiceClient.get_profiling_status,
+            GetProfilingStatusRequest { database: database.into() }
+        )?;
+        Ok((told.level, told.slow_ms))
+    }
+
+    pub(crate) async fn set_profiling(&self, database: &str, level: i32, slow: i64) -> Result<(), String> {
+        let slow = i32::try_from(slow).map_err(|_| "This is too long.")?;
+        ask!(
+            self,
+            MonitoringServiceClient.set_profiling_level,
+            SetProfilingLevelRequest { database: database.into(), level: level, slow_ms: slow }
+        )
+        .map(drop)
+    }
+
+    /// As `system.profile` has them, the newest first. No server gives more.
+    pub(crate) async fn profiled(&self, database: &str) -> Result<Vec<Document>, String> {
+        let told = ask!(
+            self,
+            MonitoringServiceClient.read_profile,
+            ReadProfileRequest { database: database.into(), limit: 500 }
+        )?;
+        let kept = told.entries.into_iter().map(|told| {
+            let kept = doc! {
+                "op": told.op,
+                "ns": told.ns,
+                "millis": told.millis,
+                "ts": DateTime::from_millis(told.ts_ms),
+                "planSummary": told.plan_summary,
+            };
+            with_command(kept, told.command)
+        });
+        Ok(kept.collect())
+    }
+
+    /// Everyone who may sign in to the deployment, as `usersInfo` has them.
+    pub(crate) async fn users(&self) -> Result<Vec<Document>, String> {
+        let told =
+            ask!(self, DeploymentUserServiceClient.list_users, ListDeploymentUsersRequest { database: String::new() })?;
+        let users = told.users.into_iter().map(|user| {
+            let roles = user.roles.into_iter().map(|role| doc! { "role": role.role, "db": role.db });
+            let roles: Vec<_> = roles.collect();
+            doc! { "user": user.user, "db": user.db, "roles": roles, "mechanisms": user.mechanisms }
+        });
+        Ok(users.collect())
+    }
+
+    /// As `rolesInfo` has them, but without what they may do.
+    pub(crate) async fn roles(&self, database: &str) -> Result<Vec<Document>, String> {
+        let told = ask!(
+            self,
+            DeploymentUserServiceClient.list_roles,
+            ListDeploymentRolesRequest { database: database.into() }
+        )?;
+        let roles = told.roles.into_iter();
+        Ok(roles.map(|role| doc! { "role": role.role, "db": role.db, "isBuiltin": role.is_builtin }).collect())
+    }
+
+    pub(crate) async fn create_user(
+        &self,
+        database: &str,
+        name: &str,
+        password: &str,
+        roles: &[RoleName],
+    ) -> Result<(), String> {
+        ask!(
+            self,
+            DeploymentUserServiceClient.create_user,
+            CreateDeploymentUserRequest {
+                database: database.into(),
+                username: name.into(),
+                password: password.into(),
+                roles: specs(roles),
+            }
+        )
+        .map(drop)
+    }
+
+    /// Leaves the password alone if it is empty, and the roles if there are
+    /// none given.
+    pub(crate) async fn change_user(
+        &self,
+        database: &str,
+        name: &str,
+        password: &str,
+        roles: Option<&[RoleName]>,
+    ) -> Result<(), String> {
+        ask!(
+            self,
+            DeploymentUserServiceClient.update_user,
+            UpdateDeploymentUserRequest {
+                database: database.into(),
+                username: name.into(),
+                password: Some(password.to_string()).filter(|password| !password.is_empty()),
+                replace_roles: roles.is_some(),
+                roles: specs(roles.unwrap_or_default()),
+            }
+        )
+        .map(drop)
+    }
+
+    pub(crate) async fn drop_user(&self, database: &str, name: &str) -> Result<(), String> {
+        ask!(
+            self,
+            DeploymentUserServiceClient.drop_user,
+            DropDeploymentUserRequest { database: database.into(), username: name.into() }
+        )
+        .map(drop)
+    }
+}
+
+const STALLED: &str = "The MQLens Server stopped answering while it got the file.";
+
+/// All that is needed to send a file, also a second time.
+#[derive(Clone)]
+struct Source {
+    first: UploadChunk,
+    path: PathBuf,
+    /// Is told how many bytes are sent, or why there are no more.
+    tell: mpsc::UnboundedSender<Result<u64, String>>,
+}
+
+fn chunks(source: Source) -> impl futures::Stream<Item = UploadChunk> + Send + 'static {
+    futures::stream::unfold((source, None, 0), |(source, file, sent)| async move {
+        let first = file.is_none();
+        let mut part = vec![0; PART];
+        let read = async {
+            let mut file = match file {
+                Some(file) => file,
+                None => tokio::fs::File::open(&source.path).await?,
+            };
+            let size = file.read(&mut part).await?;
+            Ok((file, size))
+        };
+        let (file, size) = match read.await {
+            Ok(read) => read,
+            Err(error) => {
+                source.tell.send(Err(on_disk(&source.path, error))).ok();
+                // An end here would make it a whole file.
+                return futures::future::pending().await;
+            }
+        };
+        if size == 0 && !first {
+            return None;
+        }
+        part.truncate(size);
+        let chunk = if first { source.first.clone() } else { UploadChunk::default() };
+        let sent = sent + size as u64;
+        source.tell.send(Ok(sent)).ok();
+        Some((UploadChunk { data: part.into(), ..chunk }, (source, Some(file), sent)))
+    })
+}
+
+fn specs(roles: &[RoleName]) -> Vec<RoleSpec> {
+    roles.iter().map(|role| RoleSpec { role: role.name.clone(), db: role.database.clone() }).collect()
+}
+
+/// The server cuts a long command, so that only its text can be shown.
+fn with_command(mut operation: Document, text: String) -> Document {
+    let read = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|read| Bson::try_from(read).ok());
+    if let Some(command) = read {
+        operation.insert("command", command);
+    } else {
+        // What kind it is, comes first.
+        let kind = text.split('"').nth(1).unwrap_or_default();
+        operation.insert("command", doc! { kind: 1 });
+        operation.insert("cut", text);
+    }
+    operation
 }
 
 fn counted(count: i64) -> Result<u64, String> {
@@ -494,7 +863,7 @@ fn documents(found: Streaming<FindBatch>) -> Documents {
 }
 
 /// Read as a raw document, as in `connect::first_of`.
-fn stored(bytes: &[u8]) -> Result<Document, String> {
+pub(crate) fn stored(bytes: &[u8]) -> Result<Document, String> {
     let raw = RawDocument::from_bytes(bytes).and_then(Document::try_from);
     raw.map_err(|e| format!("The MQLens Server sent something that is not a document: {e}"))
 }

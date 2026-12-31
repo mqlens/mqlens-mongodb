@@ -1,6 +1,7 @@
 //! Who may sign in to a server, and what they may do there.
 
 use crate::connect::{refusal_of, Connection};
+use crate::edit::ADMIN;
 use crate::query_text::{parse, to_text};
 use futures::StreamExt;
 use mongodb::bson::{doc, Array, Bson, Document};
@@ -132,6 +133,9 @@ fn to_bson(roles: &[RoleName]) -> Vec<Document> {
 
 impl Connection {
     async fn ask(&self, database: &str, what: &str, command: Document) -> Result<Document, String> {
+        if let Some(shared) = self.shared() {
+            return Ok(doc! { "roles": shared.roles(database).await? });
+        }
         let reply = self.client()?.database(database).run_command(command).await;
         reply.map_err(|e| refusal_of("read", what, e))
     }
@@ -159,9 +163,16 @@ impl Connection {
     pub async fn access(&self) -> Result<Access, String> {
         let databases = self.databases().await;
         let mut databases: BTreeSet<_> = databases.unwrap_or_default().into_iter().collect();
-        let everyone = self.ask("admin", "users", doc! { "usersInfo": { "forAllDBs": true } }).await;
+        let everyone = match self.shared() {
+            Some(shared) => shared.users().await,
+            None => {
+                let reply = self.ask("admin", "users", doc! { "usersInfo": { "forAllDBs": true } }).await;
+                reply.map(|reply| listed(reply, "users"))
+            }
+        };
         let (users, unread) = match everyone {
-            Ok(reply) => (listed(reply, "users"), None),
+            Ok(users) => (users, None),
+            Err(error) if self.is_shared() => return Err(error),
             // Who may not see all of them may see those of a database.
             Err(error) => match self.ask_each(&databases, "users", doc! { "usersInfo": 1 }).await.0 {
                 users if users.is_empty() => return Err(error),
@@ -176,12 +187,17 @@ impl Connection {
             databases.insert(user.database.clone());
         }
         databases.remove(OUTSIDE);
-        let made = doc! { "rolesInfo": 1, "showPrivileges": true, "showAuthenticationRestrictions": true };
-        let (made, unread_roles) = self.ask_each(&databases, "roles", made).await;
         let all = doc! { "rolesInfo": 1, "showBuiltinRoles": true };
-        let (all, _) = self.ask_each(&databases, "roles", all).await;
-        let built_in = all.iter().filter(|role| role.get_bool("isBuiltin").unwrap_or(false));
-        let mut built_in: Vec<_> = built_in.map(|role| RoleName::read(role, "role")).collect();
+        let (all, unread_all) = self.ask_each(&databases, "roles", all).await;
+        let (built_in, made): (Vec<_>, Vec<_>) =
+            all.into_iter().partition(|role| role.get_bool("isBuiltin").unwrap_or(false));
+        let (made, unread_roles) = if self.is_shared() {
+            (made, unread_all)
+        } else {
+            let made = doc! { "rolesInfo": 1, "showPrivileges": true, "showAuthenticationRestrictions": true };
+            self.ask_each(&databases, "roles", made).await
+        };
+        let mut built_in: Vec<_> = built_in.iter().map(|role| RoleName::read(role, "role")).collect();
         // Those are for servers among themselves.
         built_in.retain(|role| !role.name.starts_with("__"));
         // Every database but admin tells the same.
@@ -210,12 +226,24 @@ impl Connection {
             }
             command.insert("pwd", password);
         }
+        if let Some(shared) = self.shared() {
+            self.may(ADMIN)?;
+            if database == OUTSIDE {
+                return Err("An MQLens Server cannot add a user who signs in elsewhere.".into());
+            }
+            return shared.create_user(database, name, password, roles).await;
+        }
         self.manage(database, "the user", command).await
     }
 
     /// Gives `user` these roles, and another password if there is one. Leaves
     /// alone what is as it was.
     pub async fn change_user(&self, user: &User, password: &str, roles: &[RoleName]) -> Result<(), String> {
+        if let Some(shared) = self.shared() {
+            self.may(ADMIN)?;
+            let roles = Some(roles).filter(|roles| user.roles != *roles);
+            return shared.change_user(&user.database, &user.name, password, roles).await;
+        }
         let mut command = doc! { "updateUser": &user.name };
         if !password.is_empty() {
             command.insert("pwd", password);
@@ -227,6 +255,10 @@ impl Connection {
     }
 
     pub async fn drop_user(&self, user: &User) -> Result<(), String> {
+        if let Some(shared) = self.shared() {
+            self.may(ADMIN)?;
+            return shared.drop_user(&user.database, &user.name).await;
+        }
         self.manage(&user.database, "the user", doc! { "dropUser": &user.name }).await
     }
 

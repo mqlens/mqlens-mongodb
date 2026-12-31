@@ -5,14 +5,20 @@ use mqlens_core::collections::Kind;
 use mqlens_core::connect::{Connection, Find};
 use mqlens_core::dump::Dump;
 use mqlens_core::export::{Export, Format, Source};
+use mqlens_core::monitor::Cluster;
 use mqlens_core::oidc::{BrowserOpener, OidcError};
 use mqlens_core::pipeline::Pipeline;
 use mqlens_core::profiles::ConnectionMode;
 use mqlens_core::schema::Rules;
-use mqlens_core::server::fake::{Env, FakeWrite, EMAIL, KEY, OIDC_EMAIL, PASSWORD};
-use mqlens_core::server::pb::mqlens::v1::{IndexInfo, InsertRefusal, WriteResult};
+use mqlens_core::server::fake::{Env, FakeAdmin, FakeGridFs, FakeWrite, EMAIL, KEY, OIDC_EMAIL, PASSWORD};
+use mqlens_core::server::pb::mqlens::v1 as pb;
+use mqlens_core::server::pb::mqlens::v1::{
+    watch_response::Kind as Sent, IndexInfo, InsertRefusal, WatchResponse, WriteResult,
+};
 use mqlens_core::server::signed_in::{providers, SignedIn};
 use mqlens_core::server::{accounts, session::AccountSession};
+use mqlens_core::users::RoleName;
+use mqlens_core::watch::Step;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -243,10 +249,8 @@ async fn what_a_server_does_not_do_yet_is_refused() {
     refused("dump", connection.dump("mongodump", &dump, &|_| ()).await.map(drop));
     assert!(!to.exists());
     refused("shell", connection.shell("mongosh", "orders").await.map(drop));
-    refused("users", connection.access().await.map(drop));
-    refused("operations", connection.operations().await.map(drop));
-    refused("changes", connection.watch(None, None, &[], None).await.map(drop));
-    refused("files", connection.files("orders", "fs", "").await.map(drop));
+    let role = RoleName { name: "auditor".into(), database: "admin".into() };
+    refused("roles", connection.create_role(&role, "{}").await);
     assert_eq!(env.fake.with(|fake| (fake.data_calls, fake.writes.len())), (0, 0));
 }
 
@@ -441,11 +445,9 @@ async fn a_connection_that_is_no_longer_shared_does_not_open() {
     assert!(gone.contains("no longer shared"), "{gone}");
 }
 
-/// What the stand-in cannot tell. Needs a server at `MQLENS_TEST_SERVER` with
-/// the tenant `acme`, and `owner@acme.test`, who may do everything.
-#[tokio::test]
-async fn a_real_server_does_what_this_app_asks() {
-    let Ok(url) = std::env::var("MQLENS_TEST_SERVER") else { return };
+/// The connection with this in its name, on a server at `MQLENS_TEST_SERVER`.
+async fn real(name: &str) -> Option<(SignedIn, Connection)> {
+    let Ok(url) = std::env::var("MQLENS_TEST_SERVER") else { return None };
     let account = accounts::ServerAccountInput {
         name: "Real".into(),
         url,
@@ -456,7 +458,16 @@ async fn a_real_server_does_what_this_app_asks() {
     };
     let signed_in = SignedIn::with_password(&account.into_account().unwrap(), "fixture-password").await.unwrap();
     let listed = signed_in.connections().await.unwrap();
-    let connection = signed_in.open(&listed[0]).await.unwrap();
+    let listed = listed.iter().find(|shared| shared.name.contains(name)).unwrap();
+    let connection = signed_in.open(listed).await.unwrap();
+    Some((signed_in, connection))
+}
+
+/// What the stand-in cannot tell. Needs a server at `MQLENS_TEST_SERVER` with
+/// the tenant `acme`, and `owner@acme.test`, who may do everything.
+#[tokio::test]
+async fn a_real_server_does_what_this_app_asks() {
+    let Some((_signed_in, connection)) = real("production").await else { return };
     let database = format!("mqlens_core_server_{}", std::process::id());
     let (database, people) = (database.as_str(), "people");
     connection.create_collection(database, people, &Kind::Standard, "").await.unwrap();
@@ -524,4 +535,354 @@ async fn a_real_server_does_what_this_app_asks() {
     connection.drop_database(&other, false).await.unwrap();
     let left = connection.databases().await.unwrap();
     assert!(!left.iter().any(|name| name.starts_with(database)), "{left:?}");
+}
+
+#[tokio::test]
+async fn files_go_through_the_server() {
+    let env = Env::new().await;
+    let file = |id: i32, name: &str| doc! { "_id": id, "filename": name, "length": 3_i64 };
+    env.fake.with(|fake| {
+        fake.gridfs_files = vec![file(1, "b.pdf"), file(2, "A.pdf"), file(3, "a.txt")];
+        fake.gridfs_content = b"hello, files".to_vec();
+        fake.write_result = WriteResult { matched_count: 1, modified_count: 1, ..Default::default() };
+    });
+    let (_signed_in, connection) = shared(&env).await;
+    let (files, more) = connection.files("orders", "fs", ".PDF").await.unwrap();
+    let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!((names, more), (vec!["A.pdf", "b.pdf"], false));
+
+    let folder = tempfile::tempdir().unwrap();
+    let (from, to) = (folder.path().join("report.pdf"), folder.path().join("to"));
+    let bytes: Vec<u8> = (0..700_000_u32).map(|number| number as u8).collect();
+    std::fs::write(&from, &bytes).unwrap();
+    let seen = std::sync::Mutex::new(Vec::new());
+    let progress = |size| seen.lock().unwrap().push(size);
+    connection.upload("orders", "fs", &from, "report.pdf", "{ of: 2026 }", &progress).await.unwrap();
+    let (first, sent) = env.fake.with(|fake| fake.uploads.pop()).unwrap();
+    assert_eq!((first.filename.as_str(), first.content_type.as_str()), ("report.pdf", "application/pdf"));
+    assert_eq!(read(&first.metadata_json), bson!({ "of": 2026 }));
+    assert!(sent == bytes);
+    assert_eq!(seen.lock().unwrap().last(), Some(&700_000));
+    // One that never answers is given up.
+    env.fake.with(|fake| fake.upload_delay = std::time::Duration::from_secs(60));
+    let error = connection.upload("orders", "fs", &from, "report.pdf", "", &|_| ()).await.unwrap_err();
+    assert!(error.contains("stopped answering"), "{error}");
+
+    connection.download("orders", "fs", &files[0], &to, &|_| ()).await.unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), b"hello, files");
+    connection.delete_file("orders", "fs", &files[0]).await.unwrap();
+    let asked = env.fake.with(|fake| fake.gridfs_requests.clone());
+    let [FakeGridFs::Download(one), FakeGridFs::Delete(other)] = asked.as_slice() else { panic!("{asked:?}") };
+    assert_eq!(one.file_id_ejson, other.file_id_ejson);
+    assert_eq!(read(&one.file_id_ejson), bson!({ "_id": 2 }));
+    connection.rename_file("orders", "fs", &files[0], "c.pdf").await.unwrap();
+    let written = env.fake.with(|fake| fake.writes.pop());
+    let Some(FakeWrite::Update(renamed)) = written else { panic!("{written:?}") };
+    assert_eq!(renamed.collection, "fs.files");
+    assert_eq!(read(&renamed.update_json), bson!({ "$set": { "filename": "c.pdf" } }));
+}
+
+#[tokio::test]
+async fn changes_are_followed_through_the_server() {
+    let env = Env::new().await;
+    let bytes = |document: Document| mongodb::bson::to_vec(&document).unwrap();
+    let event = |kind: &str, token: &str| {
+        let event = doc! {
+            "_id": { "_data": token }, "operationType": kind,
+            "ns": { "db": "orders", "coll": "customers" }, "documentKey": { "_id": 7 },
+            // As someone stored it.
+            "fullDocument": { "_id": 7, "n": { "$numberLong": "7" } },
+        };
+        WatchResponse { kind: Some(Sent::Event(bytes(event).into())) }
+    };
+    env.fake.with(|fake| {
+        fake.watch_opening = bytes(doc! { "_data": "t0" });
+        let moved = WatchResponse { kind: Some(Sent::ResumeToken(bytes(doc! { "_data": "t2" }).into())) };
+        fake.watch_messages = vec![event("insert", "t1"), moved, event("delete", "t3")];
+        fake.documents = vec![doc! { "_id": 7, "n": 8 }];
+    });
+    let (_signed_in, connection) = shared(&env).await;
+    let mut watch = connection.watch(Some("orders"), None, &["insert"], None).await.unwrap();
+    assert!(watch.position().is_some());
+    let Step::Change(change) = watch.next().await.unwrap() else { panic!() };
+    assert_eq!((change.label.as_str(), change.collection.as_str()), ("Insert", "customers"));
+    assert!(change.text.contains(r#"$numberLong"#), "{}", change.text);
+    assert_eq!(connection.changed_document(&change).await.unwrap().unwrap(), "{\n  _id: 7,\n  n: 8\n}");
+    assert!(matches!(watch.next().await.unwrap(), Step::Nothing));
+    let from = watch.position();
+
+    // The place to go on from may be a change of another kind, which a server
+    // that leaves those out would not find.
+    let mut watch = connection.watch(Some("orders"), None, &["delete"], from).await.unwrap();
+    assert!(matches!(watch.next().await.unwrap(), Step::Nothing));
+    assert!(matches!(watch.next().await.unwrap(), Step::Nothing));
+    let Step::Change(change) = watch.next().await.unwrap() else { panic!() };
+    assert_eq!(change.kind, "delete");
+    let asked = env.fake.with(|fake| fake.watches.clone());
+    assert_eq!(
+        (asked[0].database.as_str(), asked[0].operation_types.as_slice()),
+        ("orders", &["insert".to_string()][..])
+    );
+    assert!(asked[0].resume_after.is_empty() && asked[1].operation_types.is_empty());
+    assert_eq!(asked[1].resume_after, bytes(doc! { "_data": "t2" }));
+
+    // It may not know the place yet.
+    env.fake.with(|fake| fake.watch_opening = Vec::new());
+    let mut watch = connection.watch(None, None, &[], None).await.unwrap();
+    assert!(watch.position().is_none());
+    assert!(matches!(watch.next().await.unwrap(), Step::Change(_)));
+    assert!(watch.position().is_some());
+}
+
+#[tokio::test]
+async fn the_monitor_reads_through_the_server() {
+    let env = Env::new().await;
+    env.fake.with(|fake| {
+        fake.connections[0].op_classes = ["read", "write", "ddl", "admin"].map(String::from).to_vec();
+        fake.server_status = pb::ServerStatusResponse {
+            version: "8.0.4".into(),
+            uptime_seconds: 125.,
+            connections: Some(pb::ServerConnections { current: 5, available: 95, total_created: 9 }),
+            opcounters: Some(pb::OpCounters { insert: 3, ..Default::default() }),
+            cache: Some(pb::CacheStats { bytes_in_cache: 10, max_bytes: 20, dirty_bytes: 0 }),
+            repl_set: Some("rs0".into()),
+            ..Default::default()
+        };
+        let member = |name: &str, state: &str, health| pb::ReplSetMember {
+            name: name.into(),
+            state_str: state.into(),
+            health,
+            optime_date_ms: 9000,
+            ..Default::default()
+        };
+        let mut second = member("b", "SECONDARY", 1);
+        (second.optime_date_ms, second.ping_ms) = (4000, Some(3));
+        fake.repl_set_status = pb::ReplSetStatusResponse {
+            is_replica_set: true,
+            cluster_type: "replicaSet".into(),
+            set: "rs0".into(),
+            members: vec![member("a", "PRIMARY", 1), second, member("c", "", 0)],
+            ..Default::default()
+        };
+        let operation = |opid: &str, command: &str| pb::CurrentOp {
+            opid: opid.into(),
+            op: "command".into(),
+            ns: "orders.customers".into(),
+            secs_running: 4,
+            client: "10.0.0.7:50000".into(),
+            command: command.into(),
+            ..Default::default()
+        };
+        fake.current_ops = vec![
+            operation("shard:7", r#"{"find":"customers","filter":{"n":1},"lsid":{}}"#),
+            // The server cuts it.
+            operation("8", r#"{"find":"customers","filt"#),
+            operation("9", r#"{"currentOp":1,"active":true}"#),
+            operation("10", r#"{"hello":1,"maxAwaitTimeMS":10000}"#),
+        ];
+        let kept = |millis, ns: &str, command: &str| pb::ProfileEntry {
+            op: "query".into(),
+            ns: ns.into(),
+            millis,
+            ts_ms: 1000,
+            plan_summary: "COLLSCAN".into(),
+            command: command.into(),
+        };
+        fake.profile = vec![
+            kept(20, "orders.customers", r#"{"find":"customers","filter":{"n":1}}"#),
+            kept(30, "orders.customers", r#"{"find":"customers","filter":{"n":2}}"#),
+            kept(99, "orders.system.profile", r#"{"find":"system.profile"}"#),
+        ];
+        fake.profiling_status = pb::ProfilingStatus { level: 1, slow_ms: 100 };
+    });
+    let (_signed_in, connection) = shared(&env).await;
+    let status = connection.status().await.unwrap();
+    assert_eq!(
+        (status.version.as_str(), status.set.as_deref(), status.up.as_str()),
+        ("8.0.4", Some("rs0"), "2 min 5 s")
+    );
+    // It does not tell how many are active.
+    assert_eq!((status.open, status.most, status.active, status.cache), (5, 100, None, Some((10, 20))));
+    env.fake.with(|fake| fake.server_status.opcounters.as_mut().unwrap().insert = 5);
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert!(connection.status().await.unwrap().since(&status).unwrap().insert > 0.);
+
+    let Cluster::Set { name, members } = connection.cluster().await.unwrap() else { panic!() };
+    assert_eq!((name.as_str(), members.len()), ("rs0", 3));
+    assert_eq!((members[1].behind, members[1].ping, members[2].reachable), (Some(5.), Some(3), false));
+    env.fake.with(|fake| {
+        fake.repl_set_status = pb::ReplSetStatusResponse { cluster_type: "sharded".into(), ..Default::default() }
+    });
+    assert_eq!(connection.cluster().await.unwrap(), Cluster::Sharded);
+
+    let (operations, all) = connection.operations().await.unwrap();
+    assert_eq!((operations.len(), all), (2, true));
+    let first = &operations[0];
+    assert_eq!((first.id.as_str(), first.kind.as_str(), first.running.as_str()), ("shard:7", "Find", "4.0 s"));
+    assert!(first.text.contains("n: 1") && !first.text.contains("lsid"), "{}", first.text);
+    assert!(operations[1].text.contains(r#""filt"#), "{}", operations[1].text);
+    assert_eq!(operations[1].kind, "Find");
+    connection.stop_operation(first).await.unwrap();
+
+    assert_eq!(connection.profiling("orders").await.unwrap().slow, 100);
+    connection.set_profiling("orders", 2, 50).await.unwrap();
+    let shapes = connection.profiled("orders").await.unwrap();
+    assert_eq!(shapes.len(), 1);
+    assert_eq!((shapes[0].count, shapes[0].total, shapes[0].shape.as_str()), (2, 50, "{ n: ? }"));
+    let asked = env.fake.with(|fake| std::mem::take(&mut fake.admin_calls));
+    let [FakeAdmin::KillOp(stop), FakeAdmin::SetProfilingLevel(set), FakeAdmin::ReadProfile(_)] = asked.as_slice()
+    else {
+        panic!("{asked:?}")
+    };
+    assert_eq!((stop.opid.as_str(), set.level, set.slow_ms), ("shard:7", 2, 50));
+}
+
+#[tokio::test]
+async fn users_are_managed_through_the_server() {
+    let env = Env::new().await;
+    env.fake.with(|fake| {
+        fake.connections[0].op_classes = ["read", "write", "ddl", "admin"].map(String::from).to_vec();
+        let role = |role: &str, db: &str| pb::RoleSpec { role: role.into(), db: db.into() };
+        fake.users = vec![pb::DeploymentUser {
+            user: "ada".into(),
+            db: "admin".into(),
+            roles: vec![role("read", "orders")],
+            mechanisms: vec!["SCRAM-SHA-256".into()],
+        }];
+        let role = |role: &str, is_builtin| pb::DeploymentRole { role: role.into(), db: "admin".into(), is_builtin };
+        fake.roles = vec![role("root", true), role("__system", true), role("auditor", false)];
+        fake.databases = vec!["admin".into()];
+    });
+    let (_signed_in, connection) = shared(&env).await;
+    assert!(connection.may_manage() && connection.may_look_into());
+    let access = connection.access().await.unwrap();
+    assert_eq!((access.users[0].name.as_str(), access.users[0].methods.len(), &access.unread), ("ada", 1, &None));
+    assert_eq!(access.users[0].roles[0].to_string(), "read on orders");
+    assert!(access.roles.iter().all(|role| role.name.name == "auditor"), "{:?}", access.roles);
+    assert_eq!(access.roles_of("admin").last().unwrap(), "root");
+
+    let ada = &access.users[0];
+    connection.create_user("orders", "bo", "fixture-word", &ada.roles).await.unwrap();
+    connection.change_user(ada, "", &[]).await.unwrap();
+    connection.change_user(ada, "fixture-other", &ada.roles).await.unwrap();
+    connection.drop_user(ada).await.unwrap();
+    let error = connection.create_user("$external", "bo", "", &[]).await.unwrap_err();
+    assert!(error.contains("signs in elsewhere"), "{error}");
+    let asked = env.fake.with(|fake| std::mem::take(&mut fake.admin_calls));
+    let [FakeAdmin::CreateUser(new), FakeAdmin::UpdateUser(roles), FakeAdmin::UpdateUser(word), FakeAdmin::DropUser(gone)] =
+        asked.as_slice()
+    else {
+        panic!("{}", asked.len())
+    };
+    assert_eq!((new.database.as_str(), new.password.as_str(), new.roles.len()), ("orders", "fixture-word", 1));
+    assert_eq!((roles.replace_roles, roles.roles.len(), &roles.password), (true, 0, &None));
+    assert_eq!((word.replace_roles, word.password.as_deref()), (false, Some("fixture-other")));
+    assert_eq!(gone.username, "ada");
+
+    // With another role nothing is sent.
+    env.fake.with(|fake| fake.connections[0].op_classes = vec!["read".into(), "write".into()]);
+    let (_signed_in, connection) = shared(&env).await;
+    assert!(!connection.may_manage() && !connection.may_look_into());
+    let error = connection.drop_user(ada).await.unwrap_err();
+    assert!(error.contains("role"), "{error}");
+    connection.set_profiling("orders", 0, 100).await.unwrap_err();
+    assert!(env.fake.with(|fake| fake.admin_calls.is_empty()));
+}
+
+/// Needs a replica set too.
+#[tokio::test]
+async fn a_real_server_keeps_files_and_tells_what_goes_on() {
+    let Some((_signed_in, connection)) = real("replica set").await else { return };
+    let database = format!("mqlens_core_server_more_{}", std::process::id());
+    let database = database.as_str();
+    connection.create_collection(database, "people", &Kind::Standard, "").await.unwrap();
+
+    let folder = tempfile::tempdir().unwrap();
+    let (from, to) = (folder.path().join("from"), folder.path().join("to"));
+    let bytes: Vec<u8> = (0..3_000_000_u32).map(|number| (number % 251) as u8).collect();
+    std::fs::write(&from, &bytes).unwrap();
+    connection.upload(database, "fs", &from, "report.pdf", "{ z: 1, a: 2 }", &|_| ()).await.unwrap();
+    // One that is broken off leaves nothing.
+    {
+        let (tell, begun) = (tokio::sync::Notify::new(), std::sync::atomic::AtomicU64::new(0));
+        let progress = |sent| {
+            begun.store(sent, std::sync::atomic::Ordering::SeqCst);
+            if sent > 1_000_000 {
+                tell.notify_one();
+            }
+        };
+        let upload = connection.upload(database, "fs", &from, "broken", "", &progress);
+        tokio::select! { biased; _ = tell.notified() => {}, _ = upload => panic!("too fast") }
+    }
+    let (files, _) = connection.files(database, "fs", "").await.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!((files[0].size, files[0].kind.as_str()), (3_000_000, "application/pdf"));
+    assert!(files[0].text.contains("z: 1, a: 2"), "{}", files[0].text);
+    let all = Find::read("", "", "").unwrap();
+    let mut left = 0;
+    for _ in 0..50 {
+        left = connection.count_exactly(database, "fs.chunks", &all).await.unwrap();
+        if left == 12 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(left, 12);
+    connection.rename_file(database, "fs", &files[0], "other").await.unwrap();
+    connection.download(database, "fs", &files[0], &to, &|_| ()).await.unwrap();
+    assert!(std::fs::read(&to).unwrap() == bytes);
+    assert_eq!(connection.files(database, "fs", "OTH").await.unwrap().0.len(), 1);
+    connection.delete_file(database, "fs", &files[0]).await.unwrap();
+    connection.download(database, "fs", &files[0], &to, &|_| ()).await.unwrap_err();
+    assert!(std::fs::read(&to).unwrap() == bytes);
+
+    async fn change(watch: &mut mqlens_core::watch::Watch) -> String {
+        loop {
+            match watch.next().await.unwrap() {
+                Step::Change(change) => return format!("{} {}", change.label, change.document),
+                Step::Nothing => {}
+                Step::Over => return "Over".into(),
+            }
+        }
+    }
+    let mut watch = connection.watch(Some(database), Some("people"), &["insert"], None).await.unwrap();
+    connection.insert_document(database, "people", "{ _id: 1 }").await.unwrap();
+    assert_eq!(change(&mut watch).await, "Insert 1");
+    let from = watch.position();
+    drop(watch);
+    connection.insert_document(database, "people", "{ _id: 2 }").await.unwrap();
+    let two = connection.open_document(database, "people", &all, &doc! { "_id": 2 }).await.unwrap();
+    connection.delete_document(database, "people", &two).await.unwrap();
+    let mut watch = connection.watch(Some(database), Some("people"), &["delete"], from).await.unwrap();
+    assert_eq!(change(&mut watch).await, "Delete 2");
+    let mut watch = connection.watch(Some(database), Some("people"), &[], None).await.unwrap();
+    connection.drop_collection(database, "people", false).await.unwrap();
+    assert_eq!(change(&mut watch).await, "Drop ");
+    assert_eq!(change(&mut watch).await, "Invalidate ");
+    assert_eq!(change(&mut watch).await, "Over");
+
+    let status = connection.status().await.unwrap();
+    assert!(status.open > 0 && status.set.is_some() && status.cache.is_some());
+    let Cluster::Set { members, .. } = connection.cluster().await.unwrap() else { panic!() };
+    assert_eq!(members[0].state, "Primary");
+    let (operations, _) = connection.operations().await.unwrap();
+    assert!(operations.iter().all(|operation| !operation.text.contains("currentOp")), "{operations:?}");
+    connection.create_collection(database, "slow", &Kind::Standard, "").await.unwrap();
+    let before = connection.profiling(database).await.unwrap();
+    connection.set_profiling(database, 2, before.slow).await.unwrap();
+    let query = Find::read("{ n: 7 }", "", "").unwrap();
+    connection.find(database, "slow", &query, 0, 5).await.unwrap();
+    let shapes = connection.profiled(database).await.unwrap();
+    connection.set_profiling(database, 0, before.slow).await.unwrap();
+    assert!(shapes.iter().any(|shape| shape.shape == "{ n: ? }" && shape.collection == "slow"), "{shapes:?}");
+
+    let read = [RoleName { name: "read".into(), database: database.into() }];
+    connection.create_user(database, "bo", "fixture-word", &read).await.unwrap();
+    let access = connection.access().await.unwrap();
+    let bo = access.users.iter().find(|user| user.name == "bo" && user.database == database).unwrap();
+    assert_eq!(bo.roles, read);
+    assert!(access.roles_of(database).contains(&"readWrite".to_string()));
+    connection.change_user(bo, "", &[]).await.unwrap();
+    connection.drop_user(bo).await.unwrap();
+    connection.drop_database(database, false).await.unwrap();
 }

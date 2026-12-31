@@ -91,6 +91,7 @@ fn changes(old: &Document, new: &Document) -> Result<Document, String> {
 /// What an MQLens Server calls the kinds of change that a role allows.
 pub(crate) const WRITE: &str = "write";
 pub(crate) const SHAPE: &str = "ddl";
+pub(crate) const ADMIN: &str = "admin";
 
 impl Connection {
     /// Whether no document can be written, as the profile asks, or as the role
@@ -102,6 +103,16 @@ impl Connection {
     /// Whether collections, views, indexes and rules can be changed.
     pub fn may_shape(&self) -> bool {
         self.may(SHAPE).is_ok()
+    }
+
+    /// Whether operations, users and the profiler can be changed.
+    pub fn may_manage(&self) -> bool {
+        self.may(ADMIN).is_ok()
+    }
+
+    /// Whether operations, users and what the profiler keeps can be seen.
+    pub fn may_look_into(&self) -> bool {
+        self.shared().is_none_or(|shared| shared.allows(ADMIN))
     }
 
     /// Every change asks here. `act` is what an MQLens Server calls its kind.

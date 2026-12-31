@@ -1,8 +1,9 @@
 //! The files that a database keeps in GridFS.
 
 use crate::connect::{first_of, refusal_of, Connection, READ_TIMEOUT};
+use crate::edit::WRITE;
 use crate::query_text::{parse, to_text};
-use futures::{AsyncReadExt, AsyncWriteExt};
+use futures::{stream::BoxStream, AsyncReadExt, AsyncWriteExt, StreamExt as _, TryStreamExt as _};
 use mongodb::bson::{doc, Bson, Document, RawDocumentBuf};
 use mongodb::gridfs::GridFsBucket;
 use mongodb::options::GridFsBucketOptions;
@@ -12,7 +13,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 /// How many files are listed at once.
 const MOST: usize = 500;
 /// How much of a file is held at once.
-const PART: usize = 64 * 1024;
+pub(crate) const PART: usize = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredFile {
@@ -52,6 +53,9 @@ impl StoredFile {
         }
     }
 }
+
+/// The bytes of a file, one part after another.
+pub(crate) type Parts = BoxStream<'static, Result<Vec<u8>, String>>;
 
 /// Is told how many bytes have gone over so far.
 pub type Progress<'a> = &'a (dyn Fn(u64) + Send + Sync);
@@ -123,6 +127,14 @@ impl Connection {
 
     /// The first files with `part` in their name, and whether there are more.
     pub async fn files(&self, database: &str, bucket: &str, part: &str) -> Result<(Vec<StoredFile>, bool), String> {
+        if let Some(shared) = self.shared() {
+            let mut files = shared.files(database, bucket).await?;
+            let name = |file: &Document| file.get_str("filename").unwrap_or_default().to_string();
+            files.retain(|file| name(file).to_lowercase().contains(&part.to_lowercase()));
+            files.sort_by_cached_key(|file| (name(file), file.get_datetime("uploadDate").ok().copied()));
+            let more = files.len() > MOST;
+            return Ok((files.iter().take(MOST).map(StoredFile::read).collect(), more));
+        }
         let mut pattern = String::new();
         for letter in part.chars() {
             if letter.is_ascii() && !letter.is_ascii_alphanumeric() {
@@ -152,9 +164,14 @@ impl Connection {
         metadata: &str,
         progress: Progress<'_>,
     ) -> Result<(), String> {
-        let files = self.writable(database, &format!("{bucket}.files"))?;
+        self.may(WRITE)?;
         let name = named(name)?;
         let metadata = parse(metadata)?;
+        let kind = guess_content_type(name);
+        if let Some(shared) = self.shared() {
+            return shared.upload((database, bucket), path, name, kind.unwrap_or_default(), metadata, progress).await;
+        }
+        let files = self.writable(database, &format!("{bucket}.files"))?;
         let failed = |e| refusal_of("upload", "the file", e);
         let mut file = tokio::fs::File::open(path).await.map_err(|e| on_disk(path, e))?;
         let mut part = vec![0; PART];
@@ -187,7 +204,7 @@ impl Connection {
         give.send(None).await.ok();
         let stored = store.await.map_err(|e| format!("Failed to upload the file: {e}"))?;
         stored.map_err(|e| failed(e.into()))?;
-        if let Some(kind) = guess_content_type(name) {
+        if let Some(kind) = kind {
             // The file is stored, also if this cannot be added.
             files.update_one(doc! { "_id": id }, doc! { "$set": { "contentType": kind } }).await.ok();
         }
@@ -204,16 +221,23 @@ impl Connection {
         progress: Progress<'_>,
     ) -> Result<(), String> {
         let failed = |e| refusal_of("download", "the file", e);
-        let mut stored = self.bucket(database, bucket)?.open_download_stream(file.id.clone()).await.map_err(failed)?;
+        let mut parts = if let Some(shared) = self.shared() {
+            shared.download(database, bucket, &file.id).await?
+        } else {
+            let stored = self.bucket(database, bucket)?.open_download_stream(file.id.clone()).await.map_err(failed)?;
+            let parts = futures::stream::try_unfold(stored, move |mut stored| async move {
+                let mut part = vec![0; PART];
+                let size = AsyncReadExt::read(&mut stored, &mut part).await.map_err(|e| failed(e.into()))?;
+                part.truncate(size);
+                Ok((size > 0).then_some((part, stored)))
+            });
+            parts.boxed()
+        };
         let (mut target, temporary) = replacing(path)?;
-        let (mut part, mut fetched) = (vec![0; PART], 0);
-        loop {
-            let size = AsyncReadExt::read(&mut stored, &mut part).await.map_err(|e| failed(e.into()))?;
-            if size == 0 {
-                break;
-            }
-            target.write_all(&part[..size]).await.map_err(|e| on_disk(path, e))?;
-            fetched += size as u64;
+        let mut fetched = 0;
+        while let Some(part) = parts.try_next().await? {
+            target.write_all(&part).await.map_err(|e| on_disk(path, e))?;
+            fetched += part.len() as u64;
             progress(fetched);
         }
         target.flush().await.map_err(|e| on_disk(path, e))?;
@@ -222,12 +246,25 @@ impl Connection {
     }
 
     pub async fn rename_file(&self, database: &str, bucket: &str, file: &StoredFile, name: &str) -> Result<(), String> {
+        self.may(WRITE)?;
+        let name = named(name)?;
+        if let Some(shared) = self.shared() {
+            let (this_one, named) = (doc! { "_id": { "$eq": &file.id } }, doc! { "$set": { "filename": name } });
+            return match shared.update(database, &format!("{bucket}.files"), &this_one, &named).await? {
+                0 => Err("The file was deleted by someone else.".into()),
+                _ => Ok(()),
+            };
+        }
         self.writable(database, bucket)?;
-        let renamed = self.bucket(database, bucket)?.rename(file.id.clone(), named(name)?).await;
+        let renamed = self.bucket(database, bucket)?.rename(file.id.clone(), name).await;
         renamed.map_err(|e| refusal_of("rename", "the file", e))
     }
 
     pub async fn delete_file(&self, database: &str, bucket: &str, file: &StoredFile) -> Result<(), String> {
+        self.may(WRITE)?;
+        if let Some(shared) = self.shared() {
+            return shared.delete_file(database, bucket, &file.id).await;
+        }
         self.writable(database, bucket)?;
         let deleted = self.bucket(database, bucket)?.delete(file.id.clone()).await;
         deleted.map_err(|e| refusal_of("delete", "the file", e))

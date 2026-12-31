@@ -1,6 +1,7 @@
 //! What a server is doing, and how it is.
 
 use crate::connect::{refusal_of, Connection, READ_TIMEOUT};
+use crate::edit::ADMIN;
 use crate::query_text::{one_line, to_text};
 use crate::watch::{label, moment};
 use futures::TryStreamExt;
@@ -43,7 +44,8 @@ pub struct Status {
     pub set: Option<String>,
     pub up: String,
     pub open: u64,
-    pub active: u64,
+    /// Nothing if it is not told.
+    pub active: Option<u64>,
     pub most: u64,
     /// The bytes in use, and how many there may be.
     pub cache: Option<(u64, u64)>,
@@ -108,6 +110,15 @@ impl Connection {
     /// The operations that run now, the longest first, and whether those of
     /// other users are among them.
     pub async fn operations(&self) -> Result<(Vec<Operation>, bool), String> {
+        if let Some(shared) = self.shared() {
+            let mut operations = shared.operations().await?;
+            operations.retain(|operation| {
+                let command = operation.get_document("command");
+                // Its own question, and what every client waits for.
+                !command.is_ok_and(|command| command.contains_key("currentOp") || command.contains_key("hello"))
+            });
+            return Ok((operations.iter().map(Operation::read).collect(), true));
+        }
         let client = self.client()?;
         match operations_of(client, true).await {
             Err(error) if code(&error) == Some(UNAUTHORIZED) => {
@@ -120,17 +131,32 @@ impl Connection {
 
     /// Asks the server to stop it, which it does at its next chance.
     pub async fn stop_operation(&self, operation: &Operation) -> Result<(), String> {
+        self.may(ADMIN)?;
+        if let Some(shared) = self.shared() {
+            return shared.stop_operation(&operation.id).await;
+        }
         // Not a collection's, but guarded as a write to one is.
         self.writable("admin", "$cmd")?;
         self.admin("operation", doc! { "killOp": 1, "op": operation.key.clone() }).await.map(drop)
     }
 
     pub async fn status(&self) -> Result<Status, String> {
+        if let Some(shared) = self.shared() {
+            return Ok(Status::read(&shared.status().await?));
+        }
         let status = self.admin("status", doc! { "serverStatus": 1, "metrics": 0, "locks": 0, "tcmalloc": 0 });
         Ok(Status::read(&status.await?))
     }
 
     pub async fn cluster(&self) -> Result<Cluster, String> {
+        if let Some(shared) = self.shared() {
+            let (kind, status) = shared.cluster().await?;
+            return Ok(match kind.as_str() {
+                "sharded" => Cluster::Sharded,
+                "replicaSet" => Cluster::read(&status),
+                _ => Cluster::Alone,
+            });
+        }
         let hello = self.admin("cluster", doc! { "hello": 1 }).await?;
         if hello.get_str("msg") == Ok("isdbgrid") {
             Ok(Cluster::Sharded)
@@ -239,7 +265,7 @@ impl Operation {
                 None => doing,
             },
             waiting: operation.get_bool("waitingForLock").unwrap_or(false),
-            text: to_text(&command),
+            text: operation.get_str("cut").map_or_else(|_| to_text(&command), String::from),
         }
     }
 }
@@ -257,7 +283,7 @@ impl Status {
             set: part("repl").get_str("setName").ok().map(String::from),
             up: time(number(status, "uptime")),
             open,
-            active: number(connections, "active") as u64,
+            active: connections.contains_key("active").then(|| number(connections, "active") as u64),
             most: open + number(connections, "available") as u64,
             cache: cache.map(|cache| {
                 let used = number(cache, "bytes currently in the cache") as u64;
@@ -349,6 +375,10 @@ pub struct Shape {
 
 impl Connection {
     pub async fn profiling(&self, database: &str) -> Result<Profiling, String> {
+        if let Some(shared) = self.shared() {
+            let (level, slow) = shared.profiling(database).await?;
+            return Ok(Profiling { level: level as i32, slow });
+        }
         let database = self.client()?.database(database);
         let ask = database.run_command(doc! { "profile": -1 });
         let status = ask.await.map_err(|e| refusal_of("read", "the profiler", e))?;
@@ -356,6 +386,10 @@ impl Connection {
     }
 
     pub async fn set_profiling(&self, database: &str, level: i32, slow: i64) -> Result<(), String> {
+        self.may(ADMIN)?;
+        if let Some(shared) = self.shared() {
+            return shared.set_profiling(database, level, slow).await;
+        }
         self.writable(database, "system.profile")?;
         let database = self.client()?.database(database);
         let set = database.run_command(doc! { "profile": level, "slowms": slow });
@@ -364,34 +398,48 @@ impl Connection {
 
     /// What the profiler has kept lately, what took most time first.
     pub async fn profiled(&self, database: &str) -> Result<Vec<Shape>, String> {
+        let own = format!("{database}.system.profile");
+        if let Some(shared) = self.shared() {
+            let mut kept = shared.profiled(database).await?;
+            kept.retain(|operation| operation.get_str("ns") != Ok(&own));
+            return Ok(shapes(kept.iter().map(|operation| Shape::read(operation, database))));
+        }
         let failed = |e| refusal_of("read", "the profiler", e);
         let kept = self.client()?.database(database).collection::<RawDocumentBuf>("system.profile");
-        let others = doc! { "ns": { "$ne": format!("{database}.system.profile") } };
+        let others = doc! { "ns": { "$ne": own } };
         let find = kept.find(others).sort(doc! { "$natural": -1 }).limit(PROFILED).max_time(READ_TIMEOUT);
         let mut found = find.await.map_err(failed)?;
-        let mut shapes: Vec<Shape> = Vec::new();
+        let mut read = Vec::new();
         while let Some(operation) = found.try_next().await.map_err(failed)? {
             let operation = Document::try_from(operation.as_ref()).map_err(|e| failed(e.into()))?;
-            let one = Shape::read(&operation, database);
-            let same = shapes.iter_mut().find(|shape| {
-                (&shape.shape, &shape.kind, &shape.collection, &shape.plan)
-                    == (&one.shape, &one.kind, &one.collection, &one.plan)
-            });
-            match same {
-                // The newest come first, so `last` is right already.
-                Some(shape) => {
-                    shape.count += 1;
-                    shape.total += one.total;
-                    if one.longest > shape.longest {
-                        (shape.longest, shape.text) = (one.longest, one.text);
-                    }
-                }
-                None => shapes.push(one),
-            }
+            read.push(Shape::read(&operation, database));
         }
-        shapes.sort_by_key(|shape| std::cmp::Reverse(shape.total));
-        Ok(shapes)
+        Ok(shapes(read.into_iter()))
     }
+}
+
+/// Puts together those that are alike, of which the newest come first.
+fn shapes(kept: impl Iterator<Item = Shape>) -> Vec<Shape> {
+    let mut shapes: Vec<Shape> = Vec::new();
+    for one in kept {
+        let same = shapes.iter_mut().find(|shape| {
+            (&shape.shape, &shape.kind, &shape.collection, &shape.plan)
+                == (&one.shape, &one.kind, &one.collection, &one.plan)
+        });
+        match same {
+            // `last` is right already.
+            Some(shape) => {
+                shape.count += 1;
+                shape.total += one.total;
+                if one.longest > shape.longest {
+                    (shape.longest, shape.text) = (one.longest, one.text);
+                }
+            }
+            None => shapes.push(one),
+        }
+    }
+    shapes.sort_by_key(|shape| std::cmp::Reverse(shape.total));
+    shapes
 }
 
 impl Shape {

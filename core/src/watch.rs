@@ -2,9 +2,13 @@
 
 use crate::connect::{cell, refusal_of, Connection, READ_TIMEOUT};
 use crate::query_text::to_text;
-use mongodb::bson::{doc, document::ValueAccessError, to_bson, Bson, DateTime, Document, RawDocumentBuf};
+use crate::server::pb::mqlens::v1::{watch_response::Kind, WatchResponse};
+use crate::server::session::next_message;
+use crate::server::shared::stored;
+use mongodb::bson::{doc, document::ValueAccessError, from_bson, to_bson, Bson, DateTime, Document, RawDocumentBuf};
 use mongodb::change_stream::{event::ResumeToken, ChangeStream};
 use mongodb::error::{Error, ErrorKind};
+use tonic::Streaming;
 
 /// One change.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -40,13 +44,39 @@ pub enum Step {
     Over,
 }
 
-pub struct Watch(ChangeStream<RawDocumentBuf>);
+#[allow(clippy::large_enum_variant)]
+enum Source {
+    Direct(ChangeStream<RawDocumentBuf>),
+    Shared { sent: Streaming<WatchResponse>, position: Option<Position>, kinds: Vec<String> },
+}
+
+pub struct Watch(Source);
 
 impl Watch {
     pub async fn next(&mut self) -> Result<Step, String> {
-        let event = self.0.next_if_any().await.map_err(failed)?;
+        let changes = match &mut self.0 {
+            Source::Direct(changes) => changes,
+            Source::Shared { sent, position, kinds } => {
+                // It tells at least that time goes on, so this does not wait
+                // for a change.
+                let Some(WatchResponse { kind }) = next_message(sent).await? else { return Ok(Step::Over) };
+                let event = match kind {
+                    Some(Kind::Event(event)) => stored(&event)?,
+                    Some(Kind::ResumeToken(token)) => {
+                        *position = Position::sent(&token)?;
+                        return Ok(Step::Nothing);
+                    }
+                    None => return Ok(Step::Nothing),
+                };
+                *position = event.get_document("_id").ok().cloned().and_then(Position::read);
+                let change = Change::read(event);
+                let wanted = kinds.is_empty() || kinds.contains(&change.kind);
+                return Ok(if wanted { Step::Change(change) } else { Step::Nothing });
+            }
+        };
+        let event = changes.next_if_any().await.map_err(failed)?;
         let Some(event) = event else {
-            return Ok(if self.0.is_alive() { Step::Nothing } else { Step::Over });
+            return Ok(if changes.is_alive() { Step::Nothing } else { Step::Over });
         };
         // Not as the driver's own event, which takes a stored
         // `{ $numberLong: "7" }` for a number.
@@ -56,7 +86,24 @@ impl Watch {
 
     /// Where the last step has led.
     pub fn position(&self) -> Option<Position> {
-        self.0.resume_token().map(Position)
+        match &self.0 {
+            Source::Direct(changes) => changes.resume_token().map(Position),
+            Source::Shared { position, .. } => position.clone(),
+        }
+    }
+}
+
+impl Position {
+    fn read(token: Document) -> Option<Self> {
+        from_bson(token.into()).ok().map(Self)
+    }
+
+    /// From an MQLens Server, which may not know yet.
+    fn sent(token: &[u8]) -> Result<Option<Self>, String> {
+        if token.is_empty() {
+            return Ok(None);
+        }
+        Ok(Self::read(stored(token)?))
     }
 }
 
@@ -70,6 +117,18 @@ impl Connection {
         kinds: &[&str],
         from: Option<Position>,
     ) -> Result<Watch, String> {
+        if let Some(shared) = self.shared() {
+            let resumes = from.is_some();
+            let from = from.map(|from| to_bson(&from.0).map_err(|e| failed(e.into()))).transpose()?;
+            let from = from.and_then(|from| from.as_document().cloned());
+            // A server that leaves out other kinds may not find where to go on.
+            let mut sent = shared.watch(database, collection, if resumes { &[] } else { kinds }, from).await?;
+            let Some(WatchResponse { kind: Some(Kind::ResumeToken(token)) }) = next_message(&mut sent).await? else {
+                return Err("The MQLens Server did not begin to watch.".into());
+            };
+            let kinds = kinds.iter().map(|kind| kind.to_string()).collect();
+            return Ok(Watch(Source::Shared { sent, position: Position::sent(&token)?, kinds }));
+        }
         let client = self.client()?;
         let database = database.map(|database| client.database(database));
         let collection = database.as_ref().zip(collection);
@@ -93,12 +152,16 @@ impl Connection {
             Some(from) => watch.start_after(from.0),
             None => watch,
         };
-        Ok(Watch(watch.await.map_err(failed)?.with_type()))
+        Ok(Watch(Source::Direct(watch.await.map_err(failed)?.with_type())))
     }
 
     /// The document as it is now, if it is still there.
     pub async fn changed_document(&self, change: &Change) -> Result<Option<String>, String> {
         let Some(key) = &change.key else { return Ok(None) };
+        if let Some(shared) = self.shared() {
+            let found = shared.find_one(&change.database, &change.collection, key).await?;
+            return Ok(found.as_ref().map(to_text));
+        }
         let documents = self.client()?.database(&change.database).collection::<RawDocumentBuf>(&change.collection);
         let failed = |e| refusal_of("read", "the document", e);
         let document = documents.find_one(key.clone()).max_time(READ_TIMEOUT).await.map_err(failed)?;

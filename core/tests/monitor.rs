@@ -56,7 +56,7 @@ fn rates_come_from_two_looks() {
         })
     };
     let (first, second) = (look(10_000, 100, 1000), look(12_000, 150, 5000));
-    assert_eq!((first.open, first.most, first.active, first.cache), (148, 200, 12, Some((25, 100))));
+    assert_eq!((first.open, first.most, first.active, first.cache), (148, 200, Some(12), Some((25, 100))));
     let rates = second.since(&first).unwrap();
     assert_eq!((rates.query, rates.insert, rates.sent, rates.received), (25.0, 0.0, 2000.0, 0.0));
     // Nothing can be told over a restart, or from one look.

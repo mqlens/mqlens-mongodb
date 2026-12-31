@@ -457,6 +457,11 @@ impl Workspace {
         all.filter_map(|(ix, open)| open.map(|(name, open)| (ix, name, open)))
     }
 
+    fn open_named(&self, ix: usize) -> Option<(SharedString, &Open)> {
+        let mut opens = self.opens().filter(|(other, ..)| *other == ix);
+        opens.next().map(|(_, name, open)| (name.clone(), open))
+    }
+
     /// Connects, stops connecting, or disconnects.
     fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
         let saved = &mut self.saved[ix];
@@ -722,16 +727,14 @@ impl Workspace {
                     }
                 }
                 Node::Users(ix) => {
-                    let server = this.saved[ix].row.name.clone();
-                    let Some(open) = this.open_mut(ix) else {
+                    let Some((server, open)) = this.open_named(ix) else {
                         return;
                     };
                     let connection = open.connection.clone();
                     View::Users(cx.new(|cx| UsersView::new(connection, server, window, cx)))
                 }
                 Node::Monitor(ix) => {
-                    let server = this.saved[ix].row.name.clone();
-                    let Some(open) = this.open_mut(ix) else {
+                    let Some((server, open)) = this.open_named(ix) else {
                         return;
                     };
                     let connection = open.connection.clone();
@@ -744,8 +747,7 @@ impl Workspace {
                     )
                 }
                 Node::Changes(ix, database) => {
-                    let server = this.saved[ix].row.name.clone();
-                    let Some(open) = this.open_mut(ix) else {
+                    let Some((server, open)) = this.open_named(ix) else {
                         return;
                     };
                     let connection = open.connection.clone();
@@ -1330,11 +1332,12 @@ impl Workspace {
                         .map(|name| self.database_item(&id, name, open))
                         .collect()
                 });
-                if !open.connection.is_shared() {
-                    children.insert(0, TreeItem::new(format!("{id}//monitor"), "Monitor"));
-                    children.insert(1, TreeItem::new(format!("{id}//users"), "Users and roles"));
-                    children.insert(2, TreeItem::new(format!("{id}//changes"), "Live changes"));
+                let mut own = vec![TreeItem::new(format!("{id}//monitor"), "Monitor")];
+                if open.connection.may_look_into() {
+                    own.push(TreeItem::new(format!("{id}//users"), "Users and roles"));
                 }
+                own.push(TreeItem::new(format!("{id}//changes"), "Live changes"));
+                children.splice(0..0, own);
                 self.folder(id, name.clone(), children)
             })
             .collect();
@@ -1366,22 +1369,15 @@ impl Workspace {
         let children = match open.collections.get(name) {
             None => Vec::new(),
             Some(load) => load.items(&id, |collections| {
-                let direct = !open.connection.is_shared();
-                let changes = || TreeItem::new(format!("{id}//changes"), "Live changes");
-                let groups = self.groups(&id, collections, direct);
-                direct.then(changes).into_iter().chain(groups).collect()
+                let changes = TreeItem::new(format!("{id}//changes"), "Live changes");
+                let groups = self.groups(&id, collections);
+                [changes].into_iter().chain(groups).collect()
             }),
         };
         self.folder(id, name.to_string(), children)
     }
 
-    /// Without buckets, theirs are collections like others.
-    fn groups(
-        &self,
-        parent: &str,
-        collections: &[CollectionInfo],
-        with_buckets: bool,
-    ) -> Vec<TreeItem> {
+    fn groups(&self, parent: &str, collections: &[CollectionInfo]) -> Vec<TreeItem> {
         let mut groups = [
             ("Collections", Vec::new()),
             ("Views", Vec::new()),
@@ -1391,9 +1387,7 @@ impl Workspace {
         let names = collections
             .iter()
             .map(|collection| collection.name.as_str());
-        if with_buckets {
-            groups[2].1 = buckets(names).into_iter().map(String::from).collect();
-        }
+        groups[2].1 = buckets(names).into_iter().map(String::from).collect();
         let in_bucket = |name: &str| {
             let bucket = name.strip_suffix(".files").or(name.strip_suffix(".chunks"));
             bucket.is_some_and(|bucket| groups[2].1.iter().any(|other| other == bucket))

@@ -14,7 +14,7 @@ use mqlens_core::oidc::mock_idp::MockIdp;
 use mqlens_core::oidc::test_support::{browse, oidc_mongod};
 use mqlens_core::profiles::{ConnectionMode, ConnectionProfile};
 use mqlens_core::server::accounts::ServerAccount;
-use mqlens_core::server::fake::{Code, Env, FakeWrite, PASSWORD};
+use mqlens_core::server::fake::{Code, Env, FakeAdmin, FakeWrite, PASSWORD};
 use mqlens_core::settings::AppSettings;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -4096,8 +4096,11 @@ async fn a_shared_connection_can_be_browsed(cx: &mut TestAppContext) {
         tree(cx, window),
         [
             "Orders",
+            "Monitor",
+            "Live changes",
             "admin",
             "orders",
+            "Live changes",
             "Collections, 3",
             "customers",
             "legacy",
@@ -4285,4 +4288,101 @@ async fn a_role_decides_what_a_shared_connection_offers(cx: &mut TestAppContext)
     assert_eq!(menu(cx, "1/orders").await, ["Read again"]);
     click(cx, window, customers).await;
     wait_for(cx, window, "writes-blocked").await;
+}
+
+#[gpui_kit::test]
+async fn a_server_is_looked_after_as_far_as_the_role_goes(cx: &mut TestAppContext) {
+    use mqlens_core::server::pb::mqlens::v1 as pb;
+    cx.executor().allow_parking();
+    let env = engine::run(async { Ok(Env::new().await) }).await.unwrap();
+    let roles = |roles: &[&str]| {
+        let roles = roles.iter().map(|role| role.to_string()).collect();
+        env.fake.with(|fake| fake.connections[0].op_classes = roles);
+    };
+    env.fake.with(|fake| {
+        fake.max_api_version = 14;
+        for name in ["fs.files", "fs.chunks"] {
+            fake.collections.push(pb::CollectionInfo {
+                name: name.into(),
+                ..fake.collections[0].clone()
+            });
+        }
+        fake.gridfs_files = vec![doc! { "_id": 1, "filename": "report.pdf", "length": 3_i64 }];
+        fake.server_status.version = "8.0.4".into();
+        fake.repl_set_status.cluster_type = "standalone".into();
+        fake.current_ops = vec![pb::CurrentOp {
+            opid: "7".into(),
+            op: "command".into(),
+            command: r#"{"find":"customers"}"#.into(),
+            ..Default::default()
+        }];
+        let role = pb::RoleSpec {
+            role: "read".into(),
+            db: "orders".into(),
+        };
+        fake.users = vec![pb::DeploymentUser {
+            user: "ada".into(),
+            db: "admin".into(),
+            roles: vec![role],
+            mechanisms: Vec::new(),
+        }];
+        fake.roles = vec![pb::DeploymentRole {
+            role: "auditor".into(),
+            db: "admin".into(),
+            is_builtin: false,
+        }];
+        fake.databases = vec!["admin".into(), "orders".into()];
+    });
+    roles(&["read", "write", "ddl", "admin"]);
+    let window = open_with(cx, &[], vec![env.account.clone()]);
+    click(cx, window, ("server-sign-in", 0usize)).await;
+    fill(cx, window, "server-password", PASSWORD).await;
+    press(cx, window, "enter");
+    click(cx, window, "connect-shared/0/c1").await;
+
+    click(cx, window, "0//monitor").await;
+    wait_for(cx, window, "card-connections").await;
+    // The server does not tell how many are active.
+    let card = label(cx, window, "card-connections").unwrap();
+    assert!(!card.contains("active"), "{card}");
+    click(cx, window, "show-operations").await;
+    click_row(cx, window, "0.0 s, Find").await;
+    click(cx, window, "stop-operation").await;
+    click(cx, window, "ok").await;
+    cx.wait_for(window, Duration::from_secs(3), |_, _| {
+        env.fake.with(|fake| !fake.admin_calls.is_empty())
+    })
+    .await;
+    let asked = env.fake.with(|fake| fake.admin_calls.pop());
+    assert!(matches!(&asked, Some(FakeAdmin::KillOp(stop)) if stop.opid == "7"));
+
+    click(cx, window, "0//users").await;
+    wait_for(cx, window, "add").await;
+    click_row(cx, window, "ada").await;
+    wait_for(cx, window, "save-access").await;
+    // What a role may do is not told, so none is made or changed.
+    click(cx, window, "show-roles").await;
+    click_row(cx, window, "auditor, admin, Not told").await;
+    wait_for(cx, window, "role-untold").await;
+    for id in ["add", "save-access", "drop-access", "role-text"] {
+        assert!(label(cx, window, id).is_none(), "{id}");
+    }
+
+    click(cx, window, "0/orders").await;
+    let bucket = "0/orders/GridFS buckets/fs";
+    click(cx, window, "0/orders/GridFS buckets").await;
+    click(cx, window, bucket).await;
+    wait_for(cx, window, "upload").await;
+    click(cx, window, "0/orders//changes").await;
+    wait_for_label(cx, window, "watch-summary", "Watching. No changes yet").await;
+
+    roles(&["read"]);
+    click(cx, window, "show-connections").await;
+    click(cx, window, "connect-shared/0/c1").await;
+    click(cx, window, "connect-shared/0/c1").await;
+    click(cx, window, "1//monitor").await;
+    wait_for(cx, window, "show-cluster").await;
+    assert!(label(cx, window, "show-operations").is_none());
+    assert!(label(cx, window, "show-profiler").is_none());
+    assert!(!tree(cx, window).contains(&"Users and roles".to_string()));
 }

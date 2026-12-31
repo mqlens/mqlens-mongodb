@@ -149,7 +149,10 @@ impl UsersView {
                 vec![
                     role.name.name.clone(),
                     role.name.database.clone(),
-                    names(&role.roles),
+                    match self.connection.is_shared() {
+                        true => "Not told".into(),
+                        false => names(&role.roles),
+                    },
                     count(access.users.iter().filter(held).count(), "user"),
                 ]
             };
@@ -429,13 +432,18 @@ impl UsersView {
         .into()
     }
 
+    /// A server does not tell what a role may do, nor changes one.
+    fn can_change(&self) -> bool {
+        self.connection.may_manage() && !(self.on_roles && self.connection.is_shared())
+    }
+
     fn render_roles(
         &self,
         roles: &[RoleName],
         role_database: &Entity<InputState>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let can_change = !self.connection.is_read_only();
+        let can_change = self.can_change();
         let busy = self.writing.is_some();
         let database = role_database.read(cx).value().trim().to_string();
         let access = self.access.as_ref();
@@ -532,7 +540,7 @@ impl UsersView {
 
     fn render_beside(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let beside = self.beside.as_ref()?;
-        let can_change = !self.connection.is_read_only();
+        let can_change = self.can_change();
         let writing = self.writing.is_some();
         let fixed = !beside.is_new || writing;
         let kind = if self.on_roles { "role" } else { "user" };
@@ -594,6 +602,17 @@ impl UsersView {
                     })
                     .child(self.render_roles(roles, role_database, cx))
                     .into_any_element()
+            }
+            What::Role { .. } if self.connection.is_shared() => {
+                let text = "An MQLens Server does not tell what a role may do.";
+                let told = div()
+                    .id("role-untold")
+                    .role(Aria::Status)
+                    .aria_label(text)
+                    .test_support()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text);
+                fields.flex_1().child(told).into_any_element()
             }
             What::Role { text, .. } => v_flex()
                 .flex_1()
@@ -724,7 +743,7 @@ impl Render for UsersView {
         } else {
             "New user"
         };
-        let can_add = self.access.is_some() && !self.connection.is_read_only();
+        let can_add = self.access.is_some() && self.can_change();
         let list =
             panel(cx)
                 .flex_1()
