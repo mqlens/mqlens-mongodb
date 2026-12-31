@@ -289,7 +289,8 @@ pub struct Row {
     topology: SharedString,
     sign_in: SharedString,
     safeguard: Option<SharedString>,
-    color: Hsla,
+    /// None is the theme's own.
+    color: Option<Hsla>,
 }
 
 impl Row {
@@ -301,11 +302,7 @@ impl Row {
             topology: summary.topology.into(),
             sign_in: summary.sign_in.into(),
             safeguard: safeguard(profile.connection_mode),
-            color: profile
-                .color_tag
-                .as_deref()
-                .and_then(parse_color)
-                .unwrap_or(rgb(0x45C3DD).into()),
+            color: profile.color_tag.as_deref().and_then(parse_color),
         }
     }
 
@@ -317,7 +314,7 @@ impl Row {
             topology: shared.kind.clone().into(),
             sign_in: may,
             safeguard: safeguard(shared.mode),
-            color: rgb(0x45C3DD).into(),
+            color: None,
         }
     }
 
@@ -1448,6 +1445,8 @@ impl Workspace {
             .child(
                 Button::new("show-connections")
                     .ghost()
+                    // With what fills the rest, the name is at the left.
+                    .child(div().flex_1())
                     .m(px(8.))
                     .icon(IconName::Server)
                     .label("All connections")
@@ -1462,6 +1461,8 @@ impl Workspace {
             .child(
                 Button::new("show-tasks")
                     .ghost()
+                    // With what fills the rest, the name is at the left.
+                    .child(div().flex_1())
                     .mx(px(8.))
                     .mb(px(8.))
                     .icon(IconName::ListTodo)
@@ -1550,6 +1551,8 @@ impl Workspace {
     fn agents_button(&self, cx: &Context<Self>) -> Button {
         Button::new("show-agents")
             .ghost()
+            // With what fills the rest, the name is at the left.
+            .child(div().flex_1())
             .icon(IconName::Plug)
             .label(match self.agents.read(cx).is_on() {
                 true => "AI agents, on",
@@ -1731,13 +1734,22 @@ pub fn title(text: impl Into<SharedString>) -> impl IntoElement {
 }
 
 pub fn alert(id: impl Into<gpui_kit::ElementId>, error: &SharedString) -> impl IntoElement {
-    div()
-        .id(id)
-        .role(Role::Alert)
-        .aria_label(error.clone())
-        .test_support()
-        .text_color(danger_text())
-        .child(error.clone())
+    Alert(id.into(), error.clone())
+}
+
+#[derive(IntoElement)]
+struct Alert(gpui_kit::ElementId, SharedString);
+
+impl RenderOnce for Alert {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .id(self.0)
+            .role(Role::Alert)
+            .aria_label(self.1.clone())
+            .test_support()
+            .text_color(danger_text(cx))
+            .child(self.1)
+    }
 }
 
 fn render_sign_in(ix: usize, page: SharedString, cx: &App) -> impl IntoElement {
@@ -1782,14 +1794,14 @@ fn render_test(ix: usize, test: &Test, cx: &App) -> impl IntoElement {
                 .child(div().w(px(14.)).pt(px(3.)).flex_none().child(match step {
                     Step::Running => Spinner::new().small().into_any_element(),
                     Step::Passed => icon(IconName::Check, theme.success).into_any_element(),
-                    Step::Failed(_) => icon(IconName::Close, danger_text()).into_any_element(),
+                    Step::Failed(_) => icon(IconName::Close, danger_text(cx)).into_any_element(),
                 }))
                 .child(div().w(px(210.)).flex_none().child(phase_name(phase)))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_color(danger_text())
+                        .text_color(danger_text(cx))
                         .children(match step {
                             Step::Failed(error) => Some(error.clone()),
                             _ => None,
@@ -1801,6 +1813,7 @@ fn render_test(ix: usize, test: &Test, cx: &App) -> impl IntoElement {
 /// What a row of the list says of a connection.
 pub fn cells(row: &Row, cx: &App) -> gpui_kit::Div {
     let theme = cx.theme();
+    let color = row.color.unwrap_or(theme.primary);
     h_flex()
         .h(px(54.))
         .gap(px(12.))
@@ -1810,8 +1823,8 @@ pub fn cells(row: &Row, cx: &App) -> gpui_kit::Div {
                 .flex_none()
                 .justify_center()
                 .rounded(px(8.))
-                .bg(row.color.opacity(0.16))
-                .text_color(row.color)
+                .bg(color.opacity(0.16))
+                .text_color(color)
                 .child(Icon::new(IconName::Server).with_size(px(15.))),
         )
         .child(

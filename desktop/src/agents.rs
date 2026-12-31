@@ -272,7 +272,7 @@ impl AgentsView {
                     .flex_1()
                     .min_w_0()
                     .when(!call.ok, |this| {
-                        this.text_color(crate::theme::danger_text())
+                        this.text_color(crate::theme::danger_text(cx))
                     })
                     .child(call.said.clone()),
             )

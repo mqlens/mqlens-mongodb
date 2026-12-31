@@ -345,7 +345,7 @@ impl ManageView {
                     .child(
                         Icon::new(IconName::TriangleAlert)
                             .with_size(px(14.))
-                            .text_color(danger_text()),
+                            .text_color(danger_text(cx)),
                     )
                     .child(div().flex_1().min_w_0().child(look))
             }))

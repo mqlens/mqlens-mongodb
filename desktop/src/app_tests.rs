@@ -1,6 +1,9 @@
 use crate::app::MqLens;
+use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::test::{TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, AppContext as _, Role, TestAppContext, base::Root, px, size};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Hsla, Role, TestAppContext, base::Root, px, size,
+};
 use mqlens_core::store::ConfigFolder;
 use std::path::Path;
 use std::time::Duration;
@@ -16,6 +19,7 @@ fn open(cx: &mut TestAppContext, folder: ConfigFolder) -> AnyWindowHandle {
     // The key derivation runs on a real background thread.
     cx.executor().allow_parking();
     cx.update(gpui_kit::init);
+    cx.update(crate::theme::apply);
     let window = cx.open_window(size(px(1200.), px(800.)), |window, cx| {
         let app = cx.new(|cx| MqLens::new(folder, window, cx));
         Root::new(app, window, cx)
@@ -163,4 +167,81 @@ async fn unreadable_servers_do_not_lock_the_vault(cx: &mut TestAppContext) {
     })
     .unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[gpui_kit::test]
+async fn the_theme_chosen_in_todays_app_is_used(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("mqlens-theme-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let from = existing_user();
+    for file in ["vault.json", "connections.json.enc"] {
+        std::fs::copy(from.path().join(file), dir.join(file)).unwrap();
+    }
+    let meta = mqlens_core::profiles::read_vault_meta(&dir.join("vault.json"));
+    let key = mqlens_core::profiles::unlock_key(&meta.unwrap().unwrap(), "fixture-password");
+    let settings = br#"{"appearance": {"mode": "dark"}}"#;
+    let sealed = mqlens_core::vault::encrypt(&key.unwrap(), settings).unwrap();
+    std::fs::write(dir.join("settings.json.enc"), sealed).unwrap();
+
+    let window = open(cx, ConfigFolder::new(&dir));
+    // Until the vault opens, only the computer's own setting is known.
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(Theme::global(cx).theme_name(), "MQLens Light"));
+    type_password(cx, window, "fixture-password");
+    wait_for(cx, window, "connections").await;
+    cx.update(|cx| assert_eq!(Theme::global(cx).theme_name(), "MQLens Dark"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// How far apart two colours are, as WCAG counts it.
+fn contrast(one: Hsla, other: Hsla) -> f32 {
+    let light = |color: Hsla| {
+        let color = color.to_rgb();
+        let part = |part: f32| match part <= 0.04045 {
+            true => part / 12.92,
+            false => ((part + 0.055) / 1.055).powf(2.4),
+        };
+        0.2126 * part(color.r) + 0.7152 * part(color.g) + 0.0722 * part(color.b) + 0.05
+    };
+    let (one, other) = (light(one), light(other));
+    one.max(other) / one.min(other)
+}
+
+#[gpui_kit::test]
+fn text_can_be_read_in_both_themes(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(crate::theme::apply);
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        cx.update(|cx| {
+            Theme::change(mode, None, cx);
+            let theme = Theme::global(cx);
+            let style = |name| theme.highlight_theme.style(name).unwrap().color.unwrap();
+            let pairs = [
+                ("text", theme.foreground, theme.group_box),
+                ("text in the window", theme.foreground, theme.background),
+                ("second lines", theme.muted_foreground, theme.group_box),
+                (
+                    "second lines in the window",
+                    theme.muted_foreground,
+                    theme.background,
+                ),
+                ("menus", theme.popover_foreground, theme.popover),
+                ("main button", theme.primary_foreground, theme.primary),
+                ("other button", theme.secondary_foreground, theme.secondary),
+                ("danger button", theme.danger_foreground, theme.danger),
+                ("error", crate::theme::danger_text(cx), theme.group_box),
+                ("warning", theme.warning, theme.group_box),
+                ("success", theme.success, theme.group_box),
+                ("field name", style("property"), theme.group_box),
+                ("string", style("string"), theme.group_box),
+                ("number", style("number"), theme.group_box),
+                ("boolean", style("boolean"), theme.group_box),
+                ("function", style("function"), theme.group_box),
+            ];
+            for (what, text, behind) in pairs {
+                let contrast = contrast(text, behind);
+                assert!(contrast >= 4.5, "{what} in {}: {contrast}", mode.name());
+            }
+        });
+    }
 }

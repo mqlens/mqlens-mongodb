@@ -1,7 +1,7 @@
 //! The main window: the vault gate, then the saved connections.
 
 use crate::assistant;
-use crate::theme::danger_text;
+use crate::theme::{self, danger_text};
 use crate::workspace::Workspace;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
@@ -24,6 +24,9 @@ pub struct MqLens {
     folder: Arc<ConfigFolder>,
     logo: Arc<Image>,
     screen: Screen,
+    /// "light", "dark" or "system", as saved in today's app.
+    theme: String,
+    _appearance: Subscription,
 }
 
 enum Screen {
@@ -45,6 +48,7 @@ struct Gate {
 
 impl MqLens {
     pub fn new(folder: ConfigFolder, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        theme::follow("", window, cx);
         let screen = match folder.status() {
             Ok(VaultStatus::Uninitialized) => Screen::NoVault {
                 title: "No MQLens vault on this computer yet".into(),
@@ -63,6 +67,11 @@ impl MqLens {
                 include_bytes!("../../src-tauri/icons/128x128.png").to_vec(),
             )),
             screen,
+            // The vault holds the choice, so until it opens the computer decides.
+            theme: String::new(),
+            _appearance: cx.observe_window_appearance(window, |this, window, cx| {
+                theme::follow(&this.theme, window, cx)
+            }),
         }
     }
 
@@ -88,6 +97,11 @@ impl MqLens {
             this.update_in(cx, |this, window, cx| {
                 match opened {
                     Ok((profiles, servers, settings)) => {
+                        // Unreadable settings are the assistant's to tell.
+                        if let Ok(settings) = &settings {
+                            this.theme = settings.appearance.mode.clone();
+                            theme::follow(&this.theme, window, cx);
+                        }
                         assistant::init(settings, cx);
                         this.screen = Screen::Unlocked(
                             cx.new(|cx| Workspace::new(profiles, servers, window, cx)),
@@ -156,7 +170,7 @@ impl MqLens {
                             .role(Role::Alert)
                             .aria_label(error.clone())
                             .test_support()
-                            .text_color(danger_text())
+                            .text_color(danger_text(cx))
                             .child(error)
                     })),
             )

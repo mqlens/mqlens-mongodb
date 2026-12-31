@@ -634,7 +634,7 @@ impl SignInView {
             .gap(px(8.))
             .when(providers.is_empty(), |list| {
                 let none = "This server offers no way to sign in through the browser.";
-                list.child(div().text_color(danger_text()).child(none))
+                list.child(div().text_color(danger_text(cx)).child(none))
             })
             .children(providers.iter().enumerate().map(|(ix, (id, name))| {
                 let id = id.clone();
