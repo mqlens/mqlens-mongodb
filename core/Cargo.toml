@@ -23,7 +23,7 @@ rand = "0.10"
 base64 = "0.23"
 dirs = "7"
 mongodb = { version = "3.0.0", features = ["aws-auth", "gssapi-auth", "cert-key-password", "socks5-proxy"] }
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 futures = "0.3"
 russh = "0.66.1"
 percent-encoding = "2"

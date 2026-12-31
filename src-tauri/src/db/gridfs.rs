@@ -3,6 +3,7 @@
 use crate::limits::{GRIDFS_STREAM_BUF, MAX_GRIDFS_LIST, MAX_GRIDFS_UPLOAD_BYTES};
 use crate::write_guard::{guard_writable, WriteOp};
 use crate::{connection_is_mock, AppState};
+use mqlens_core::files::guess_content_type;
 use serde::Serialize;
 use std::path::Path;
 
@@ -32,36 +33,6 @@ fn gridfs_bucket(
             .bucket_name(bucket.to_string())
             .build(),
     )
-}
-
-fn guess_content_type(filename: &str) -> Option<&'static str> {
-    let ext = Path::new(filename)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_lowercase())?;
-    match ext.as_str() {
-        "pdf" => Some("application/pdf"),
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        "svg" => Some("image/svg+xml"),
-        "json" => Some("application/json"),
-        "txt" => Some("text/plain"),
-        "html" | "htm" => Some("text/html"),
-        "css" => Some("text/css"),
-        "js" => Some("text/javascript"),
-        "csv" => Some("text/csv"),
-        "xml" => Some("application/xml"),
-        "zip" => Some("application/zip"),
-        "gz" => Some("application/gzip"),
-        "mp4" => Some("video/mp4"),
-        "webm" => Some("video/webm"),
-        "mp3" => Some("audio/mpeg"),
-        "wav" => Some("audio/wav"),
-        "wasm" => Some("application/wasm"),
-        _ => None,
-    }
 }
 
 async fn set_gridfs_content_type(
