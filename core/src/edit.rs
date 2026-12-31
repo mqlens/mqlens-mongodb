@@ -157,7 +157,7 @@ impl Connection {
         self.mode == ConnectionMode::ConfirmDestructive
     }
 
-    fn writable_at_once(
+    pub(crate) fn writable_at_once(
         &self,
         database: &str,
         collection: &str,

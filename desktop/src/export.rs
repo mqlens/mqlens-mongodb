@@ -360,11 +360,12 @@ impl ExportView {
         let name = name.replace(", a document on each line", " lines");
         let (total, file) = (self.total(cx), path.clone());
         let task = self.tasks.update(cx, |tasks, cx| {
-            tasks.start(name, total, file, cx, |tell| async move {
+            tasks.start(name, total, Some(file), cx, |tell| async move {
                 let tell = |done| {
                     tell.send(done).ok();
                 };
-                place.connection.export(&export, &path, &tell).await
+                let done = place.connection.export(&export, &path, &tell).await?;
+                Ok(documents(done))
             })
         });
         self.task = Some(task);
@@ -396,7 +397,7 @@ impl ExportView {
         }
         let text: SharedString = match state {
             None => "It goes on in the background.".into(),
-            Some((State::Finished, done)) => {
+            Some((State::Finished(_), done)) => {
                 let one = done.starts_with("1 ");
                 let are = if one { "is" } else { "are" };
                 format!("{done} {are} in the file.").into()
@@ -410,42 +411,6 @@ impl ExportView {
             .test_support()
             .text_color(cx.theme().muted_foreground)
             .child(text)
-            .into_any_element()
-    }
-
-    /// A button that opens a menu of `names`.
-    fn pick(
-        &self,
-        id: &'static str,
-        about: &'static str,
-        names: &'static [&'static str],
-        chosen: usize,
-        cx: &Context<Self>,
-        choose: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + Clone + 'static,
-    ) -> AnyElement {
-        let view = cx.weak_entity();
-        v_flex()
-            .flex_1()
-            .gap(px(5.))
-            .child(div().text_color(cx.theme().muted_foreground).child(about))
-            .child(
-                Button::new(id)
-                    .outline()
-                    .w_full()
-                    .label(names[chosen])
-                    .accessibility_label(format!("{about}, {}", names[chosen]))
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |menu, _, _| {
-                        names.iter().enumerate().fold(menu, |menu, (ix, name)| {
-                            let (view, choose) = (view.clone(), choose.clone());
-                            let item = PopupMenuItem::new(*name).checked(ix == chosen);
-                            menu.item(item.on_click(move |_, window, cx| {
-                                view.update(cx, |this, cx| choose(this, ix, window, cx))
-                                    .ok();
-                            }))
-                        })
-                    }),
-            )
             .into_any_element()
     }
 
@@ -507,33 +472,33 @@ impl ExportView {
                 );
                 let marks = h_flex()
                     .gap(px(10.))
-                    .child(self.pick(
+                    .child(pick(
                         "export-separator",
                         "Separator",
                         &["Comma", "Semicolon", "Tab", "Bar"],
                         at(&MARKS, &csv.delimiter).unwrap_or(0),
                         cx,
-                        |this, ix, window, cx| {
+                        |this: &mut Self, ix, window, cx| {
                             this.change(|to| to.csv.delimiter = MARKS[ix].into(), window, cx)
                         },
                     ))
-                    .child(self.pick(
+                    .child(pick(
                         "export-quote",
                         "Quotes",
                         &["Double", "Single"],
                         at(&QUOTES, &csv.quote).unwrap_or(0),
                         cx,
-                        |this, ix, window, cx| {
+                        |this: &mut Self, ix, window, cx| {
                             this.change(|to| to.csv.quote = QUOTES[ix].into(), window, cx)
                         },
                     ))
-                    .child(self.pick(
+                    .child(pick(
                         "export-ending",
                         "Line ending",
                         &["LF", "CRLF"],
                         at(&ENDS, &csv.record_separator).unwrap_or(0),
                         cx,
-                        |this, ix, window, cx| {
+                        |this: &mut Self, ix, window, cx| {
                             this.change(|to| to.csv.record_separator = ENDS[ix].into(), window, cx)
                         },
                     ));
@@ -568,13 +533,13 @@ impl ExportView {
                     cx,
                     |options, fit| options.xlsx.auto_size = fit,
                 );
-                let align = self.pick(
+                let align = pick(
                     "export-align",
                     "Alignment",
                     &["Left", "Center", "Right"],
                     side.unwrap_or(0),
                     cx,
-                    |this, ix, window, cx| {
+                    |this: &mut Self, ix, window, cx| {
                         this.change(|to| to.xlsx.alignment = SIDES[ix], window, cx)
                     },
                 );
@@ -695,7 +660,7 @@ impl ExportView {
                         ),
                 )
             })
-            .child(div().h(px(54.)).flex_none().child(self.pick(
+            .child(div().h(px(54.)).flex_none().child(pick(
                 "export-format",
                 "Format",
                 formats,
@@ -806,6 +771,41 @@ impl ExportView {
         }
         cx.notify();
     }
+}
+
+/// A button that opens a menu of `names`.
+pub fn pick<V: 'static>(
+    id: &'static str,
+    about: &'static str,
+    names: &'static [&'static str],
+    chosen: usize,
+    cx: &Context<V>,
+    choose: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) + Clone + 'static,
+) -> AnyElement {
+    let view = cx.weak_entity();
+    v_flex()
+        .flex_1()
+        .gap(px(5.))
+        .child(div().text_color(cx.theme().muted_foreground).child(about))
+        .child(
+            Button::new(id)
+                .outline()
+                .w_full()
+                .label(names[chosen])
+                .accessibility_label(format!("{about}, {}", names[chosen]))
+                .dropdown_caret(true)
+                .dropdown_menu(move |menu, _, _| {
+                    names.iter().enumerate().fold(menu, |menu, (ix, name)| {
+                        let (view, choose) = (view.clone(), choose.clone());
+                        let item = PopupMenuItem::new(*name).checked(ix == chosen);
+                        menu.item(item.on_click(move |_, window, cx| {
+                            view.update(cx, |this, cx| choose(this, ix, window, cx))
+                                .ok();
+                        }))
+                    })
+                }),
+        )
+        .into_any_element()
 }
 
 impl Render for ExportView {

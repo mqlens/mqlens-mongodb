@@ -14,6 +14,7 @@ mod engine;
 mod export;
 mod files;
 mod highlight;
+mod import;
 mod indexes;
 mod many;
 mod monitor;

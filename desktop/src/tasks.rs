@@ -37,15 +37,16 @@ struct Job {
     done: u64,
     /// How many there are, if that is known.
     total: Option<u64>,
-    /// The file it makes.
-    file: PathBuf,
+    /// The file it makes, if it makes one.
+    file: Option<PathBuf>,
     state: State,
 }
 
 pub enum State {
     /// Dropping this stops it.
     Running(#[allow(dead_code)] Task<()>),
-    Finished,
+    /// With what came of it.
+    Finished(SharedString),
     Stopped,
     Failed(SharedString),
 }
@@ -64,7 +65,12 @@ impl Job {
             (State::Running(_), Some(total)) if total >= self.done => {
                 format!("{} of {}", self.done, documents(total)).into()
             }
+            // What was written to a server stays there.
+            (State::Stopped, _) if self.file.is_none() && self.done > 0 => {
+                format!("Stopped after {}", documents(self.done)).into()
+            }
             (State::Stopped, _) => "Stopped".into(),
+            (State::Finished(outcome), _) => outcome.clone(),
             (State::Failed(_), _) => "Failed".into(),
             _ => documents(self.done).into(),
         }
@@ -99,13 +105,13 @@ impl Tasks {
         self.list.iter_mut().find(|job| job.id == id)
     }
 
-    /// Starts `work`, which tells how many documents are done and gives how
-    /// many there were. Returns its number.
-    pub fn start<F: Future<Output = Result<u64, String>> + Send + 'static>(
+    /// Starts `work`, which tells how many documents are done, and in the end
+    /// what came of it. Returns its number.
+    pub fn start<F: Future<Output = Result<String, String>> + Send + 'static>(
         &mut self,
         name: String,
         total: Option<u64>,
-        file: PathBuf,
+        file: Option<PathBuf>,
         cx: &mut Context<Self>,
         work: impl FnOnce(UnboundedSender<u64>) -> F,
     ) -> usize {
@@ -128,10 +134,7 @@ impl Tasks {
             this.update(cx, |this, cx| {
                 if let Some(job) = this.job(id) {
                     job.state = match ended {
-                        Ok(done) => {
-                            job.done = done;
-                            State::Finished
-                        }
+                        Ok(outcome) => State::Finished(outcome.into()),
                         Err(error) => State::Failed(error.into()),
                     };
                     cx.notify();
@@ -165,7 +168,12 @@ impl Tasks {
     fn render_job(&self, job: &Job, cx: &Context<Self>) -> impl IntoElement + use<> {
         let id = job.id;
         let status = job.status();
-        let file = job.file.file_name().unwrap_or_default().to_string_lossy();
+        let file = job.file.as_ref().and_then(|file| file.file_name());
+        let file = file.unwrap_or_default().to_string_lossy();
+        let icon = match job.file {
+            Some(_) => IconName::Download,
+            None => IconName::Upload,
+        };
         let label = format!("{}, {status}", job.name);
         let progress = matches!(job.state, State::Running(_)).then(|| {
             let part = job
@@ -185,14 +193,11 @@ impl Tasks {
                     .accessibility_label(format!("Stop {}", job.name))
                     .on_click(cx.listener(move |this, _, _, cx| this.stop(id, cx))),
             ),
-            State::Finished => {
-                let file = job.file.clone();
-                Some(
-                    Button::new(("show-file", id))
-                        .label("Show file")
-                        .on_click(move |_, _, cx| cx.reveal_path(&file)),
-                )
-            }
+            State::Finished(_) => job.file.clone().map(|file| {
+                Button::new(("show-file", id))
+                    .label("Show file")
+                    .on_click(move |_, _, cx| cx.reveal_path(&file))
+            }),
             _ => None,
         };
         let error = match &job.state {
@@ -214,7 +219,7 @@ impl Tasks {
                 h_flex()
                     .gap(px(12.))
                     .child(
-                        Icon::new(IconName::Download)
+                        Icon::new(icon)
                             .with_size(px(16.))
                             .text_color(cx.theme().muted_foreground),
                     )

@@ -17,6 +17,7 @@ pub mod durable;
 pub mod edit;
 pub mod export;
 pub mod files;
+pub mod import;
 pub mod indexes;
 pub mod monitor;
 pub mod oidc;

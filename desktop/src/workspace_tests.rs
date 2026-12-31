@@ -1696,7 +1696,8 @@ async fn a_server_can_be_monitored(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_monitor_{}", std::process::id());
+    // The first of all tests, since a long menu shows only its first names.
+    let name = format!("mqlens_a_desktop_monitor_{}", std::process::id());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let db = mongodb::Client::with_uri_str(&uri)
@@ -2333,4 +2334,118 @@ async fn documents_can_be_exported_in_the_background(cx: &mut TestAppContext) {
 
     runtime.block_on(async { db.drop().await }).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[gpui_kit::test]
+async fn documents_can_be_imported(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_import_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = runtime
+        .block_on(mongodb::Client::with_uri_str(&uri))
+        .unwrap();
+    let db = client.database(&name);
+    let orders = db.collection::<Document>("orders");
+    runtime
+        .block_on(async { orders.insert_one(doc! { "_id": 1, "name": "Old" }).await })
+        .unwrap();
+    let folder = std::env::temp_dir().join(&name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("some.csv");
+    std::fs::write(
+        &file,
+        "_id;name;price;zip\n1;Ada;49.5;0150\n2;Bo;soon;0151\n3;;7;\n",
+    )
+    .unwrap();
+    let all = |name: &str| {
+        let collection = db.collection::<Document>(name);
+        runtime.block_on(async {
+            let mut found = collection
+                .find(doc! {})
+                .sort(doc! { "_id": 1 })
+                .await
+                .unwrap();
+            let mut documents = Vec::new();
+            while found.advance().await.unwrap() {
+                documents.push(found.deserialize_current().unwrap());
+            }
+            documents
+        })
+    };
+
+    // A read-only connection has no such thing.
+    let window = open(cx, &[&uri, &uri, &uri]);
+    click(cx, window, ("connect", 1usize)).await;
+    click(cx, window, format!("1/{name}")).await;
+    click(cx, window, format!("1/{name}/Collections/orders")).await;
+    wait_for_first_row(cx, window, "1, Old").await;
+    let gone = look(cx, window, |window| {
+        window.try_find("show-import").is_none()
+    });
+    assert!(gone);
+
+    // The third one asks before documents are replaced.
+    click(cx, window, "show-connections").await;
+    click(cx, window, ("connect", 2usize)).await;
+    click(cx, window, format!("2/{name}")).await;
+    click(cx, window, format!("2/{name}/Collections/orders")).await;
+    wait_for_first_row(cx, window, "1, Old").await;
+    click(cx, window, "show-import").await;
+    wait_for_label(cx, window, "import-note", "Choose a file").await;
+    click(cx, window, "import-browse").await;
+    let chosen = file.clone();
+    cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
+    wait_for_label(cx, window, "start-import", "Import 3 documents").await;
+    assert_eq!(label(cx, window, ("kind", 2usize)).unwrap(), "price, Text");
+    assert_eq!(label(cx, window, ("kind", 0usize)).unwrap(), "_id, Number");
+    click(cx, window, ("kind", 2usize)).await;
+    choose(cx, window, "Number").await;
+    let misfit = "Line 3 has \"soon\" in price. It will be imported as text.";
+    wait_for_label(cx, window, "import-misfits", misfit).await;
+
+    click(cx, window, ("existing", 1usize)).await;
+    let waits = look(cx, window, |window| window.find("start-import").disabled());
+    assert_eq!(waits, Some(true));
+    fill(cx, window, "import-confirm", "orders").await;
+    click(cx, window, "start-import").await;
+    let done = "2 documents added, 1 replaced, 1 value kept as text";
+    wait_for_label(cx, window, "import-status", done).await;
+    assert_eq!(
+        all("orders"),
+        [
+            doc! { "_id": 1i64, "name": "Ada", "price": 49.5, "zip": "0150" },
+            doc! { "_id": 2i64, "name": "Bo", "price": "soon", "zip": "0151" },
+            doc! { "_id": 3i64, "price": 7i64 },
+        ]
+    );
+
+    // The same again is there already.
+    click(cx, window, ("existing", 0usize)).await;
+    click(cx, window, "start-import").await;
+    wait_for_label(cx, window, "import-status", "Nothing added, 3 skipped").await;
+    click(cx, window, "close-import").await;
+    wait_for_first_row(cx, window, "1, Ada, 49.5, 0150").await;
+
+    // What is wrong is said before anything is written.
+    choose_for(cx, window, &format!("2/{name}"), "Import").await;
+    click(cx, window, ("from", 1usize)).await;
+    write_in(cx, window, "import-text", "[{\"_id\": 1},\n 2]");
+    let problem = "Line 2: A document has to start with {.";
+    wait_for_label(cx, window, "import-error", problem).await;
+    write_in(cx, window, "import-text", "[{\"_id\": 1},\n {\"_id\": 2}]");
+    wait_for_label(cx, window, "start-import", "Import 2 documents").await;
+    let waits = look(cx, window, |window| window.find("start-import").disabled());
+    assert_eq!(waits, Some(true));
+    fill(cx, window, "import-into", "fresh").await;
+    click(cx, window, "start-import").await;
+    // Also when nobody waits for it.
+    click(cx, window, "show-tasks").await;
+    wait_for_label(cx, window, ("task", 2usize), "Import pasted text").await;
+    click(cx, window, format!("2/{name}/Collections/fresh")).await;
+    assert_eq!(all("fresh"), [doc! { "_id": 1 }, doc! { "_id": 2 }]);
+
+    std::fs::remove_dir_all(&folder).unwrap();
+    runtime.block_on(async { db.drop().await }).unwrap();
 }

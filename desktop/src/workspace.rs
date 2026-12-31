@@ -6,8 +6,9 @@ use crate::collection::{CollectionView, SaveView};
 use crate::document::{Place, unless_unsaved};
 use crate::engine;
 use crate::files::FilesView;
+use crate::import::{ImportEvent, ImportView};
 use crate::monitor::MonitorView;
-use crate::tasks::Tasks;
+use crate::tasks::{State, Tasks};
 use crate::theme::danger_text;
 use crate::users::UsersView;
 use crate::watch::WatchView;
@@ -51,6 +52,8 @@ pub struct Workspace {
     /// What is on show instead of the connection list.
     showing: Option<Showing>,
     tasks: Entity<Tasks>,
+    /// Tasks that may add a collection, each with the database.
+    adding: Vec<(usize, SharedString)>,
     _tree_events: [Subscription; 2],
     _tasks: Subscription,
 }
@@ -166,6 +169,7 @@ enum View {
     Files(Entity<FilesView>),
     Watch(Entity<WatchView>),
     Monitor(Entity<MonitorView>),
+    Import(Entity<ImportView>),
     Tasks,
 }
 
@@ -304,7 +308,17 @@ impl Workspace {
             }),
         ];
         let tasks = Tasks::all(cx);
-        let watching = cx.observe(&tasks, |_, _, cx| cx.notify());
+        let watching = cx.observe(&tasks, |this, tasks, cx| {
+            let runs = |(task, _): &mut (usize, _)| {
+                let state = tasks.read(cx).state(*task);
+                !matches!(state, Some((State::Running(_), _)))
+            };
+            let ended: Vec<_> = this.adding.extract_if(.., runs).collect();
+            for (_, database) in ended {
+                this.load(&database, true, cx);
+            }
+            cx.notify();
+        });
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             this.update(cx, |this, cx| this.may_close(window, cx))
@@ -324,6 +338,7 @@ impl Workspace {
             expanded: HashSet::new(),
             showing: None,
             tasks,
+            adding: Vec::new(),
             _tree_events: events,
             _tasks: watching,
         }
@@ -719,7 +734,12 @@ impl Workspace {
                 menu.item(again)
                     .when(writable, |menu| {
                         let collection = What::Collection(Some(database.into()));
+                        let id = id.clone();
+                        let import = cx.listener(move |this: &mut Self, _, window, cx| {
+                            this.import(id.clone(), window, cx)
+                        });
                         menu.item(item("New collection", collection, false))
+                            .item(PopupMenuItem::new("Import").on_click(import))
                             .item(item("New view", view(database, ""), false))
                     })
                     .when(writable && !OWN.contains(&database), |menu| {
@@ -735,14 +755,19 @@ impl Workspace {
                 let menu = menu.when(group != Some(BUCKETS), |menu| {
                     let id = id.clone();
                     let export = cx.listener(move |this: &mut Self, _, window, cx| {
-                        this.export(id.clone(), window, cx)
+                        this.open_page(id.clone(), window, cx, CollectionView::show_export)
                     });
                     menu.item(PopupMenuItem::new("Export").on_click(export))
                 });
                 match group.filter(|_| writable) {
                     Some("Collections") => {
                         let thing = Thing::Collection(place, name.clone());
-                        menu.item(item("New view", view(database, &name), false))
+                        let id = id.clone();
+                        let import = cx.listener(move |this: &mut Self, _, window, cx| {
+                            this.open_page(id.clone(), window, cx, CollectionView::show_import)
+                        });
+                        menu.item(PopupMenuItem::new("Import").on_click(import))
+                            .item(item("New view", view(database, &name), false))
                             .separator()
                             .item(item("Rename", What::Rename(thing.clone()), true))
                             .item(item("Drop collection", What::Drop(thing), true).danger())
@@ -764,10 +789,14 @@ impl Workspace {
         }
     }
 
-    /// Whether the window can go now. If not, the user is asked, and it closes
-    /// when they agree.
-    /// Opens the collection of a tree row, to write it to a file.
-    fn export(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the collection of a tree row, and there what `show` does.
+    fn open_page(
+        &mut self,
+        id: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        show: fn(&mut CollectionView, &mut Window, &mut Context<CollectionView>),
+    ) {
         self.show(id.clone(), window, cx);
         // Unless what is unsaved elsewhere keeps it from opening.
         if let Some(Showing {
@@ -776,10 +805,48 @@ impl Workspace {
         }) = &self.showing
             && *node == id
         {
-            view.update(cx, |view, cx| view.show_export(window, cx));
+            view.update(cx, |view, cx| show(view, window, cx));
         }
     }
 
+    /// Imports into a collection of the database of a tree row, or a new one.
+    fn import(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx, move |this, window, cx| {
+            let Node::Database(ix, database) = Node::parse(&id) else {
+                return;
+            };
+            let Some(open) = this.open_mut(ix) else {
+                return;
+            };
+            let place = Place {
+                connection: open.connection.clone(),
+                database: database.into(),
+                collection: String::new(),
+                writable: true,
+                is_view: false,
+            };
+            let view = cx.new(|cx| ImportView::new(place, window, cx));
+            let database = id.clone();
+            cx.subscribe(&view, move |this, _, event, cx| match event {
+                ImportEvent::Started(task) => this.adding.push((*task, database.clone())),
+                ImportEvent::Closed => {
+                    this.showing = None;
+                    this.select_shown(cx);
+                    cx.notify();
+                }
+            })
+            .detach();
+            // It goes with the database, and no row has this name.
+            let node = format!("{id}//import").into();
+            let view = View::Import(view);
+            this.showing = Some(Showing { node, view });
+            this.select_shown(cx);
+            cx.notify();
+        });
+    }
+
+    /// Whether the window can go now. If not, the user is asked, and it closes
+    /// when they agree.
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // What still runs ends with the window.
         let unsaved = self.is_unsaved(cx) || self.tasks.read(cx).running() > 0;
@@ -797,7 +864,7 @@ impl Workspace {
             View::Collection(view) => view.read(cx).is_unsaved(cx),
             View::Users(view) => view.read(cx).is_changed(cx),
             View::Files(view) => view.read(cx).is_changed(cx),
-            View::Watch(_) | View::Monitor(_) | View::Tasks => false,
+            View::Watch(_) | View::Monitor(_) | View::Import(_) | View::Tasks => false,
         })
     }
 
@@ -1334,6 +1401,7 @@ impl Render for Workspace {
                         View::Files(view) => view.clone().into_any_element(),
                         View::Watch(view) => view.clone().into_any_element(),
                         View::Monitor(view) => view.clone().into_any_element(),
+                        View::Import(view) => view.clone().into_any_element(),
                         View::Tasks => self.tasks.clone().into_any_element(),
                     })
                     .into_any_element(),

@@ -6,6 +6,7 @@ use crate::document_tree::OpenDocument;
 use crate::engine;
 use crate::export::{Choice, ExportView};
 use crate::highlight;
+use crate::import::{ImportEvent, ImportView};
 use crate::indexes::IndexesView;
 use crate::many::{ManyEvent, ManyView};
 use crate::pipeline::{PipelineEvent, PipelineView};
@@ -62,6 +63,7 @@ pub struct CollectionView {
     schema: Option<Entity<SchemaView>>,
     /// On show instead of all else.
     export: Option<Entity<ExportView>>,
+    import: Option<Entity<ImportView>>,
     /// Kept, with what is typed in it, once opened.
     pipeline: Option<Entity<PipelineView>>,
     /// Whether the pipeline is on show instead of the documents.
@@ -170,6 +172,7 @@ impl CollectionView {
             indexes: None,
             schema: None,
             export: None,
+            import: None,
             pipeline: None,
             aggregating: false,
             done: None,
@@ -371,6 +374,23 @@ impl CollectionView {
         })
         .detach();
         self.export = Some(export);
+        cx.notify();
+    }
+
+    pub fn show_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.place.clone();
+        let import = cx.new(|cx| ImportView::new(place, window, cx));
+        cx.subscribe_in(&import, window, |this, _, event, window, cx| {
+            if let ImportEvent::Closed = event {
+                this.import = None;
+                // What was imported may be on this page.
+                let skip = this.page.as_ref().map_or(0, |page| page.skip);
+                this.start_count(cx);
+                this.read(skip, window, cx);
+            }
+        })
+        .detach();
+        self.import = Some(import);
         cx.notify();
     }
 
@@ -695,6 +715,19 @@ impl CollectionView {
                             })
                         }),
                 )
+                // There is no room for it beside a document.
+                .when(self.beside.is_none(), |this| {
+                    this.child(
+                        Button::new("show-import")
+                            .outline()
+                            .small()
+                            .icon(IconName::Upload)
+                            .label("Import")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.show_import(window, cx)),
+                            ),
+                    )
+                })
                 .child(
                     Button::new("insert")
                         .outline()
@@ -790,6 +823,9 @@ impl Render for CollectionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(export) = &self.export {
             return export.clone().into_any_element();
+        }
+        if let Some(import) = &self.import {
+            return import.clone().into_any_element();
         }
         if let Some(indexes) = &self.indexes {
             return indexes.clone().into_any_element();
