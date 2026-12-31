@@ -4,6 +4,7 @@
 //! at once, and only the shipping app may write to this folder.
 
 use crate::profiles::{self, ConnectionProfile, VaultStatus};
+use crate::server::accounts::{self, ServerAccount};
 use crate::settings::{self, AppSettings};
 use std::path::{Path, PathBuf};
 
@@ -65,6 +66,13 @@ pub struct UnlockedVault {
 impl UnlockedVault {
     pub fn profiles(&self) -> Result<Vec<ConnectionProfile>, String> {
         profiles::load_profiles_encrypted(&self.dir.join("connections.json.enc"), &self.key)
+    }
+
+    /// The MQLens Servers added in today's app, without its sessions.
+    pub fn server_accounts(&self) -> Result<Vec<ServerAccount>, String> {
+        let mut all = accounts::load(&self.dir.join(accounts::ACCOUNTS_FILE_NAME), &self.key)?;
+        all.iter_mut().for_each(|account| account.refresh_token = None);
+        Ok(all)
     }
 
     /// They hold keys, so never show or log them whole.

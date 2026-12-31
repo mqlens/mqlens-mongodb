@@ -141,3 +141,26 @@ fn the_bundled_theme_is_valid(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     cx.update(crate::theme::apply);
 }
+
+#[gpui_kit::test]
+async fn unreadable_servers_do_not_lock_the_vault(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("mqlens-app-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let from = existing_user();
+    for file in ["vault.json", "connections.json.enc"] {
+        std::fs::copy(from.path().join(file), dir.join(file)).unwrap();
+    }
+    std::fs::write(dir.join("server_accounts.json.enc"), "damaged").unwrap();
+    let window = open(cx, ConfigFolder::new(&dir));
+    type_password(cx, window, "fixture-password");
+    wait_for(cx, window, "connections").await;
+    cx.update_window(window, |_, window, _| {
+        let said = window.find("servers-error").label().unwrap().to_string();
+        assert!(
+            said.starts_with("MQLens could not read your MQLens Servers: "),
+            "{said}"
+        );
+    })
+    .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

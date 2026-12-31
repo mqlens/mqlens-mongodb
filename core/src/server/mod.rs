@@ -8,3 +8,4 @@ pub mod errors;
 pub mod fake;
 pub mod pb;
 pub mod session;
+pub mod signed_in;

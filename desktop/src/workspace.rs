@@ -14,6 +14,7 @@ use crate::generate::GenerateView;
 use crate::import::{ImportEvent, ImportView};
 use crate::monitor::MonitorView;
 use crate::restore::RestoreView;
+use crate::servers::ServerView;
 use crate::share::{self, ShareView};
 use crate::shell::{self, ShellView};
 use crate::tasks::{State, Tasks};
@@ -46,6 +47,8 @@ use mqlens_core::files::buckets;
 use mqlens_core::mcp::Shared;
 use mqlens_core::oidc::{BrowserOpener, OidcError};
 use mqlens_core::profiles::{ConnectionMode, ConnectionProfile};
+use mqlens_core::server::accounts::ServerAccount;
+use mqlens_core::server::signed_in::SharedConnection;
 use mqlens_core::summary::summarize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -56,6 +59,9 @@ const BUCKETS: &str = "GridFS buckets";
 
 pub struct Workspace {
     saved: Vec<Saved>,
+    servers: Vec<Entity<ServerView>>,
+    /// Why there are none.
+    servers_error: Option<SharedString>,
     tree: Entity<TreeState>,
     expanded: HashSet<SharedString>,
     /// What is on show instead of the connection list.
@@ -252,8 +258,8 @@ impl Saved {
     }
 }
 
-/// What the list shows of a profile.
-struct Row {
+/// What the list shows of a connection.
+pub struct Row {
     name: SharedString,
     hosts: SharedString,
     topology: SharedString,
@@ -270,11 +276,7 @@ impl Row {
             hosts: summary.hosts.into(),
             topology: summary.topology.into(),
             sign_in: summary.sign_in.into(),
-            safeguard: match profile.connection_mode {
-                ConnectionMode::Normal => None,
-                ConnectionMode::ConfirmDestructive => Some("Confirm destructive".into()),
-                ConnectionMode::ReadOnly => Some("Read-only".into()),
-            },
+            safeguard: safeguard(profile.connection_mode),
             color: profile
                 .color_tag
                 .as_deref()
@@ -283,8 +285,20 @@ impl Row {
         }
     }
 
+    /// Of one an MQLens Server shares, with what the account `may` do.
+    pub fn shared(shared: &SharedConnection, may: SharedString) -> Self {
+        Self {
+            name: shared.name.clone().into(),
+            hosts: shared.tags.join(", ").into(),
+            topology: shared.kind.clone().into(),
+            sign_in: may,
+            safeguard: safeguard(shared.mode),
+            color: rgb(0x45C3DD).into(),
+        }
+    }
+
     /// The row as a screen reader says it.
-    fn label(&self) -> SharedString {
+    pub fn label(&self) -> SharedString {
         let mut parts = vec![&self.name, &self.hosts, &self.topology, &self.sign_in];
         parts.extend(&self.safeguard);
         parts.retain(|part| !part.is_empty());
@@ -294,6 +308,14 @@ impl Row {
             .collect::<Vec<&str>>()
             .join(", ")
             .into()
+    }
+}
+
+fn safeguard(mode: ConnectionMode) -> Option<SharedString> {
+    match mode {
+        ConnectionMode::Normal => None,
+        ConnectionMode::ConfirmDestructive => Some("Confirm destructive".into()),
+        ConnectionMode::ReadOnly => Some("Read-only".into()),
     }
 }
 
@@ -307,6 +329,7 @@ fn parse_color(hex: &str) -> Option<Hsla> {
 impl Workspace {
     pub fn new(
         profiles: Vec<ConnectionProfile>,
+        servers: Result<Vec<ServerAccount>, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -347,6 +370,13 @@ impl Workspace {
             this.update(cx, |this, cx| this.may_close(window, cx))
                 .unwrap_or(true)
         });
+        let (servers, servers_error) = match servers {
+            Ok(servers) => (servers, None),
+            Err(error) => {
+                let error = format!("MQLens could not read your MQLens Servers: {error}");
+                (Vec::new(), Some(error.into()))
+            }
+        };
         let agents = cx.new(|cx| AgentsView::new(profiles.clone(), window, cx));
         Self {
             saved: profiles
@@ -358,6 +388,12 @@ impl Workspace {
                     test: None,
                 })
                 .collect(),
+            servers: servers
+                .into_iter()
+                .enumerate()
+                .map(|(ix, account)| cx.new(|cx| ServerView::new(ix, account, cx)))
+                .collect(),
+            servers_error,
             tree,
             expanded: HashSet::new(),
             showing: None,
@@ -1473,7 +1509,13 @@ impl Workspace {
                             .enumerate()
                             .map(|(ix, saved)| render_row(ix, saved, cx)),
                     )
-                    .when(self.saved.is_empty(), |list| {
+                    .children(self.servers.iter().cloned())
+                    .children(
+                        self.servers_error
+                            .as_ref()
+                            .map(|error| div().p(px(10.)).child(alert("servers-error", error))),
+                    )
+                    .when(self.saved.is_empty() && self.servers.is_empty(), |list| {
                         list.child(
                             div()
                                 .p(px(16.))
@@ -1517,7 +1559,7 @@ impl<T> Load<T> {
 
 /// Opens a page in the user's browser. A scripted run can have the address
 /// written to a file instead, to follow it there.
-fn open_page(page: &str, cx: &App) {
+pub fn open_page(page: &str, cx: &App) {
     #[cfg(feature = "driver")]
     if let Some(file) = std::env::var_os("MQLENS_DRIVER_PAGE") {
         std::fs::write(file, page).expect("the page's address can be written");
@@ -1645,15 +1687,10 @@ fn render_test(ix: usize, test: &Test, cx: &App) -> impl IntoElement {
         }))
 }
 
-fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoElement {
+/// What a row of the list says of a connection.
+pub fn cells(row: &Row, cx: &App) -> gpui_kit::Div {
     let theme = cx.theme();
-    let row = &saved.row;
-    let (action, label) = match saved.link {
-        Link::Closed(_) => ("Connect", format!("Connect to {}", row.name)),
-        Link::Opening(_) => ("Cancel", format!("Cancel connecting to {}", row.name)),
-        Link::Open(_) => ("Disconnect", format!("Disconnect from {}", row.name)),
-    };
-    let line = h_flex()
+    h_flex()
         .h(px(54.))
         .gap(px(12.))
         .child(
@@ -1669,7 +1706,7 @@ fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoEle
         .child(
             v_flex()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(190.))
                 .child(
                     div()
                         .truncate()
@@ -1703,6 +1740,17 @@ fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoEle
                         .child(safeguard)
                 })),
         )
+}
+
+fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoElement {
+    let theme = cx.theme();
+    let row = &saved.row;
+    let (action, label) = match saved.link {
+        Link::Closed(_) => ("Connect", format!("Connect to {}", row.name)),
+        Link::Opening(_) => ("Cancel", format!("Cancel connecting to {}", row.name)),
+        Link::Open(_) => ("Disconnect", format!("Disconnect from {}", row.name)),
+    };
+    let line = cells(row, cx)
         .child(
             div()
                 .w(px(64.))

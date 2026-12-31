@@ -81,16 +81,17 @@ impl MqLens {
         let folder = self.folder.clone();
         let opened = cx.background_spawn(async move {
             let vault = folder.unlock(&password)?;
-            Ok::<_, String>((vault.profiles()?, vault.settings()))
+            Ok::<_, String>((vault.profiles()?, vault.server_accounts(), vault.settings()))
         });
         cx.spawn_in(window, async move |this, cx| {
             let opened = opened.await;
             this.update_in(cx, |this, window, cx| {
                 match opened {
-                    Ok((profiles, settings)) => {
+                    Ok((profiles, servers, settings)) => {
                         assistant::init(settings, cx);
-                        this.screen =
-                            Screen::Unlocked(cx.new(|cx| Workspace::new(profiles, window, cx)));
+                        this.screen = Screen::Unlocked(
+                            cx.new(|cx| Workspace::new(profiles, servers, window, cx)),
+                        );
                     }
                     Err(error) => {
                         if let Screen::Locked(gate) = &mut this.screen {

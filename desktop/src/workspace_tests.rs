@@ -12,12 +12,22 @@ use mongodb::bson::{Document, doc};
 use mqlens_core::mcp::Affects;
 use mqlens_core::oidc::mock_idp::MockIdp;
 use mqlens_core::oidc::test_support::{browse, oidc_mongod};
-use mqlens_core::profiles::ConnectionProfile;
+use mqlens_core::profiles::{ConnectionMode, ConnectionProfile};
+use mqlens_core::server::accounts::ServerAccount;
+use mqlens_core::server::fake::{Code, Env, PASSWORD};
 use mqlens_core::settings::AppSettings;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn open(cx: &mut TestAppContext, uris: &[&str]) -> AnyWindowHandle {
+    open_with(cx, uris, Vec::new())
+}
+
+fn open_with(
+    cx: &mut TestAppContext,
+    uris: &[&str],
+    servers: Vec<ServerAccount>,
+) -> AnyWindowHandle {
     // The driver works on real threads.
     cx.executor().allow_parking();
     cx.update(gpui_kit::init);
@@ -36,7 +46,7 @@ fn open(cx: &mut TestAppContext, uris: &[&str]) -> AnyWindowHandle {
     // Tall, since rows out of sight are not there to click, and tests that run
     // at the same time add databases.
     let window = cx.open_window(size(px(1200.), px(4000.)), |window, cx| {
-        let workspace = cx.new(|cx| Workspace::new(profiles, window, cx));
+        let workspace = cx.new(|cx| Workspace::new(profiles, Ok(servers), window, cx));
         Root::new(workspace, window, cx)
     });
     let window = window.into();
@@ -3894,4 +3904,155 @@ async fn a_question_goes_when_nobody_waits_for_it(cx: &mut TestAppContext) {
     wait_until_allowed(cx, window).await;
     click(cx, window, "allow-write").await;
     assert_eq!(waiting.await, Ok(true));
+}
+
+#[gpui_kit::test]
+async fn a_server_shows_what_it_shares_once_signed_in(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let env = engine::run(async { Ok(Env::new().await) }).await.unwrap();
+    let mut account = env.account.clone();
+    account
+        .connection_modes
+        .insert("c1".into(), ConnectionMode::ReadOnly);
+    let window = open_with(cx, &[], vec![account]);
+    let group = ("server", 0usize);
+    let host = env.account.url.strip_prefix("http://").unwrap().to_string();
+    assert_eq!(
+        label(cx, window, group).unwrap(),
+        format!("Acme, {host}, not signed in")
+    );
+
+    click(cx, window, ("server-sign-in", 0usize)).await;
+    wait_for(cx, window, "server-password").await;
+    let waits = look(cx, window, |window| {
+        window.find("submit-sign-in").disabled()
+    });
+    assert_eq!(waits, Some(true));
+    fill(cx, window, "server-password", "guess").await;
+    click(cx, window, "submit-sign-in").await;
+    wait_for(cx, window, "sign-in-error").await;
+    let error = label(cx, window, "sign-in-error").unwrap();
+    assert!(!error.contains("guess"), "{error}");
+    // Typed again from the start.
+    fill(cx, window, "server-password", PASSWORD).await;
+    press(cx, window, "enter");
+    wait_until_gone(cx, window, "server-password").await;
+    assert_eq!(
+        label(cx, window, group).unwrap(),
+        format!("Acme, {host}, signed in as ops@acme.test")
+    );
+    wait_for(cx, window, "shared/0/c1").await;
+    assert_eq!(
+        label(cx, window, "shared/0/c1").unwrap(),
+        "Orders, prod, Replica set, Read and write, Read-only"
+    );
+
+    click(cx, window, ("server-sign-out", 0usize)).await;
+    wait_for(cx, window, ("server-sign-in", 0usize)).await;
+    assert!(label(cx, window, "shared/0/c1").is_none());
+    let left = || env.fake.with(|fake| fake.live_families());
+    for _ in 0..100 {
+        if left() == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(left(), 0);
+}
+
+#[gpui_kit::test]
+async fn a_server_can_sign_in_through_the_browser(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let env = engine::run(async { Ok(Env::oidc().await) }).await.unwrap();
+    env.fake.with(|fake| {
+        fake.oidc_state = Some("issued".into());
+        fake.connections.clear();
+    });
+    let window = open_with(cx, &[], vec![env.account.clone()]);
+    let first = env.fake.with(|fake| fake.oidc_providers[0].name.clone());
+
+    click(cx, window, ("server-sign-in", 0usize)).await;
+    wait_for(cx, window, ("continue-with", 0usize)).await;
+    assert_eq!(
+        label(cx, window, ("continue-with", 0usize)).unwrap(),
+        format!("Continue with {first}")
+    );
+    // Given up on, which stops the wait for the browser.
+    click(cx, window, ("continue-with", 0usize)).await;
+    wait_for(cx, window, "browser-sign-in").await;
+    let page = env.fake.with(|fake| fake.oidc_authorization_url.clone());
+    assert_eq!(cx.opened_url().unwrap(), page);
+    click(cx, window, "cancel-sign-in").await;
+    wait_for(cx, window, ("continue-with", 0usize)).await;
+    let back = |env: &Env| {
+        let last = env.fake.with(|fake| fake.oidc_starts.last().cloned());
+        last.unwrap().redirect_uri
+    };
+    let old = back(&env);
+    let refused = engine::run(async move { Ok(reqwest::get(old).await.is_err()) });
+    assert!(refused.await.unwrap());
+
+    click(cx, window, ("continue-with", 0usize)).await;
+    wait_for(cx, window, "browser-sign-in").await;
+    cx.update(|cx| cx.open_url("about:blank"));
+    click(cx, window, "browser-again").await;
+    assert_eq!(cx.opened_url().unwrap(), page);
+    let answer = format!("{}?code=idp-code&state=issued", back(&env));
+    engine::run(async move {
+        reqwest::get(answer)
+            .await
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .unwrap();
+    wait_for(cx, window, ("server-sign-out", 0usize)).await;
+    assert!(label(cx, window, "browser-sign-in").is_none());
+    wait_for_label(cx, window, ("server-note", 0usize), "Nobody has shared").await;
+}
+
+#[gpui_kit::test]
+async fn a_server_that_stops_answering_says_so(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let env = engine::run(async { Ok(Env::new().await) }).await.unwrap();
+    let window = open_with(cx, &[], vec![env.account.clone()]);
+    click(cx, window, ("server-sign-in", 0usize)).await;
+    fill(cx, window, "server-password", PASSWORD).await;
+    press(cx, window, "enter");
+    wait_for(cx, window, "shared/0/c1").await;
+
+    // Its session was ended there, as an administrator can.
+    env.fake.forget_sessions();
+    env.fake.revoke_access_tokens();
+    click(cx, window, ("server-again", 0usize)).await;
+    wait_for(cx, window, ("server-error", 0usize)).await;
+    let error = label(cx, window, ("server-error", 0usize)).unwrap();
+    assert!(error.contains("Sign in again"), "{error}");
+    assert!(label(cx, window, "shared/0/c1").is_none());
+    wait_for(cx, window, ("server-sign-in", 0usize)).await;
+
+    // Signed in again, and out while the server is away.
+    click(cx, window, ("server-sign-in", 0usize)).await;
+    fill(cx, window, "server-password", PASSWORD).await;
+    press(cx, window, "enter");
+    wait_for(cx, window, "shared/0/c1").await;
+    assert!(label(cx, window, ("server-error", 0usize)).is_none());
+    env.fake
+        .with(|fake| fake.logout_failures = vec![Code::Unavailable; 9]);
+    click(cx, window, ("server-sign-out", 0usize)).await;
+    let away = "You are signed out here. The server did not answer";
+    wait_for_label(cx, window, ("server-error", 0usize), away).await;
+}
+
+#[gpui_kit::test]
+async fn closing_the_app_signs_out_of_servers(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let env = engine::run(async { Ok(Env::new().await) }).await.unwrap();
+    let window = open_with(cx, &[], vec![env.account.clone()]);
+    click(cx, window, ("server-sign-in", 0usize)).await;
+    fill(cx, window, "server-password", PASSWORD).await;
+    press(cx, window, "enter");
+    wait_for(cx, window, "shared/0/c1").await;
+    assert_eq!(env.fake.with(|fake| fake.live_families()), 1);
+    cx.quit();
+    assert_eq!(env.fake.with(|fake| fake.live_families()), 0);
 }

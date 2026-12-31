@@ -101,7 +101,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tonic::codegen::{http, Body, Bytes};
-use tonic::{Code, Request, Response, Status};
+pub use tonic::Code;
+use tonic::{Request, Response, Status};
 use tower::util::MapResponseLayer;
 
 pub const TENANT: &str = "acme";

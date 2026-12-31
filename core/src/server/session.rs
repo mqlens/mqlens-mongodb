@@ -23,6 +23,10 @@
 //! spent it, so a network blip does not sign anyone out. If the server did
 //! spend it, the next refresh is refused and the session ends then.
 
+use crate::oidc::{
+    require_browsable, wait_for_code, BrowserOpener, LoopbackListener, OidcError, OidcSession,
+    PkceVerifier,
+};
 use crate::server::accounts::{self, AuthMethod, ServerAccount};
 use crate::server::channel::{self, client};
 use crate::server::errors;
@@ -894,6 +898,60 @@ pub async fn list_oidc_providers(
         .await
         .map(|response| response.into_inner().providers)
         .map_err(|status| oidc_call_error(&status))
+}
+
+/// How long a sign-in waits for the browser: the deadline the driver gives a
+/// connection's human OIDC login.
+pub const BROWSER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// Sends the person to their identity provider with `open`, and waits for the
+/// code it sends back. The server does the code exchange, so all this holds is a
+/// code, a state and a verifier. Errors the UI can translate are locale keys, as
+/// human OIDC login's are.
+pub async fn browser_code(
+    account: &ServerAccount,
+    provider_id: &str,
+    login: &Arc<OidcSession>,
+    open: &BrowserOpener,
+    timeout: Duration,
+) -> Result<OidcCode, String> {
+    let locale = |error: OidcError| error.locale_key().to_string();
+    if account.auth != AuthMethod::Oidc {
+        return Err(SIGNS_IN_WITH_PASSWORD.to_string());
+    }
+    // `PortUnavailable`'s message is about the fixed port of a connection's login.
+    let listener = LoopbackListener::bind_callback()
+        .await
+        .map_err(|_| "MQLens could not open a local port to receive the sign-in.".to_string())?;
+    let verifier = PkceVerifier::generate();
+    let started = start_oidc_login(
+        account,
+        provider_id,
+        &listener.redirect_uri,
+        &verifier.challenge(),
+    )
+    .await?;
+    // A callback that carries no state compares equal to an empty one.
+    if started.state.is_empty() {
+        return Err(locale(OidcError::StateMismatch));
+    }
+    require_browsable(&started.authorization_url).map_err(locale)?;
+    listener.expect_state(&started.state);
+    login.set_authorization_url(started.authorization_url.clone());
+    if login.is_cancelled() {
+        return Err(locale(OidcError::Cancelled));
+    }
+    open(&started.authorization_url).map_err(locale)?;
+    let redirect_uri = listener.redirect_uri.clone();
+    let code = wait_for_code(listener, &started.state, login, timeout)
+        .await
+        .map_err(locale)?;
+    Ok(OidcCode {
+        code,
+        redirect_uri,
+        code_verifier: verifier.as_str().to_string(),
+        state: started.state,
+    })
 }
 
 /// Asks the server to start a sign-in through `provider_id`. Its answer holds

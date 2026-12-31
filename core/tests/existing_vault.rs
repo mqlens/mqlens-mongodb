@@ -80,3 +80,23 @@ fn the_folder_is_the_one_the_shipping_app_uses_unless_another_is_named() {
 
     assert_eq!(ConfigFolder::choose(Some("elsewhere".into())).unwrap().path(), Path::new("elsewhere"));
 }
+
+#[tokio::test]
+async fn server_accounts_come_without_the_other_app_s_session() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(fixture().join("vault.json"), dir.path().join("vault.json")).unwrap();
+    let folder = ConfigFolder::new(dir.path());
+    let vault = folder.unlock("fixture-password").unwrap();
+    assert_eq!(vault.server_accounts().unwrap().len(), 0);
+
+    let meta = mqlens_core::profiles::read_vault_meta(&dir.path().join("vault.json")).unwrap().unwrap();
+    let key = mqlens_core::profiles::unlock_key(&meta, "fixture-password").unwrap();
+    let account = serde_json::json!([{
+        "id": "a", "name": "Acme", "url": "https://mqlens.example.com", "tenant": "acme",
+        "email": "ops@acme.test", "refreshToken": "theirs",
+    }]);
+    let sealed = mqlens_core::vault::encrypt(&key, account.to_string().as_bytes()).unwrap();
+    std::fs::write(dir.path().join("server_accounts.json.enc"), sealed).unwrap();
+    let accounts = vault.server_accounts().unwrap();
+    assert_eq!((accounts[0].name.as_str(), &accounts[0].refresh_token), ("Acme", &None));
+}

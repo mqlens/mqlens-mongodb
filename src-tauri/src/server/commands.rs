@@ -3,10 +3,7 @@
 //! Each takes the accounts file path explicitly, like the other `_impl`s, so
 //! tests run against a temporary file with no `AppHandle`.
 
-use crate::oidc::{
-    require_browsable, wait_for_code, BrowserOpener, LoopbackListener, OidcError, OidcSession,
-    PkceVerifier,
-};
+use crate::oidc::{BrowserOpener, OidcSession};
 use crate::oidc_login::register_login;
 use crate::server::accounts::{
     self, AuthMethod, ServerAccount, ServerAccountInput, ServerAccountView,
@@ -17,7 +14,7 @@ use crate::server::pb::mqlens::v1::capability_service_client::CapabilityServiceC
 use crate::server::pb::mqlens::v1::connection_service_client::ConnectionServiceClient;
 use crate::server::pb::mqlens::v1::metadata_service_client::MetadataServiceClient;
 use crate::server::pb::mqlens::v1::{
-    GetCapabilitiesRequest, ListConnectionsRequest, MongoVersionRequest, OidcCode,
+    GetCapabilitiesRequest, ListConnectionsRequest, MongoVersionRequest,
 };
 use crate::server::remote::RemoteConn;
 use crate::server::session::{self, blocking, AccountSession, FileTokenStore, TokenStore};
@@ -32,9 +29,7 @@ use zeroize::Zeroizing;
 /// How long a vault reset waits for its sessions to end on their servers.
 const RESET_SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long a sign-in waits for the browser: the deadline the driver gives a
-/// connection's human OIDC login.
-pub(crate) const OIDC_SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub(crate) use session::BROWSER_TIMEOUT as OIDC_SIGN_IN_TIMEOUT;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -281,41 +276,14 @@ pub(crate) async fn oidc_sign_in_impl(
     open: &BrowserOpener,
     timeout: Duration,
 ) -> Result<ServerAccountView, String> {
-    let locale = |error: OidcError| error.locale_key().to_string();
     let account = accounts::find(path, &state.require_key()?, account_id)?;
+    // Before the login is registered, so none is left to cancel.
     if account.auth != AuthMethod::Oidc {
         return Err(session::SIGNS_IN_WITH_PASSWORD.to_string());
     }
     let login = OidcSession::new(Arc::new(|_| {}));
     let _registration = register_login(&state.oidc_sessions, login_id, login.clone())?;
-    // `PortUnavailable`'s message is about the fixed port of a connection's login.
-    let listener = LoopbackListener::bind_callback()
-        .await
-        .map_err(|_| "MQLens could not open a local port to receive the sign-in.".to_string())?;
-    let verifier = PkceVerifier::generate();
-    let started = session::start_oidc_login(
-        &account,
-        provider_id,
-        &listener.redirect_uri,
-        &verifier.challenge(),
-    )
-    .await?;
-    // A callback that carries no state compares equal to an empty one.
-    if started.state.is_empty() {
-        return Err(locale(OidcError::StateMismatch));
-    }
-    require_browsable(&started.authorization_url).map_err(locale)?;
-    listener.expect_state(&started.state);
-    login.set_authorization_url(started.authorization_url.clone());
-    if login.is_cancelled() {
-        return Err(locale(OidcError::Cancelled));
-    }
-    open(&started.authorization_url).map_err(locale)?;
-    let redirect_uri = listener.redirect_uri.clone();
-    let code = wait_for_code(listener, &started.state, &login, timeout)
-        .await
-        .map(Zeroizing::new)
-        .map_err(locale)?;
+    let code = session::browser_code(&account, provider_id, &login, open, timeout).await?;
 
     // Only now: nothing may wait on a person at a browser, and the vault
     // lock and reset wait on this. `account` is as it was when the sign-in
@@ -325,12 +293,7 @@ pub(crate) async fn oidc_sign_in_impl(
     let _vault_lock =
         blocking(move || crate::connections::lock_vault_for_write(&meta_path)).await?;
     state.require_key()?;
-    let credentials = session::Credentials::OidcCode(OidcCode {
-        code: code.to_string(),
-        redirect_uri,
-        code_verifier: verifier.as_str().to_string(),
-        state: started.state,
-    });
+    let credentials = session::Credentials::OidcCode(code);
     commit_sign_in(state, path, &account, credentials).await
 }
 
@@ -674,6 +637,7 @@ async fn current_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oidc::OidcError;
     use crate::oidc_login::{cancel_oidc_login_impl, reopen_oidc_login_impl};
     use crate::server::fake::{
         file_store, write_vault_meta, Env, EMAIL, KEY, OIDC_EMAIL, PASSWORD, TENANT,
