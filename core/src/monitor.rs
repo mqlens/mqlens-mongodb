@@ -162,7 +162,7 @@ fn failed(what: &str, error: Error) -> String {
     }
 }
 
-fn number(document: &Document, name: &str) -> f64 {
+pub(crate) fn number(document: &Document, name: &str) -> f64 {
     match document.get(name) {
         Some(Bson::Int32(number)) => f64::from(*number),
         Some(Bson::Int64(number)) => *number as f64,

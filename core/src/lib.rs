@@ -8,6 +8,7 @@
 compile_error!("the test-support feature must never be in a release build");
 
 pub mod browse;
+pub mod collections;
 pub mod complete;
 pub mod connect;
 pub mod connection_test;

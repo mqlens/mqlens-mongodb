@@ -13,7 +13,7 @@ const MOST: usize = 1000;
 const SAMPLE: usize = 20;
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Pipeline(Vec<Document>);
+pub struct Pipeline(pub(crate) Vec<Document>);
 
 /// Where a pipeline writes, as far as it can be told.
 #[derive(Clone, Debug, PartialEq)]
