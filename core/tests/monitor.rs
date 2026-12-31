@@ -163,6 +163,8 @@ async fn slow_operations_are_collected_by_shape() {
     orders.update_one(doc! { "_id": 4 }, doc! { "$set": { "total": 1 } }).await.unwrap();
     let stages = [doc! { "$match": { "total": 1 } }, doc! { "$group": { "_id": "$tags" } }];
     orders.aggregate(stages).await.unwrap().advance().await.unwrap();
+    // Looking is not counted.
+    connection.profiled(&name).await.unwrap();
     connection.set_profiling(&name, 0, before.slow).await.unwrap();
 
     let shapes = connection.profiled(&name).await.unwrap();
@@ -176,8 +178,6 @@ async fn slow_operations_are_collected_by_shape() {
     assert_eq!(found("Get more", "{ total: { $gte: ? } }").count, 1);
     assert_eq!(found("Update", "{ _id: ? }").count, 1);
     found("Aggregate", "{ $match: { total: ? } }, { $group: { _id: ? } }");
-    // Looking is not counted.
-    connection.profiled(&name).await.unwrap();
     assert!(shapes.iter().all(|shape| shape.collection != "system.profile"));
     assert!(shapes.is_sorted_by(|a, b| a.total >= b.total));
     db.drop().await.unwrap();
