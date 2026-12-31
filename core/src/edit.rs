@@ -1,5 +1,6 @@
 //! Changing one document at a time.
 
+use crate::compare::in_order_of;
 use crate::connect::{refusal, Connection, Find};
 use crate::profiles::{ConnectionMode, CONFIRM_MSG, READ_ONLY_MSG};
 use crate::query_text::{parse, parse_list, to_text};
@@ -45,6 +46,12 @@ impl Opened {
     pub fn id_text(&self) -> String {
         let text = to_text(&doc! { "_id": self.id.clone() });
         text[1..text.len() - 1].trim().to_string()
+    }
+
+    /// Its text with the fields in the order that `other` has them.
+    pub fn text_beside(&self, other: &Opened) -> String {
+        let ordered = in_order_of(&other.document.clone().into(), self.document.clone().into());
+        ordered.as_document().map(to_text).unwrap_or_default()
     }
 }
 

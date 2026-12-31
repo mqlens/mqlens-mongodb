@@ -238,7 +238,7 @@ fn changed(source: &Document, target: &Document, ignore: &[String], under: &str,
 }
 
 /// Gives the fields the order they have in `like`, and the others after them.
-fn in_order_of(like: &Bson, value: Bson) -> Bson {
+pub(crate) fn in_order_of(like: &Bson, value: Bson) -> Bson {
     match (like, value) {
         (Bson::Document(like), Bson::Document(mut value)) => {
             let mut ordered = Document::new();

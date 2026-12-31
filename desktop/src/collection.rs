@@ -1,6 +1,7 @@
 //! One collection: a query, and a page of the documents it finds.
 
 use crate::completion::{Completion, Known};
+use crate::diff::{self, Compared};
 use crate::document::{DocumentEvent, DocumentView, Place, unless_unsaved};
 use crate::document_tree::OpenDocument;
 use crate::engine;
@@ -35,7 +36,9 @@ use mqlens_core::connect::Find;
 use mqlens_core::edit::Opened;
 use mqlens_core::export::Source;
 use mqlens_core::query_text::leaves_out_g;
+use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub struct CollectionView {
     place: Place,
@@ -63,6 +66,8 @@ pub struct CollectionView {
     schema: Option<Entity<SchemaView>>,
     /// On show instead of all else.
     export: Option<Entity<ExportView>>,
+    /// On show instead of all else.
+    compared: Option<Entity<Compared>>,
     import: Option<Entity<ImportView>>,
     /// Kept, with what is typed in it, once opened.
     pipeline: Option<Entity<PipelineView>>,
@@ -172,6 +177,7 @@ impl CollectionView {
             indexes: None,
             schema: None,
             export: None,
+            compared: None,
             import: None,
             pipeline: None,
             aggregating: false,
@@ -429,23 +435,30 @@ impl CollectionView {
     }
 
     fn open_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.results.read(cx).documents().get(row).cloned() else {
+            return;
+        };
+        let (place, query) = (self.place.clone(), self.query.clone());
+        let open = async move {
+            let (database, collection) = (&place.database, &place.collection);
+            let connection = &place.connection;
+            connection
+                .open_document(database, collection, &query, &row)
+                .await
+        };
+        if let Some(Beside::Document(document)) = &self.beside
+            && let Some(first) = document.read(cx).compared(cx)
+        {
+            return self.compare(document.clone(), first, open, cx);
+        }
         let unsaved = self.is_beside_unsaved(cx);
+        // Dropped if the question is answered with no.
+        let open = Cell::new(Some(open));
         unless_unsaved(self, unsaved, window, cx, move |this, window, cx| {
-            let Some(row) = this.results.read(cx).documents().get(row) else {
+            let Some(open) = open.take() else {
                 return;
             };
-            let (place, query, row) = (this.place.clone(), this.query.clone(), row.clone());
-            let opened = engine::run(async move {
-                let Place {
-                    connection,
-                    database,
-                    collection,
-                    ..
-                } = &place;
-                connection
-                    .open_document(database, collection, &query, &row)
-                    .await
-            });
+            let opened = engine::run(open);
             this._opening = cx.spawn_in(window, async move |this, cx| {
                 let opened = opened.await;
                 this.update_in(cx, |this, window, cx| match opened {
@@ -458,6 +471,43 @@ impl CollectionView {
                 })
                 .ok();
             });
+        });
+    }
+
+    /// Shows the document that `open` reads beside the first one, which stays
+    /// open with what is typed in it.
+    fn compare(
+        &mut self,
+        document: Entity<DocumentView>,
+        (name, first): (SharedString, Arc<Opened>),
+        open: impl Future<Output = Result<Opened, String>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let read = engine::run(async move {
+            let other = open.await?;
+            let file = diff::between(&first.text, &other.text_beside(&first));
+            Ok::<_, String>((other.id_text(), file))
+        });
+        self.error = None;
+        self._opening = cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| {
+                document.update(cx, |document, cx| document.end_compare(cx));
+                match read {
+                    Ok((other, file)) => {
+                        let compared = cx.new(|cx| Compared::new([name, other.into()], file, cx));
+                        cx.subscribe(&compared, |this, _, _: &diff::Closed, cx| {
+                            this.compared = None;
+                            cx.notify();
+                        })
+                        .detach();
+                        this.compared = Some(compared);
+                    }
+                    Err(error) => this.error = Some(error.into()),
+                }
+                cx.notify();
+            })
+            .ok();
         });
     }
 
@@ -823,6 +873,9 @@ impl Render for CollectionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(export) = &self.export {
             return export.clone().into_any_element();
+        }
+        if let Some(compared) = &self.compared {
+            return compared.clone().into_any_element();
         }
         if let Some(import) = &self.import {
             return import.clone().into_any_element();

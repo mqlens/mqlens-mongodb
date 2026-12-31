@@ -12,7 +12,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    diff::{Diff, DiffHunkSeparator, DiffState},
+    diff::DiffState,
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -339,11 +339,7 @@ impl CompareView {
             };
             let (before, after) = (target.unwrap_or_default(), source.unwrap_or_default());
             let file = diff::between(&before, &after);
-            let lines = match diff::differing(&file) {
-                0 => "no line differs".into(),
-                1 => "1 line differs".into(),
-                count => format!("{count} lines differ"),
-            };
+            let lines = diff::differing(&file);
             Ok((format!("{name}, {what}, {lines}"), file))
         });
         self._opening = cx.spawn(async move |this, cx| {
@@ -760,7 +756,6 @@ impl CompareView {
             }),
         );
         let find = Input::new(&self.find).id("compare-find").small();
-        let muted = cx.theme().muted_foreground;
         v_flex()
             .flex_1()
             .min_w_0()
@@ -798,8 +793,6 @@ impl CompareView {
             .when(self.selected.is_some(), |part| {
                 let name = self.beside.as_ref().map(|(name, _)| name.clone());
                 let state = self.beside.as_ref().map(|(_, state)| state);
-                let heads = ["Target", "Source"];
-                let heads = heads.map(|head| div().flex_1().px(px(12.)).py(px(6.)).child(head));
                 part.child(
                     v_flex()
                         .id("compare-documents")
@@ -810,16 +803,8 @@ impl CompareView {
                         .min_h_0()
                         .border_t_1()
                         .border_color(cx.theme().border)
-                        .child(h_flex().flex_none().text_color(muted).children(heads))
                         .children(state.map(|state| {
-                            div().flex_1().min_h_0().child(
-                                Diff::new(state)
-                                    .header_visible(false)
-                                    .soft_wrap(true)
-                                    .hunk_separator(DiffHunkSeparator::None)
-                                    .border_0()
-                                    .size_full(),
-                            )
+                            diff::sides(state, ["Target".into(), "Source".into()], cx)
                         })),
                 )
             })

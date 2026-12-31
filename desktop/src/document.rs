@@ -7,7 +7,7 @@ use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Editor, EditorState, InputEvent},
@@ -15,7 +15,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, EventEmitter, IntoElement, SharedString, Subscription, Task, Window, div, px,
+    App, Context, EventEmitter, IntoElement, Role, SharedString, Subscription, Task, Window, div,
+    px,
 };
 use gpui_kit::{Entity, relative};
 use mqlens_core::complete;
@@ -50,6 +51,8 @@ pub struct DocumentView {
     before: SharedString,
     error: Option<SharedString>,
     writing: Option<Task<()>>,
+    /// Whether the next one opened is to be compared with this one.
+    comparing: bool,
     _enter: Subscription,
 }
 
@@ -103,12 +106,30 @@ impl DocumentView {
             before,
             error: None,
             writing: None,
+            comparing: false,
             _enter: enter,
         }
     }
 
     pub fn is_changed(&self, cx: &App) -> bool {
         self.writing.is_some() || self.editor.read(cx).value() != self.before
+    }
+
+    /// The stored document and its name, if the next one opened is to be
+    /// compared with it.
+    pub fn compared(&self, cx: &App) -> Option<(SharedString, Arc<Opened>)> {
+        let opened = self.opened.clone().filter(|_| self.comparing)?;
+        let stored = if self.is_changed(cx) {
+            " as stored"
+        } else {
+            ""
+        };
+        Some((format!("{}{stored}", opened.id_text()).into(), opened))
+    }
+
+    pub fn end_compare(&mut self, cx: &mut Context<Self>) {
+        self.comparing = false;
+        cx.notify();
     }
 
     fn can_edit(&self) -> bool {
@@ -244,21 +265,57 @@ impl Render for DocumentView {
         panel(cx)
             .size_full()
             .child(
-                bar(cx).justify_between().child(title(heading)).child(
-                    Button::new("close-document")
-                        .ghost()
-                        .small()
-                        .icon(IconName::X)
-                        .accessibility_label("Close document")
-                        .tooltip("Close document")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let unsaved = this.is_changed(cx);
-                            unless_unsaved(this, unsaved, window, cx, |_, _, cx| {
-                                cx.emit(DocumentEvent::Closed)
-                            });
-                        })),
-                ),
+                bar(cx)
+                    .gap(px(4.))
+                    .child(title(heading))
+                    .child(div().flex_1())
+                    .when(self.opened.is_some(), |this| {
+                        this.child(
+                            Button::new("compare-document")
+                                .ghost()
+                                .small()
+                                .icon(IconName::GitCompareArrows)
+                                .accessibility_label("Compare with another document")
+                                .tooltip("Compare with another document")
+                                .selected(self.comparing)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.comparing = !this.comparing;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("close-document")
+                            .ghost()
+                            .small()
+                            .icon(IconName::X)
+                            .accessibility_label("Close document")
+                            .tooltip("Close document")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let unsaved = this.is_changed(cx);
+                                unless_unsaved(this, unsaved, window, cx, |_, _, cx| {
+                                    cx.emit(DocumentEvent::Closed)
+                                });
+                            })),
+                    ),
             )
+            .when(self.comparing, |this| {
+                let hint = "Open the document to compare this one with.";
+                this.child(
+                    div()
+                        .id("compare-hint")
+                        .role(Role::Status)
+                        .aria_label(hint)
+                        .test_support()
+                        .flex_none()
+                        .px(px(16.))
+                        .py(px(8.))
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .text_color(cx.theme().primary)
+                        .child(hint),
+                )
+            })
             .child(
                 div()
                     .id("document")

@@ -2714,3 +2714,82 @@ async fn collections_can_be_compared_and_synced(cx: &mut TestAppContext) {
 
     runtime.block_on(async { db.drop().await }).unwrap();
 }
+
+#[gpui_kit::test]
+async fn two_documents_can_be_compared(cx: &mut TestAppContext) {
+    let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
+        return;
+    };
+    let name = format!("mqlens_desktop_two_{}", std::process::id());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let db = mongodb::Client::with_uri_str(&uri)
+            .await
+            .unwrap()
+            .database(&name);
+        let people = [
+            doc! { "_id": 1, "name": "Ada", "city": "Oslo" },
+            // The same but for its _id, in another order.
+            doc! { "_id": 2, "city": "Oslo", "name": "Ada" },
+            doc! { "_id": 3, "name": "Bo", "city": "Oslo", "age": 40 },
+        ];
+        db.collection("people").insert_many(people).await.unwrap();
+        db
+    });
+    let window = open(cx, &[&uri]);
+    click(cx, window, ("connect", 0usize)).await;
+    let database = format!("0/{name}");
+    click(cx, window, database.clone()).await;
+    click(cx, window, format!("{database}/Collections/people")).await;
+    wait_for_summary(cx, window, "Showing 1 to 3 of 3").await;
+
+    // A new document is nowhere yet to be compared.
+    click(cx, window, "insert").await;
+    wait_for(cx, window, "document").await;
+    assert!(look(cx, window, |window| window
+        .try_find("compare-document")
+        .is_none()));
+    click(cx, window, "close-document").await;
+
+    let ada = "{\n  _id: 1,\n  name: \"Ada\",\n  city: \"Oslo\"\n}";
+    click(cx, window, ("row", 0usize)).await;
+    wait_for_document(cx, window, Some(ada)).await;
+    click(cx, window, "compare-document").await;
+    let hint = "Open the document to compare this one with.";
+    assert_eq!(label(cx, window, "compare-hint").as_deref(), Some(hint));
+    // It can be called off.
+    click(cx, window, "compare-document").await;
+    assert_eq!(label(cx, window, "compare-hint"), None);
+
+    // What is typed stays, and what is stored is compared.
+    write_document(cx, window, "{ _id: 1 }");
+    click(cx, window, "compare-document").await;
+    click(cx, window, ("row", 1usize)).await;
+    let same_but_id = "_id: 1 as stored, _id: 2, 1 line differs";
+    wait_for_label(cx, window, "compared", same_but_id).await;
+    click(cx, window, "compared-inline").await;
+    click(cx, window, "compared-next").await;
+    click(cx, window, "compared-previous").await;
+    click(cx, window, "close-compared").await;
+    wait_for_document(cx, window, Some("{ _id: 1 }")).await;
+    assert_eq!(label(cx, window, "compare-hint"), None);
+
+    // The next row opens as ever.
+    click(cx, window, ("row", 2usize)).await;
+    click(cx, window, "ok").await;
+    let bo = "{\n  _id: 3,\n  name: \"Bo\",\n  city: \"Oslo\",\n  age: 40\n}";
+    wait_for_document(cx, window, Some(bo)).await;
+    click(cx, window, "compare-document").await;
+    click(cx, window, ("row", 2usize)).await;
+    wait_for_label(cx, window, "compared", "_id: 3, _id: 3, no line differs").await;
+    click(cx, window, "close-compared").await;
+
+    // One that is gone by then leaves this one open.
+    let people = db.collection::<Document>("people");
+    runtime.block_on(async { people.delete_one(doc! { "_id": 1 }).await.unwrap() });
+    click(cx, window, "compare-document").await;
+    click(cx, window, ("row", 0usize)).await;
+    wait_for_label(cx, window, "documents-error", "This document was deleted.").await;
+    wait_for_document(cx, window, Some(bo)).await;
+    runtime.block_on(async { db.drop().await.unwrap() });
+}
