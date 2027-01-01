@@ -1,0 +1,16 @@
+{
+  "MQLens 1.5 preview": "MQLens 1.5 预览版",
+  "MQLens could not open the vault: {error}": "MQLens 无法打开密钥库：{error}",
+  "MQLens could not read the vault": "MQLens 无法读取密钥库",
+  "Master password": "主密码",
+  "No MQLens vault on this computer yet": "此电脑上还没有 MQLens 密钥库",
+  "No vault": "没有密钥库",
+  "Opening the vault": "正在打开密钥库",
+  "Set up MQLens with the current app first. This preview opens the vault that app creates.": "请先使用当前版本的应用设置 MQLens。此预览版会打开该应用创建的密钥库。",
+  "That password did not open the vault.": "此密码无法打开密钥库。",
+  "Unlock": "解锁",
+  "Unlock MQLens": "解锁 MQLens",
+  "Vault locked": "密钥库已锁定",
+  "Vault unlocked": "密钥库已解锁",
+  "Your connections are encrypted on this computer.": "你的连接在此电脑上已加密保存。"
+}

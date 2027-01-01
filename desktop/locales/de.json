@@ -1,0 +1,16 @@
+{
+  "MQLens 1.5 preview": "MQLens 1.5 Vorschau",
+  "MQLens could not open the vault: {error}": "MQLens konnte den Tresor nicht öffnen: {error}",
+  "MQLens could not read the vault": "MQLens konnte den Tresor nicht lesen",
+  "Master password": "Master-Passwort",
+  "No MQLens vault on this computer yet": "Auf diesem Computer gibt es noch keinen MQLens-Tresor",
+  "No vault": "Kein Tresor",
+  "Opening the vault": "Tresor wird geöffnet",
+  "Set up MQLens with the current app first. This preview opens the vault that app creates.": "Richte MQLens zuerst mit der aktuellen App ein. Diese Vorschau öffnet den Tresor, den sie anlegt.",
+  "That password did not open the vault.": "Dieses Passwort hat den Tresor nicht geöffnet.",
+  "Unlock": "Entsperren",
+  "Unlock MQLens": "MQLens entsperren",
+  "Vault locked": "Tresor gesperrt",
+  "Vault unlocked": "Tresor entsperrt",
+  "Your connections are encrypted on this computer.": "Deine Verbindungen sind auf diesem Computer verschlüsselt."
+}

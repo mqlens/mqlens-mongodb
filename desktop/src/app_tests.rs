@@ -169,9 +169,9 @@ async fn unreadable_servers_do_not_lock_the_vault(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-#[gpui_kit::test]
-async fn the_theme_chosen_in_todays_app_is_used(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("mqlens-theme-{}", std::process::id()));
+/// The existing user with these settings. The folder is the caller's to remove.
+fn with_settings(name: &str, settings: &[u8]) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("mqlens-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let from = existing_user();
     for file in ["vault.json", "connections.json.enc"] {
@@ -179,10 +179,30 @@ async fn the_theme_chosen_in_todays_app_is_used(cx: &mut TestAppContext) {
     }
     let meta = mqlens_core::profiles::read_vault_meta(&dir.join("vault.json"));
     let key = mqlens_core::profiles::unlock_key(&meta.unwrap().unwrap(), "fixture-password");
-    let settings = br#"{"appearance": {"mode": "dark"}}"#;
     let sealed = mqlens_core::vault::encrypt(&key.unwrap(), settings).unwrap();
     std::fs::write(dir.join("settings.json.enc"), sealed).unwrap();
+    dir
+}
 
+#[gpui_kit::test]
+async fn the_language_chosen_in_todays_app_is_used(cx: &mut TestAppContext) {
+    for (locale, status) in [("de", "Tresor entsperrt"), ("zh-Hans", "密钥库已解锁")] {
+        let dir = with_settings(locale, format!(r#"{{"locale": "{locale}"}}"#).as_bytes());
+        let window = open(cx, ConfigFolder::new(&dir));
+        type_password(cx, window, "fixture-password");
+        wait_for(cx, window, "connections").await;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("status").label().unwrap(), status);
+        })
+        .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[gpui_kit::test]
+async fn the_theme_chosen_in_todays_app_is_used(cx: &mut TestAppContext) {
+    let dir = with_settings("theme", br#"{"appearance": {"mode": "dark"}}"#);
     let window = open(cx, ConfigFolder::new(&dir));
     // Until the vault opens, only the computer's own setting is known.
     cx.run_until_parked();

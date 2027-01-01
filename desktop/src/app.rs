@@ -1,6 +1,7 @@
 //! The main window: the vault gate, then the saved connections.
 
 use crate::assistant;
+use crate::language::{self, t, tf};
 use crate::theme::{self, danger_text};
 use crate::workspace::Workspace;
 use gpui_kit::TestSupportExt as _;
@@ -49,14 +50,15 @@ struct Gate {
 impl MqLens {
     pub fn new(folder: ConfigFolder, window: &mut Window, cx: &mut Context<Self>) -> Self {
         theme::follow("", window, cx);
+        language::follow("");
         let screen = match folder.status() {
             Ok(VaultStatus::Uninitialized) => Screen::NoVault {
-                title: "No MQLens vault on this computer yet".into(),
-                detail: "Set up MQLens with the current app first. This preview opens the vault that app creates.".into(),
+                title: t("No MQLens vault on this computer yet").into(),
+                detail: t("Set up MQLens with the current app first. This preview opens the vault that app creates.").into(),
             },
             Ok(_) => Screen::Locked(Gate::new(window, cx)),
             Err(error) => Screen::NoVault {
-                title: "MQLens could not read the vault".into(),
+                title: t("MQLens could not read the vault").into(),
                 detail: format!("{} ({error})", folder.path().display()).into(),
             },
         };
@@ -101,6 +103,7 @@ impl MqLens {
                         if let Ok(settings) = &settings {
                             this.theme = settings.appearance.mode.clone();
                             theme::follow(&this.theme, window, cx);
+                            language::follow(&settings.locale);
                         }
                         assistant::init(settings, cx);
                         this.screen = Screen::Unlocked(
@@ -144,8 +147,8 @@ impl MqLens {
     fn render_gate(&self, gate: &Gate, cx: &Context<Self>) -> AnyElement {
         self.panel(cx)
             .child(heading(
-                "Unlock MQLens".into(),
-                "Your connections are encrypted on this computer.".into(),
+                t("Unlock MQLens").into(),
+                t("Your connections are encrypted on this computer.").into(),
                 cx,
             ))
             .child(
@@ -154,12 +157,12 @@ impl MqLens {
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("Master password"),
+                            .child(t("Master password")),
                     )
                     .child(
                         Input::new(&gate.password)
                             .id("master-password")
-                            .aria_label("Master password")
+                            .aria_label(t("Master password"))
                             .mask_toggle()
                             .disabled(gate.opening)
                             .large(),
@@ -181,9 +184,9 @@ impl MqLens {
                     .w_full()
                     .h(px(36.))
                     .label(if gate.opening {
-                        "Opening the vault"
+                        t("Opening the vault")
                     } else {
-                        "Unlock"
+                        t("Unlock")
                     })
                     .loading(gate.opening)
                     .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx))),
@@ -212,9 +215,13 @@ impl Gate {
     fn refuse(&mut self, error: String, window: &mut Window, cx: &mut Context<MqLens>) {
         self.opening = false;
         self.error = Some(if error == "incorrect master password" {
-            "That password did not open the vault.".into()
+            t("That password did not open the vault.").into()
         } else {
-            format!("MQLens could not open the vault: {error}").into()
+            tf(
+                "MQLens could not open the vault: {error}",
+                &[("error", &error)],
+            )
+            .into()
         });
         self.password.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -240,10 +247,12 @@ impl Render for MqLens {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (content, status) = match &self.screen {
             Screen::NoVault { title, detail } => {
-                (self.render_no_vault(title, detail, cx), "No vault")
+                (self.render_no_vault(title, detail, cx), t("No vault"))
             }
-            Screen::Locked(gate) => (self.render_gate(gate, cx), "Vault locked"),
-            Screen::Unlocked(workspace) => (workspace.clone().into_any_element(), "Vault unlocked"),
+            Screen::Locked(gate) => (self.render_gate(gate, cx), t("Vault locked")),
+            Screen::Unlocked(workspace) => {
+                (workspace.clone().into_any_element(), t("Vault unlocked"))
+            }
         };
         v_flex()
             .size_full()
@@ -280,8 +289,15 @@ impl Render for MqLens {
                     .justify_between()
                     .text_size(px(11.5))
                     .text_color(cx.theme().muted_foreground)
-                    .child(status)
-                    .child("MQLens 1.5 preview"),
+                    .child(
+                        div()
+                            .id("status")
+                            .role(Role::Status)
+                            .aria_label(status)
+                            .test_support()
+                            .child(status),
+                    )
+                    .child(t("MQLens 1.5 preview")),
             )
     }
 }
