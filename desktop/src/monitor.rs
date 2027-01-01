@@ -5,7 +5,7 @@ use crate::engine;
 use crate::highlight;
 use crate::indexes::bytes;
 use crate::language::{known, t, tf};
-use crate::workspace::{alert, bar, panel, title};
+use crate::workspace::{alert, bar, both, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -502,9 +502,9 @@ impl MonitorView {
                     };
                     match all {
                         true => found,
-                        false => format!(
-                            "{found}. {}",
-                            t("Only your own can be seen without the clusterMonitor role")
+                        false => both(
+                            &found,
+                            t("Only your own can be seen without the clusterMonitor role"),
                         ),
                     }
                 }

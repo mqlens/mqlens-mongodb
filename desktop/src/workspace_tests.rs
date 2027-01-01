@@ -1,4 +1,4 @@
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, both};
 use crate::{agents, assistant, engine};
 use gpui_kit::ClipboardItem;
 use gpui_kit::test::{
@@ -5120,4 +5120,11 @@ async fn a_server_tells_how_it_is(cx: &mut TestAppContext) {
     }
     std::fs::remove_file(&file).unwrap();
     wait_for_label(cx, window, "told-state", "License, Licensed").await;
+}
+
+#[test]
+fn two_sentences_are_joined_as_the_language_does() {
+    assert_eq!(both("Stopped", "1 change"), "Stopped. 1 change");
+    crate::language::follow("zh-Hans");
+    assert_eq!(both("已停止", "1 处更改"), "已停止。1 处更改");
 }

@@ -2,9 +2,9 @@
 
 use crate::document::Place;
 use crate::engine;
-use crate::language::{t, tf};
+use crate::language::{known, t, tf};
 use crate::tasks::{State, Tasks, documents};
-use crate::workspace::{alert, bar, panel, title};
+use crate::workspace::{alert, bar, both, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -272,7 +272,7 @@ impl CopyView {
             names: self.names(cx),
             there: THERE[self.existing],
             indexes: self.indexes,
-            filter: filter.map_err(|error| format!("{}. {error}", t("Only documents matching")))?,
+            filter: filter.map_err(|error| both(t("Only documents matching"), &known(&error)))?,
         })
     }
 

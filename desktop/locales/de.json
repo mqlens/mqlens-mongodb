@@ -1027,6 +1027,7 @@
   "{email} can sign in with {name}.": "{email} kann sich mit {name} anmelden.",
   "{first} and {last}": "{first} und {last}",
   "{first} to {second}": "{first} zu {second}",
+  "{first}. {second}": "{first}. {second}",
   "{name} (this one)": "{name} (dieser)",
   "{name} (time series)": "{name} (Zeitreihe)",
   "{name} (view)": "{name} (View)",

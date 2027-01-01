@@ -3,7 +3,7 @@
 use crate::engine;
 use crate::highlight;
 use crate::language::{known, t, tf};
-use crate::workspace::{alert, bar, panel, title};
+use crate::workspace::{alert, bar, both, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -361,15 +361,15 @@ impl WatchView {
         };
         let changes = self.table.read(cx).delegate();
         match changes.rows.len() {
-            0 => format!("{state}. {}", t("No changes yet")),
-            1 => format!("{state}. {}", t("1 change")),
+            0 => both(state, t("No changes yet")),
+            1 => both(state, t("1 change")),
             count => {
                 let count = [("count", &*count.to_string())];
                 let changes = match changes.more {
                     true => tf("The latest {count} changes", &count),
                     false => tf("{count} changes", &count),
                 };
-                format!("{state}. {changes}")
+                both(state, &changes)
             }
         }
         .into()

@@ -1735,6 +1735,11 @@ pub fn title(text: impl Into<SharedString>) -> impl IntoElement {
         .child(text.into())
 }
 
+/// Two sentences, the first without its full stop.
+pub fn both(first: &str, second: &str) -> String {
+    tf("{first}. {second}", &[("first", first), ("second", second)])
+}
+
 pub fn alert(id: impl Into<gpui_kit::ElementId>, error: &SharedString) -> impl IntoElement {
     Alert(id.into(), error.clone())
 }

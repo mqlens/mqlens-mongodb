@@ -6,7 +6,7 @@ use crate::document::Place;
 use crate::engine;
 use crate::language::{known, t, tf};
 use crate::tasks::{State, Tasks, documents};
-use crate::workspace::{alert, bar, panel, title};
+use crate::workspace::{alert, bar, both, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -249,11 +249,7 @@ impl CompareView {
                 filter,
                 ignore: ignore.split(',').map(str::to_string).collect(),
             }),
-            Err(error) => Err(format!(
-                "{}. {}",
-                t("Only documents matching"),
-                known(&error)
-            )),
+            Err(error) => Err(both(t("Only documents matching"), &known(&error))),
         })
     }
 
@@ -600,7 +596,7 @@ impl CompareView {
             return match state {
                 State::Failed(error) => Err(error.clone()),
                 State::Running(_) => Ok(status),
-                _ => Ok(format!("{status}. {}", t("Compare again to see what is left.")).into()),
+                _ => Ok(both(&status, t("Compare again to see what is left.")).into()),
             };
         }
         Ok(match (&self.comparing, &self.comparison) {
@@ -978,11 +974,11 @@ fn differences(counts: &Counts) -> String {
         }
     };
     match counts.cut {
-        true => format!(
-            "{told}. {}",
+        true => both(
+            &told,
             t(
-                "Only the first 100,000 are listed. Sync them and compare again, or narrow the filter."
-            )
+                "Only the first 100,000 are listed. Sync them and compare again, or narrow the filter.",
+            ),
         ),
         false => told,
     }
@@ -1027,7 +1023,7 @@ fn outcome(synced: Synced) -> Result<String, String> {
     let mut told = parts.join(", ");
     if synced.held {
         let kept = t("Nothing was deleted, because not every other document was written");
-        told = format!("{told}. {kept}");
+        told = both(&told, kept);
     }
     let Some((name, why)) = synced.failures.first() else {
         return Ok(told);
@@ -1043,7 +1039,7 @@ fn outcome(synced: Synced) -> Result<String, String> {
             format!("{failed} {name}: {}", known(why))
         }
     };
-    Err(format!("{told}. {failed}"))
+    Err(both(&told, &failed))
 }
 
 impl Render for CompareView {

@@ -731,7 +731,7 @@ impl CollectionView {
                 .gap(px(10.))
                 .child(
                     div()
-                        .w(px(42.))
+                        .min_w(px(42.))
                         .flex_none()
                         .text_color(cx.theme().muted_foreground)
                         .child(name),
