@@ -2,6 +2,7 @@
 
 use crate::document::Place;
 use crate::engine;
+use crate::language::{t, tf};
 use crate::tasks::{State, Tasks, documents};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
@@ -112,7 +113,7 @@ impl CopyView {
                         .default_value(text)
                 })
             };
-        let new = "A new one, or one that is there";
+        let new = t("A new one, or one that is there");
         let database = input(&from.database, new, window, cx);
         let name = input(&from.collection, new, window, cx);
         let filter = input("", "{ field: value }", window, cx);
@@ -271,7 +272,7 @@ impl CopyView {
             names: self.names(cx),
             there: THERE[self.existing],
             indexes: self.indexes,
-            filter: filter.map_err(|error| format!("Only documents matching. {error}"))?,
+            filter: filter.map_err(|error| format!("{}. {error}", t("Only documents matching")))?,
         })
     }
 
@@ -302,9 +303,22 @@ impl CopyView {
         let (ix, to) = (target.ix, target.connection.clone());
         let what = match copy.names.as_slice() {
             [(name, _)] => format!("{}.{name}", from.database),
-            names => format!("{} from {}", collections(names.len()), from.database),
+            names => tf(
+                "{collections} from {database}",
+                &[
+                    ("collections", &collections(names.len())),
+                    ("database", &from.database),
+                ],
+            ),
         };
-        let name = format!("Copy {what} to {database} on {}", target.name);
+        let name = tf(
+            "Copy {what} to {database} on {connection}",
+            &[
+                ("what", &what),
+                ("database", &database),
+                ("connection", &target.name),
+            ],
+        );
         // Nobody knows how many the filter lets through.
         let total = copy.filter.is_empty().then(|| {
             let ticked = |(name, _): &&(String, _)| !self.left_out.contains(name);
@@ -353,7 +367,7 @@ impl CopyView {
             .outline()
             .w_full()
             .label(target.name.clone())
-            .accessibility_label(format!("To, {}", target.name))
+            .accessibility_label(format!("{}, {}", t("To"), target.name))
             .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
                 let names = names.iter().cloned().enumerate();
@@ -367,15 +381,15 @@ impl CopyView {
             });
         let database = Input::new(&self.database)
             .id("copy-database")
-            .aria_label("Database");
+            .aria_label(t("Database"));
         h_flex()
             .flex_none()
             .gap(px(12.))
-            .child(part("To", connection.into_any_element()))
-            .child(part("Database", database.into_any_element()))
+            .child(part(t("To"), connection.into_any_element()))
+            .child(part(t("Database"), database.into_any_element()))
             .when(!self.from.collection.is_empty(), |row| {
-                let name = Input::new(&self.name).id("copy-name").aria_label("Name");
-                row.child(part("Name", name.into_any_element()))
+                let name = Input::new(&self.name).id("copy-name").aria_label(t("Name"));
+                row.child(part(t("Name"), name.into_any_element()))
             })
     }
 
@@ -384,22 +398,24 @@ impl CopyView {
         let ticked = !self.left_out.contains(name);
         let there = self.there.as_ref().map(|there| {
             let there = there.get(&self.name_there(name, cx));
-            there.map(|count| count.map_or("A view".into(), documents))
+            there.map(|count| count.map_or(t("A view").into(), documents))
         });
-        let count = count.map_or("A view".into(), documents);
+        let count = count.map_or(t("A view").into(), documents);
         let result = match &there {
-            _ if !ticked => "Left out",
+            _ if !ticked => t("Left out"),
             _ if self.goes_nowhere(cx) => "",
             None => "",
-            Some(None) => "Creates it",
+            Some(None) => t("Creates it"),
             Some(Some(_)) => match THERE[self.existing] {
-                There::Keep if self.here[ix].1.is_none() => "Left as it is",
-                There::Keep => "Adds what is new",
-                There::Skip => "Left as it is",
-                There::Replace => "Replaces it",
+                There::Keep if self.here[ix].1.is_none() => t("Left as it is"),
+                There::Keep => t("Adds what is new"),
+                There::Skip => t("Left as it is"),
+                There::Replace => t("Replaces it"),
             },
         };
-        let there = there.flatten().map(|there| format!("{there} there"));
+        let there = there
+            .flatten()
+            .map(|there| tf("{documents} there", &[("documents", &there)]));
         let parts = [Some(name.clone()), Some(count.clone()), there.clone()];
         let mut parts: Vec<_> = parts.into_iter().flatten().collect();
         parts.push(result.into());
@@ -472,16 +488,22 @@ impl CopyView {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("Collections, {ticked} of {}", self.here.len())),
-                    )
+                    .child(div().text_color(cx.theme().muted_foreground).child(tf(
+                        "Collections, {picked} of {total}",
+                        &[
+                            ("picked", &ticked.to_string()),
+                            ("total", &self.here.len().to_string()),
+                        ],
+                    )))
                     .child(
                         Button::new("copy-all")
                             .link()
                             .small()
-                            .label(if all { "None" } else { "All" })
+                            .label(if all {
+                                t("Select none")
+                            } else {
+                                t("Select all")
+                            })
                             .on_click(toggle),
                     ),
             )
@@ -502,9 +524,9 @@ impl CopyView {
         let muted = cx.theme().muted_foreground;
         let mono = cx.theme().mono_font_family.clone();
         let existing = [
-            "Keep it, and add documents it does not have",
-            "Leave it as it is",
-            "Replace it",
+            t("Keep it, and add documents it does not have"),
+            t("Leave it as it is"),
+            t("Replace it"),
         ];
         let existing = existing
             .iter()
@@ -520,7 +542,7 @@ impl CopyView {
                 cx.notify();
             }));
         let indexes = Checkbox::new("copy-indexes")
-            .label("Copy indexes")
+            .label(t("Copy indexes"))
             .checked(self.indexes)
             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                 this.indexes = *checked;
@@ -544,16 +566,17 @@ impl CopyView {
                     .child(
                         div()
                             .text_color(muted)
-                            .child("If a collection is there already"),
+                            .child(t("If a collection is there already")),
                     )
                     .child(existing)
                     .when(confirm, |part| {
-                        part.child(format!("Type {database} to confirm.")).child(
-                            Input::new(&self.confirm)
-                                .id("copy-confirm")
-                                .aria_label("Database name")
-                                .font_family(mono),
-                        )
+                        part.child(tf("Type {name} to confirm.", &[("name", &database)]))
+                            .child(
+                                Input::new(&self.confirm)
+                                    .id("copy-confirm")
+                                    .aria_label(t("Database name"))
+                                    .font_family(mono),
+                            )
                     }),
             )
             .child(
@@ -583,10 +606,10 @@ impl CopyView {
         let text: SharedString = match state {
             Some((_, status)) => status,
             None if self.goes_nowhere(cx) => match self.from.collection.is_empty() {
-                true => "This is where it comes from. Change the database.".into(),
-                false => "This is where it comes from. Change the database or the name.".into(),
+                true => t("This is where it comes from. Change the database.").into(),
+                false => t("This is where it comes from. Change the database or the name.").into(),
             },
-            None => "It goes on in the background.".into(),
+            None => t("It goes on in the background.").into(),
         };
         div()
             .id("copy-status")
@@ -601,8 +624,8 @@ impl CopyView {
 
 fn collections(count: usize) -> String {
     match count {
-        1 => "1 collection".into(),
-        _ => format!("{count} collections"),
+        1 => t("1 collection").into(),
+        _ => tf("{count} collections", &[("count", &count.to_string())]),
     }
 }
 
@@ -610,36 +633,51 @@ fn collections(count: usize) -> String {
 fn outcome(copied: Copied) -> Result<String, String> {
     let mut parts = Vec::new();
     if copied.collections > 0 {
-        parts.push(format!(
-            "{} copied",
-            collections(copied.collections as usize)
+        parts.push(tf(
+            "{collections} copied",
+            &[("collections", &collections(copied.collections as usize))],
         ));
-        parts.push(format!("{} added", documents(copied.added)));
+        parts.push(tf(
+            "{documents} added",
+            &[("documents", &documents(copied.added))],
+        ));
     }
     if copied.kept > 0 {
-        parts.push(format!("{} there already", copied.kept));
+        parts.push(tf(
+            "{count} there already",
+            &[("count", &copied.kept.to_string())],
+        ));
     }
     match copied.indexes {
         0 => {}
-        1 => parts.push("1 index".into()),
-        count => parts.push(format!("{count} indexes")),
+        1 => parts.push(t("1 index").into()),
+        count => parts.push(tf("{count} indexes", &[("count", &count.to_string())])),
     }
     match copied.expiring {
         0 => {}
-        1 => parts.push("1 index left out, as it deletes old documents".into()),
-        count => parts.push(format!(
-            "{count} indexes left out, as they delete old documents"
+        1 => parts.push(t("1 index left out, as it deletes old documents").into()),
+        count => parts.push(tf(
+            "{count} indexes left out, as they delete old documents",
+            &[("count", &count.to_string())],
         )),
     }
     if !copied.left.is_empty() {
-        parts.push(format!("{} left as is", copied.left.len()));
+        parts.push(tf(
+            "{count} left as is",
+            &[("count", &copied.left.len().to_string())],
+        ));
     }
     let done = parts.join(", ");
     if copied.failed.is_empty() {
         return Ok(done);
     }
     let failed = copied.failed.iter();
-    let failed = failed.map(|(name, why)| format!("{name} was not copied: {why}"));
+    let failed = failed.map(|(name, why)| {
+        tf(
+            "{name} was not copied: {why}",
+            &[("name", name), ("why", why)],
+        )
+    });
     let done = (!done.is_empty()).then(|| format!("{done}."));
     Err(failed.chain(done).collect::<Vec<_>>().join(" "))
 }
@@ -657,14 +695,16 @@ impl Render for CopyView {
                         .ghost()
                         .small()
                         .icon(IconName::ArrowLeft)
-                        .accessibility_label("Back")
-                        .tooltip("Back")
+                        .accessibility_label(t("Back"))
+                        .tooltip(t("Back"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(CopyEvent::Closed))),
                 )
-                .child(title(format!("Copy {from}"))),
+                .child(title(tf("Copy {name}", &[("name", &from)]))),
         );
         let Some(target) = self.targets.get(self.target) else {
-            let note = "Connect to where it should go first. It has to be a connection that is not read-only.";
+            let note = t(
+                "Connect to where it should go first. It has to be a connection that is not read-only.",
+            );
             return page.child(
                 div()
                     .id("copy-note")
@@ -700,7 +740,10 @@ impl Render for CopyView {
                     Button::new("start-copy")
                         .primary()
                         .icon(IconName::Copy)
-                        .label(format!("Copy {}", collections(self.names(cx).len())))
+                        .label(tf(
+                            "Copy {name}",
+                            &[("name", &collections(self.names(cx).len()))],
+                        ))
                         .disabled(!self.is_ready(cx))
                         .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
                 ),

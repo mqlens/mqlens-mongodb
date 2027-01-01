@@ -4,6 +4,7 @@ use crate::document::Place;
 use crate::engine;
 use crate::export::pick;
 use crate::highlight;
+use crate::language::{known, t, tf};
 use crate::tasks::{State, Tasks, documents};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
@@ -89,13 +90,13 @@ impl TableDelegate for Cells {
         let choose = Button::new(("kind", ix))
             .ghost()
             .xsmall()
-            .label(name_of(kind))
-            .accessibility_label(format!("{name}, {}", name_of(kind)))
+            .label(known(name_of(kind)))
+            .accessibility_label(format!("{name}, {}", known(name_of(kind))))
             .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
                 KINDS.iter().fold(menu, |menu, (one, name)| {
                     let (one, view) = (*one, view.clone());
-                    let item = PopupMenuItem::new(*name).checked(one == kind);
+                    let item = PopupMenuItem::new(known(name)).checked(one == kind);
                     menu.item(item.on_click(move |_, _, cx| {
                         view.update(cx, |this, cx| this.set_kind(ix, one, cx)).ok();
                     }))
@@ -182,8 +183,8 @@ impl ImportView {
         let empty = |hint: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(hint))
         };
-        let path = empty("The path of a file", window, cx);
-        let into = empty("A new one, or one that is there", window, cx);
+        let path = empty(t("The path of a file"), window, cx);
+        let into = empty(t("A new one, or one that is there"), window, cx);
         let name = empty("", window, cx);
         let skip = cx.new(|cx| {
             InputState::new(window, cx)
@@ -445,9 +446,12 @@ impl ImportView {
         };
         let from = match &import.input {
             Input::File(path) => path.file_name().unwrap_or_default().to_string_lossy(),
-            Input::Text(_) => "pasted text".into(),
+            Input::Text(_) => t("pasted text").into(),
         };
-        let name = format!("Import {from} into {place}");
+        let name = tf(
+            "Import {name} into {place}",
+            &[("name", &from), ("place", &place.to_string())],
+        );
         let total = self.found.as_ref().map(|found| found.documents);
         let existing = EXISTING[self.existing];
         let task = self.tasks.update(cx, |tasks, cx| {
@@ -485,8 +489,8 @@ impl ImportView {
             .flex_none()
             .selected_index(Some(usize::from(self.pasted)))
             .children([
-                Radio::new(("from", 0usize)).label("A file"),
-                Radio::new(("from", 1usize)).label("Pasted text"),
+                Radio::new(("from", 0usize)).label(t("A file")),
+                Radio::new(("from", 1usize)).label(t("Pasted text")),
             ])
             .on_click(cx.listener(|this, ix: &usize, window, cx| {
                 this.pasted = *ix == 1;
@@ -504,7 +508,7 @@ impl ImportView {
                 .child(
                     Editor::new(&self.text)
                         .bordered(false)
-                        .aria_label("Text to import")
+                        .aria_label(t("Text to import"))
                         .font_family(mono)
                         .h(relative(1.)),
                 )
@@ -516,14 +520,14 @@ impl ImportView {
                     div().flex_1().min_w_0().child(
                         TextInput::new(&self.path)
                             .id("import-path")
-                            .aria_label("File")
+                            .aria_label(t("File"))
                             .font_family(mono),
                     ),
                 )
                 .child(
                     Button::new("import-browse")
                         .outline()
-                        .label("Browse")
+                        .label(t("Browse"))
                         .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
                 )
                 .into_any_element()
@@ -560,7 +564,7 @@ impl ImportView {
                     .gap(px(10.))
                     .child(pick(
                         "import-separator",
-                        "Separator",
+                        t("Separator"),
                         &["Comma", "Semicolon", "Tab", "Bar"],
                         separator.unwrap_or(0),
                         cx,
@@ -570,7 +574,7 @@ impl ImportView {
                     ))
                     .child(pick(
                         "import-quote",
-                        "Quotes",
+                        t("Quotes"),
                         &["Double", "Single"],
                         quote.unwrap_or(0),
                         cx,
@@ -585,25 +589,25 @@ impl ImportView {
                             .child(
                                 div()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child("Skip lines"),
+                                    .child(t("Skip lines")),
                             )
                             .child(
                                 TextInput::new(&self.skip)
                                     .id("import-skip")
-                                    .aria_label("Skip lines at the top"),
+                                    .aria_label(t("Skip lines at the top")),
                             ),
                     ),
             )
             .child(self.check_box(
                 "import-names",
-                "The first row has the field names",
+                t("The first row has the field names"),
                 columns.named,
                 cx,
                 |columns, named| columns.named = named,
             ))
             .child(self.check_box(
                 "import-empty",
-                "Leave out empty values",
+                t("Leave out empty values"),
                 columns.leave_out_empty,
                 cx,
                 |columns, leave_out| columns.leave_out_empty = leave_out,
@@ -617,7 +621,7 @@ impl ImportView {
         let formats = &FORMAT_NAMES[..FORMAT_NAMES.len() - usize::from(self.pasted)];
         let format = pick(
             "import-format",
-            "Format",
+            t("Format"),
             formats,
             self.format,
             cx,
@@ -626,7 +630,7 @@ impl ImportView {
                 this.read(false, window, cx);
             },
         );
-        let existing = ["Skip it", "Replace it", "Stop the import"];
+        let existing = [t("Skip it"), t("Replace it"), t("Stop the import")];
         let existing = existing
             .iter()
             .enumerate()
@@ -648,11 +652,11 @@ impl ImportView {
                     v_flex()
                         .flex_none()
                         .gap(px(5.))
-                        .child(div().text_color(muted).child("Into the collection"))
+                        .child(div().text_color(muted).child(t("Into the collection")))
                         .child(
                             TextInput::new(&self.into)
                                 .id("import-into")
-                                .aria_label("Into the collection"),
+                                .aria_label(t("Into the collection")),
                         ),
                 )
             })
@@ -667,7 +671,7 @@ impl ImportView {
                     .child(
                         div()
                             .text_color(muted)
-                            .child("If a document with the same _id is there"),
+                            .child(t("If a document with the same _id is there")),
                     )
                     .child(
                         RadioGroup::vertical("import-existing")
@@ -685,11 +689,11 @@ impl ImportView {
                     v_flex()
                         .flex_none()
                         .gap(px(6.))
-                        .child(format!("Type {collection} to confirm."))
+                        .child(tf("Type {name} to confirm.", &[("name", &collection)]))
                         .child(
                             TextInput::new(&self.name)
                                 .id("import-confirm")
-                                .aria_label("Collection name")
+                                .aria_label(t("Collection name"))
                                 .font_family(mono),
                         ),
                 )
@@ -712,7 +716,7 @@ impl ImportView {
         let chosen = self.import(cx).is_some();
         let (hint, shown) = match &self.shown {
             Some(Shown::Table(table)) => (
-                "Pick a type beside each field name",
+                t("Pick a type beside each field name"),
                 DataTable::new(table).bordered(false).into_any_element(),
             ),
             Some(Shown::Text(editor)) => (
@@ -720,27 +724,30 @@ impl ImportView {
                 Editor::new(editor)
                     .readonly(true)
                     .bordered(false)
-                    .aria_label("Preview")
+                    .aria_label(t("Preview"))
                     .font_family(cx.theme().mono_font_family.clone())
                     .h(relative(1.))
                     .into_any_element(),
             ),
-            None if self.error.is_some() => ("", note("There is nothing to show.")),
-            None if chosen => ("", note("Reading")),
-            None if self.pasted => ("", note("Paste documents or a table on the left.")),
-            None => ("", note("Choose a file to see what is in it.")),
+            None if self.error.is_some() => ("", note(t("There is nothing to show."))),
+            None if chosen => ("", note(t("Reading"))),
+            None if self.pasted => ("", note(t("Paste documents or a table on the left."))),
+            None => ("", note(t("Choose a file to see what is in it."))),
         };
         let misfits = self.found.as_ref().and_then(|found| {
             let first = found.first_as_text.as_ref()?;
             let value: String = first.value.chars().take(40).collect();
             let it = match found.as_text {
-                1 => "It will be imported as text.".into(),
-                count => format!("{count} values like this will be imported as text."),
+                1 => t("It will be imported as text.").into(),
+                count => tf(
+                    "{count} values like this will be imported as text.",
+                    &[("count", &count.to_string())],
+                ),
             };
-            let (line, column) = (first.line, &first.column);
-            Some(SharedString::from(format!(
-                "Line {line} has \"{value}\" in {column}. {it}"
-            )))
+            let (line, field) = (first.line.to_string(), first.column.to_string());
+            let values = [("line", &*line), ("value", &value), ("field", &field)];
+            let first = tf("Line {line} has \"{value}\" in {field}.", &values);
+            Some(SharedString::from(format!("{first} {it}")))
         });
         v_flex()
             .flex_1()
@@ -752,7 +759,7 @@ impl ImportView {
                     .flex_none()
                     .px(px(16.))
                     .gap(px(12.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Preview"))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(t("Preview")))
                     .child(div().text_color(muted).child(hint)),
             )
             .child(div().flex_1().min_h_0().child(shown))
@@ -782,11 +789,15 @@ impl ImportView {
         }
         let text: SharedString = match (state, &self.found) {
             (Some((_, status)), _) => status,
-            (None, Some(found)) if found.documents == 0 => "There are no documents in it.".into(),
-            (None, None) if self.counted > 0 => {
-                format!("Reading, {} so far", documents(self.counted)).into()
+            (None, Some(found)) if found.documents == 0 => {
+                t("There are no documents in it.").into()
             }
-            _ => "It goes on in the background.".into(),
+            (None, None) if self.counted > 0 => tf(
+                "Reading, {documents} so far",
+                &[("documents", &documents(self.counted))],
+            )
+            .into(),
+            _ => t("It goes on in the background.").into(),
         };
         div()
             .id("import-status")
@@ -802,19 +813,28 @@ impl ImportView {
 /// What became of the documents, in words.
 fn outcome(done: Done) -> String {
     let mut parts = vec![match done.added {
-        0 if done.replaced == 0 => "Nothing added".into(),
-        count => format!("{} added", documents(count)),
+        0 if done.replaced == 0 => t("Nothing added").into(),
+        count => tf("{documents} added", &[("documents", &documents(count))]),
     }];
     if done.replaced > 0 {
-        parts.push(format!("{} replaced", done.replaced));
+        parts.push(tf(
+            "{count} replaced",
+            &[("count", &done.replaced.to_string())],
+        ));
     }
     if done.skipped > 0 {
-        parts.push(format!("{} skipped", done.skipped));
+        parts.push(tf(
+            "{count} skipped",
+            &[("count", &done.skipped.to_string())],
+        ));
     }
     match done.as_text {
         0 => {}
-        1 => parts.push("1 value kept as text".into()),
-        count => parts.push(format!("{count} values kept as text")),
+        1 => parts.push(t("1 value kept as text").into()),
+        count => parts.push(tf(
+            "{count} values kept as text",
+            &[("count", &count.to_string())],
+        )),
     }
     parts.join(", ")
 }
@@ -822,8 +842,11 @@ fn outcome(done: Done) -> String {
 impl Render for ImportView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let label = match &self.found {
-            Some(found) => format!("Import {}", documents(found.documents)),
-            None => "Import".into(),
+            Some(found) => tf(
+                "Import {documents}",
+                &[("documents", &documents(found.documents))],
+            ),
+            None => t("Import").into(),
         };
         let into = match self.place.collection.is_empty() {
             true => self.place.database.clone(),
@@ -838,11 +861,11 @@ impl Render for ImportView {
                             .ghost()
                             .small()
                             .icon(IconName::ArrowLeft)
-                            .accessibility_label("Back")
-                            .tooltip("Back")
+                            .accessibility_label(t("Back"))
+                            .tooltip(t("Back"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Closed))),
                     )
-                    .child(title(format!("Import into {into}"))),
+                    .child(title(tf("Import into {place}", &[("place", &into)]))),
             )
             .child(
                 h_flex()

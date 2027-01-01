@@ -4,6 +4,8 @@ use crate::completion::{Completion, Known};
 use crate::document::{Place, unless_unsaved};
 use crate::engine;
 use crate::highlight;
+use crate::language::{t, tf};
+use crate::tasks::documents;
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -47,13 +49,6 @@ pub enum ManyEvent {
 }
 
 impl EventEmitter<ManyEvent> for ManyView {}
-
-fn documents(count: u64) -> String {
-    match count {
-        1 => "1 document".into(),
-        _ => format!("{count} documents"),
-    }
-}
 
 impl ManyView {
     pub fn new(
@@ -190,8 +185,11 @@ impl ManyView {
                 this.writing = None;
                 match done {
                     Ok(count) => {
-                        let what = if deletes { "deleted" } else { "changed" };
-                        let done = format!("{} {what}.", documents(count));
+                        let count = [("documents", &*documents(count))];
+                        let done = match deletes {
+                            true => tf("{documents} deleted.", &count),
+                            false => tf("{documents} changed.", &count),
+                        };
                         cx.emit(ManyEvent::Done(done.into()));
                     }
                     Err(error) => {
@@ -209,33 +207,54 @@ impl ManyView {
 
     /// Which documents this is about.
     fn target(&self) -> SharedString {
-        let what = if self.update.is_some() {
-            "changes"
-        } else {
-            "deletes"
-        };
+        let deletes = self.update.is_none();
         let Some(count) = self.count else {
             return if self.error.is_some() {
-                "The documents could not be counted."
+                t("The documents could not be counted.")
             } else {
-                "Counting documents"
+                t("Counting documents")
             }
             .into();
         };
-        match (self.query.filter_text(), count) {
-            (_, 0) => "No documents match.".into(),
-            (None, 1) => format!("This {what} the only document in the collection.").into(),
-            (None, _) => {
-                format!("This {what} every document in the collection, all {count} of them.").into()
-            }
-            (Some(filter), 1) => {
-                format!("This {what} the only document that matches {filter}.").into()
-            }
-            (Some(filter), _) => {
-                format!("This {what} all {count} documents that match {filter}, on every page.")
-                    .into()
-            }
+        let number = count.to_string();
+        let Some(filter) = self.query.filter_text() else {
+            return match (deletes, count) {
+                (_, 0) => t("No documents match.").into(),
+                (true, 1) => t("This deletes the only document in the collection.").into(),
+                (false, 1) => t("This changes the only document in the collection.").into(),
+                (true, _) => tf(
+                    "This deletes every document in the collection, all {count} of them.",
+                    &[("count", &number)],
+                )
+                .into(),
+                (false, _) => tf(
+                    "This changes every document in the collection, all {count} of them.",
+                    &[("count", &number)],
+                )
+                .into(),
+            };
+        };
+        let values = [("count", &*number), ("filter", filter.as_ref())];
+        match (deletes, count) {
+            (_, 0) => t("No documents match.").into(),
+            (true, 1) => tf(
+                "This deletes the only document that matches {filter}.",
+                &values,
+            ),
+            (false, 1) => tf(
+                "This changes the only document that matches {filter}.",
+                &values,
+            ),
+            (true, _) => tf(
+                "This deletes all {count} documents that match {filter}, on every page.",
+                &values,
+            ),
+            (false, _) => tf(
+                "This changes all {count} documents that match {filter}, on every page.",
+                &values,
+            ),
         }
+        .into()
     }
 }
 
@@ -247,27 +266,27 @@ impl Render for ManyView {
         let asks = self.place.connection.asks_for_name();
         let muted = cx.theme().muted_foreground;
         let mono = cx.theme().mono_font_family.clone();
-        let verb = if deletes { "Delete" } else { "Update" };
+        let (name, verb) = match deletes {
+            true => (t("Delete many"), t("Delete")),
+            false => (t("Update many"), t("Update")),
+        };
         panel(cx)
             .size_full()
             .child(
-                bar(cx)
-                    .justify_between()
-                    .child(title(format!("{verb} many")))
-                    .child(
-                        Button::new("close-many")
-                            .ghost()
-                            .small()
-                            .icon(IconName::X)
-                            .accessibility_label("Close")
-                            .tooltip("Close")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let unsaved = this.is_changed(cx);
-                                unless_unsaved(this, unsaved, window, cx, |_, _, cx| {
-                                    cx.emit(ManyEvent::Closed)
-                                });
-                            })),
-                    ),
+                bar(cx).justify_between().child(title(name)).child(
+                    Button::new("close-many")
+                        .ghost()
+                        .small()
+                        .icon(IconName::X)
+                        .accessibility_label(t("Close"))
+                        .tooltip(t("Close"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let unsaved = this.is_changed(cx);
+                            unless_unsaved(this, unsaved, window, cx, |_, _, cx| {
+                                cx.emit(ManyEvent::Closed)
+                            });
+                        })),
+                ),
             )
             .child(
                 div()
@@ -291,7 +310,7 @@ impl Render for ManyView {
                         Editor::new(update)
                             .readonly(writing)
                             .bordered(false)
-                            .aria_label("Update")
+                            .aria_label(t("Update"))
                             .font_family(mono.clone())
                             .h(relative(1.))
                     })),
@@ -306,17 +325,20 @@ impl Render for ManyView {
                         this.child(
                             v_flex()
                                 .gap(px(6.))
-                                .child(format!("Type {} to confirm.", self.place.collection))
+                                .child(tf(
+                                    "Type {name} to confirm.",
+                                    &[("name", &self.place.collection)],
+                                ))
                                 .child(
                                     Input::new(&self.name)
                                         .id("confirm-name")
-                                        .aria_label("Collection name")
+                                        .aria_label(t("Collection name"))
                                         .font_family(mono),
                                 ),
                         )
                     })
                     .when(deletes, |this| {
-                        this.child(div().text_color(muted).child("This cannot be undone."))
+                        this.child(div().text_color(muted).child(t("This cannot be undone.")))
                     }),
             )
             .child(
@@ -331,7 +353,13 @@ impl Render for ManyView {
                         Button::new("apply-many")
                             .danger()
                             .label(match self.count {
-                                Some(count) => format!("{verb} {}", documents(count)),
+                                Some(count) => {
+                                    let count = [("documents", &*documents(count))];
+                                    match deletes {
+                                        true => tf("Delete {documents}", &count),
+                                        false => tf("Update {documents}", &count),
+                                    }
+                                }
                                 None => verb.into(),
                             })
                             .loading(writing)

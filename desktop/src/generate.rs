@@ -4,6 +4,7 @@ use crate::document::Place;
 use crate::engine;
 use crate::highlight;
 use crate::import::ImportEvent;
+use crate::language::{known, t, tf};
 use crate::tasks::{State, Tasks, documents};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
@@ -111,10 +112,11 @@ impl GenerateView {
                     .validate(|typed, _| typed.is_empty() || typed.parse::<u64>().is_ok())
             })
         };
-        let (count, seed) = (digits("", window, cx), digits("Random", window, cx));
+        let (count, seed) = (digits("", window, cx), digits(t("Random"), window, cx));
         count.update(cx, |input, cx| input.set_value("100", window, cx));
-        let into =
-            cx.new(|cx| InputState::new(window, cx).placeholder("A new one, or one that is there"));
+        let into = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t("A new one, or one that is there"))
+        });
         let editor = |window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let mut editor = EditorState::new(window, cx).soft_wrap(false);
@@ -226,7 +228,7 @@ impl GenerateView {
             (input, typed)
         };
         let alone = row.depth > 0 && row.name.is_empty();
-        let (name, named) = input(if alone { "Each value" } else { "Name" }, row.name);
+        let (name, named) = input(if alone { t("Each value") } else { t("Name") }, row.name);
         let (options, chosen) = input("", row.options);
         Line {
             depth: row.depth,
@@ -266,8 +268,18 @@ impl GenerateView {
                 name => name,
             };
             match name {
-                "" => format!("Row {}: {why}", at + 1),
-                name => format!("Row {}, {name}: {why}", at + 1),
+                "" => tf(
+                    "Row {number}: {why}",
+                    &[("number", &(at + 1).to_string()), ("why", &why)],
+                ),
+                name => tf(
+                    "Row {number}, {name}: {why}",
+                    &[
+                        ("number", &(at + 1).to_string()),
+                        ("name", name),
+                        ("why", &why),
+                    ],
+                ),
             }
         })
     }
@@ -316,7 +328,7 @@ impl GenerateView {
         } else if rows_of(&written).is_some() {
             self.show(&written, window, cx);
         } else if self.error.is_none() {
-            let error = "A list of fields cannot show this template. It works as JSON.";
+            let error = t("A list of fields cannot show this template. It works as JSON.");
             self.error = Some(error.into());
             cx.notify();
         }
@@ -405,7 +417,10 @@ impl GenerateView {
         // The next ones are others, unless a seed asks for the same.
         self.rolled = new_seed();
         self.check(window, cx);
-        let name = format!("Generate documents in {place}");
+        let name = tf(
+            "Generate documents in {place}",
+            &[("place", &place.to_string())],
+        );
         let task = self.tasks.update(cx, |tasks, cx| {
             tasks.start(name, Some(count), None, cx, |tell| async move {
                 let tell = |done| {
@@ -416,7 +431,7 @@ impl GenerateView {
                 let added = connection
                     .generate(database, collection, &template, count, seed, &tell)
                     .await?;
-                Ok(format!("{} added", documents(added)))
+                Ok(tf("{documents} added", &[("documents", &documents(added))]))
             })
         });
         self.task = Some(task);
@@ -431,13 +446,13 @@ impl GenerateView {
         let kinds = Button::new(("field-kind", at))
             .outline()
             .w_full()
-            .label(named)
-            .accessibility_label(named)
+            .label(known(named))
+            .accessibility_label(known(named))
             .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
                 KINDS.iter().fold(menu, |menu, (one, name, _)| {
                     let (one, view) = (*one, view.clone());
-                    let item = PopupMenuItem::new(*name).checked(one == kind);
+                    let item = PopupMenuItem::new(known(name)).checked(one == kind);
                     menu.item(item.on_click(move |_, window, cx| {
                         view.update(cx, |this, cx| this.set_kind(at, one, window, cx))
                             .ok();
@@ -452,7 +467,7 @@ impl GenerateView {
                 div().flex_1().min_w_0().child(
                     Input::new(&line.name)
                         .id(("field-name", at))
-                        .aria_label("Name")
+                        .aria_label(t("Name"))
                         .font_family(mono.clone()),
                 ),
             )
@@ -461,7 +476,7 @@ impl GenerateView {
                 this.child(
                     Input::new(&line.options)
                         .id(("field-options", at))
-                        .aria_label("Options")
+                        .aria_label(t("Options"))
                         .font_family(mono),
                 )
             }))
@@ -471,8 +486,8 @@ impl GenerateView {
                         .ghost()
                         .small()
                         .icon(IconName::Plus)
-                        .accessibility_label("Add a field inside")
-                        .tooltip("Add a field inside")
+                        .accessibility_label(t("Add a field inside"))
+                        .tooltip(t("Add a field inside"))
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.add(Some(at), window, cx)),
                         ),
@@ -483,8 +498,8 @@ impl GenerateView {
                     .ghost()
                     .small()
                     .icon(IconName::X)
-                    .accessibility_label("Remove this field")
-                    .tooltip("Remove this field")
+                    .accessibility_label(t("Remove this field"))
+                    .tooltip(t("Remove this field"))
                     .on_click(cx.listener(move |this, _, window, cx| this.remove(at, window, cx))),
             )
     }
@@ -494,7 +509,7 @@ impl GenerateView {
             return div()
                 .p(px(16.))
                 .text_color(cx.theme().muted_foreground)
-                .child("Looking at the documents that are there")
+                .child(t("Looking at the documents that are there"))
                 .into_any_element();
         }
         if self.as_text {
@@ -505,7 +520,7 @@ impl GenerateView {
                 .child(
                     Editor::new(&self.text)
                         .bordered(false)
-                        .aria_label("Template")
+                        .aria_label(t("Template"))
                         .font_family(cx.theme().mono_font_family.clone())
                         .h(relative(1.)),
                 )
@@ -526,7 +541,7 @@ impl GenerateView {
                         .ghost()
                         .small()
                         .icon(IconName::Plus)
-                        .label("Add field")
+                        .label(t("Add field"))
                         .on_click(cx.listener(|this, _, window, cx| this.add(None, window, cx))),
                 ),
             )
@@ -546,14 +561,14 @@ impl GenerateView {
                     .flex_none()
                     .px(px(16.))
                     .justify_between()
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Preview"))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(t("Preview")))
                     .child(
                         Button::new("generate-other")
                             .ghost()
                             .small()
                             .icon(IconName::Dices)
-                            .accessibility_label("Show other values")
-                            .tooltip("Show other values")
+                            .accessibility_label(t("Show other values"))
+                            .tooltip(t("Show other values"))
                             .disabled(!self.seed.read(cx).value().is_empty())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.rolled = new_seed();
@@ -566,7 +581,7 @@ impl GenerateView {
                     Editor::new(&self.preview)
                         .readonly(true)
                         .bordered(false)
-                        .aria_label("Preview")
+                        .aria_label(t("Preview"))
                         .font_family(cx.theme().mono_font_family.clone())
                         .h(relative(1.)),
                 ),
@@ -585,8 +600,8 @@ impl GenerateView {
         }
         let text: SharedString = match state {
             Some((_, status)) => status,
-            None if self.how_many(cx).is_none() => "Up to 1000000 documents at once.".into(),
-            None => "They are added to what is there.".into(),
+            None if self.how_many(cx).is_none() => t("Up to 1000000 documents at once.").into(),
+            None => t("They are added to what is there.").into(),
         };
         div()
             .id("generate-status")
@@ -607,8 +622,8 @@ impl Render for GenerateView {
             false => self.place.to_string(),
         };
         let label = match self.how_many(cx) {
-            Some(count) => format!("Generate {}", documents(count)),
-            None => "Generate".into(),
+            Some(count) => tf("Generate {documents}", &[("documents", &documents(count))]),
+            None => t("Generate").into(),
         };
         let mode = |id: &'static str, name: &'static str, as_text: bool| {
             Button::new(id)
@@ -639,13 +654,16 @@ impl Render for GenerateView {
                             .ghost()
                             .small()
                             .icon(IconName::ArrowLeft)
-                            .accessibility_label("Back")
-                            .tooltip("Back")
+                            .accessibility_label(t("Back"))
+                            .tooltip(t("Back"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Closed))),
                     )
-                    .child(title(format!("Generate documents in {place}")))
+                    .child(title(tf(
+                        "Generate documents in {place}",
+                        &[("place", &place)],
+                    )))
                     .child(div().flex_1())
-                    .child(mode("generate-as-list", "Fields", false))
+                    .child(mode("generate-as-list", t("Fields"), false))
                     .child(mode("generate-as-json", "JSON", true)),
             )
             .child(
@@ -674,10 +692,15 @@ impl Render for GenerateView {
                         h_flex()
                             .gap(px(16.))
                             .when(into, |this| {
-                                this.child(field("generate-into", "Collection", 190., &self.into))
+                                this.child(field(
+                                    "generate-into",
+                                    t("Collection"),
+                                    190.,
+                                    &self.into,
+                                ))
                             })
-                            .child(field("generate-count", "How many", 90., &self.count))
-                            .child(field("generate-seed", "Seed", 90., &self.seed)),
+                            .child(field("generate-count", t("How many"), 90., &self.count))
+                            .child(field("generate-seed", t("Seed"), 90., &self.seed)),
                     )
                     .child(
                         h_flex()

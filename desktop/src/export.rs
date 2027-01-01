@@ -3,6 +3,7 @@
 use crate::document::Place;
 use crate::engine;
 use crate::highlight;
+use crate::language::{known, t, tf};
 use crate::tasks::{State, Tasks, documents};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
@@ -92,16 +93,18 @@ pub fn ask_to_replace(
     agreed: impl Fn(&mut App) + 'static,
 ) {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let title: SharedString = format!("Replace {name}?").into();
+    let title: SharedString = tf("Replace {name}?", &[("name", &name)]).into();
     let agreed = std::rc::Rc::new(agreed);
     window.open_alert_dialog(cx, move |dialog, _, _| {
         let agreed = agreed.clone();
         dialog
             .confirm()
             .title(title.clone())
-            .description("There is a file with this name. What it holds will be lost.")
-            .ok_text("Replace")
-            .cancel_text("Keep it")
+            .description(t(
+                "There is a file with this name. What it holds will be lost.",
+            ))
+            .ok_text(t("Replace"))
+            .cancel_text(t("Keep it"))
             .on_ok(move |_, _, cx| {
                 agreed(cx);
                 true
@@ -134,7 +137,7 @@ impl ExportView {
         });
         let most = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("All")
+                .placeholder(t("All"))
                 .validate(|typed, _| typed.is_empty() || typed.parse::<u32>().is_ok())
         });
         let tasks = Tasks::all(cx);
@@ -210,7 +213,7 @@ impl ExportView {
         });
         (self.sample, self.fields) = Default::default();
         self.ticked.clear();
-        self.show("Reading documents".into(), window, cx);
+        self.show(t("Reading documents").into(), window, cx);
         self._sampling = cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             this.update_in(cx, |this, window, cx| match read {
@@ -219,7 +222,7 @@ impl ExportView {
                     this.fields = fields.into_iter().map(Into::into).collect();
                     this.tick_all(true);
                     if this.sample.is_empty() {
-                        this.show("There are no documents.".into(), window, cx);
+                        this.show(t("There are no documents.").into(), window, cx);
                     }
                     this.refresh(window, cx);
                 }
@@ -354,7 +357,7 @@ impl ExportView {
         self.error = None;
         let path = PathBuf::from(self.path.read(cx).value().to_string());
         if !path.is_absolute() || path.is_dir() {
-            self.error = Some("Type the whole path of a file, or choose one.".into());
+            self.error = Some(t("Type the whole path of a file, or choose one.").into());
             return;
         }
         if self.agreed.take().as_ref() != Some(&path) && path.exists() {
@@ -369,8 +372,14 @@ impl ExportView {
 
     fn write(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let (place, export) = (self.place.clone(), self.export(cx));
-        let name = format!("Export {place} to {}", FORMATS[self.format].1);
-        let name = name.replace(", a document on each line", " lines");
+        let format = match FORMATS[self.format] {
+            (Format::JsonLines, ..) => t("JSON lines"),
+            (_, name, _) => name,
+        };
+        let name = tf(
+            "Export {place} to {format}",
+            &[("place", &place.to_string()), ("format", format)],
+        );
         let (total, file) = (self.total(cx), path.clone());
         let task = self.tasks.update(cx, |tasks, cx| {
             tasks.start(name, total, Some(file), cx, |tell| async move {
@@ -409,11 +418,15 @@ impl ExportView {
             return alert("export-error", error).into_any_element();
         }
         let text: SharedString = match state {
-            None => "It goes on in the background.".into(),
+            None => t("It goes on in the background.").into(),
             Some((State::Finished(_), done)) => {
                 let one = done.starts_with("1 ");
-                let are = if one { "is" } else { "are" };
-                format!("{done} {are} in the file.").into()
+                let done = [("documents", done.as_ref())];
+                match one {
+                    true => tf("{documents} is in the file.", &done),
+                    false => tf("{documents} are in the file.", &done),
+                }
+                .into()
             }
             Some((_, status)) => status,
         };
@@ -452,7 +465,7 @@ impl ExportView {
                 let exact = self.options.json_mode == JsonMode::Canonical;
                 let exact = self.check(
                     "export-exact",
-                    "Write the type of every number",
+                    t("Write the type of every number"),
                     exact,
                     cx,
                     |options, exact| {
@@ -471,14 +484,14 @@ impl ExportView {
                 let at = |all: &[&str], one: &str| all.iter().position(|other| *other == one);
                 let names = self.check(
                     "export-names",
-                    "Start with the field names",
+                    t("Start with the field names"),
                     csv.include_headers,
                     cx,
                     |options, names| options.csv.include_headers = names,
                 );
                 let nulls = self.check(
                     "export-nulls",
-                    "Leave null values empty",
+                    t("Leave null values empty"),
                     csv.null_as_empty,
                     cx,
                     |options, empty| options.csv.null_as_empty = empty,
@@ -487,7 +500,7 @@ impl ExportView {
                     .gap(px(10.))
                     .child(pick(
                         "export-separator",
-                        "Separator",
+                        t("Separator"),
                         &["Comma", "Semicolon", "Tab", "Bar"],
                         at(&MARKS, &csv.delimiter).unwrap_or(0),
                         cx,
@@ -497,7 +510,7 @@ impl ExportView {
                     ))
                     .child(pick(
                         "export-quote",
-                        "Quotes",
+                        t("Quotes"),
                         &["Double", "Single"],
                         at(&QUOTES, &csv.quote).unwrap_or(0),
                         cx,
@@ -507,7 +520,7 @@ impl ExportView {
                     ))
                     .child(pick(
                         "export-ending",
-                        "Line ending",
+                        t("Line ending"),
                         &["LF", "CRLF"],
                         at(&ENDS, &csv.record_separator).unwrap_or(0),
                         cx,
@@ -527,28 +540,28 @@ impl ExportView {
                 let side = SIDES.iter().position(|side| *side == excel.alignment);
                 let names = self.check(
                     "export-names",
-                    "Start with the field names",
+                    t("Start with the field names"),
                     excel.include_headers,
                     cx,
                     |options, names| options.xlsx.include_headers = names,
                 );
                 let bold = self.check(
                     "export-bold",
-                    "Make the field names bold",
+                    t("Make the field names bold"),
                     excel.bold_headers,
                     cx,
                     |options, bold| options.xlsx.bold_headers = bold,
                 );
                 let fit = self.check(
                     "export-fit",
-                    "Fit the columns to what they hold",
+                    t("Fit the columns to what they hold"),
                     excel.auto_size,
                     cx,
                     |options, fit| options.xlsx.auto_size = fit,
                 );
                 let align = pick(
                     "export-align",
-                    "Alignment",
+                    t("Alignment"),
                     &["Left", "Center", "Right"],
                     side.unwrap_or(0),
                     cx,
@@ -602,16 +615,22 @@ impl ExportView {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(div().text_color(cx.theme().muted_foreground).child(format!(
-                        "Fields, {} of {}",
-                        self.ticked.len(),
-                        self.fields.len()
+                    .child(div().text_color(cx.theme().muted_foreground).child(tf(
+                        "Fields, {picked} of {total}",
+                        &[
+                            ("picked", &self.ticked.len().to_string()),
+                            ("total", &self.fields.len().to_string()),
+                        ],
                     )))
                     .child(
                         Button::new("fields-all")
                             .link()
                             .small()
-                            .label(if all { "Select none" } else { "Select all" })
+                            .label(if all {
+                                t("Select none")
+                            } else {
+                                t("Select all")
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.tick_all(!all);
                                 this.refresh(window, cx);
@@ -662,20 +681,20 @@ impl ExportView {
                         .child(
                             div()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("No more than"),
+                                .child(t("No more than")),
                         )
                         .child(
                             div().w(px(120.)).child(
                                 Input::new(&self.most)
                                     .id("export-most")
-                                    .aria_label("No more than"),
+                                    .aria_label(t("No more than")),
                             ),
                         ),
                 )
             })
             .child(div().h(px(54.)).flex_none().child(pick(
                 "export-format",
-                "Format",
+                t("Format"),
                 formats,
                 self.format,
                 cx,
@@ -688,7 +707,11 @@ impl ExportView {
     fn render_preview(&self, cx: &Context<Self>) -> impl IntoElement {
         let read = matches!(self.choices[self.chosen].source, Source::Documents(_));
         let shown = self.shown(cx) as u64;
-        let copy = if read { "Copy all" } else { "Copy preview" };
+        let copy = if read {
+            t("Copy all")
+        } else {
+            t("Copy preview")
+        };
         let preview = match &self.note {
             Some(note) => div()
                 .id("export-note")
@@ -702,7 +725,7 @@ impl ExportView {
             None => Editor::new(&self.preview)
                 .readonly(true)
                 .bordered(false)
-                .aria_label("Preview")
+                .aria_label(t("Preview"))
                 .font_family(cx.theme().mono_font_family.clone())
                 .h(relative(1.))
                 .into_any_element(),
@@ -717,13 +740,16 @@ impl ExportView {
                     .flex_none()
                     .px(px(16.))
                     .gap(px(8.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Preview"))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(t("Preview")))
                     .when(self.note.is_none(), |head| {
                         head.child(
                             div()
                                 .flex_1()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("The first {}", documents(shown))),
+                                .child(tf(
+                                    "The first {documents}",
+                                    &[("documents", &documents(shown))],
+                                )),
                         )
                         .child(
                             Button::new("copy-export")
@@ -746,7 +772,7 @@ impl ExportView {
                     .child(
                         div()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Save as"),
+                            .child(t("Save as")),
                     )
                     .child(
                         h_flex()
@@ -755,14 +781,14 @@ impl ExportView {
                                 div().flex_1().min_w_0().child(
                                     Input::new(&self.path)
                                         .id("export-path")
-                                        .aria_label("Save as")
+                                        .aria_label(t("Save as"))
                                         .font_family(cx.theme().mono_font_family.clone()),
                                 ),
                             )
                             .child(
                                 Button::new("export-browse")
                                     .outline()
-                                    .label("Browse")
+                                    .label(t("Browse"))
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.browse(window, cx)),
                                     ),
@@ -804,13 +830,13 @@ pub fn pick<V: 'static>(
             Button::new(id)
                 .outline()
                 .w_full()
-                .label(names[chosen])
-                .accessibility_label(format!("{about}, {}", names[chosen]))
+                .label(known(names[chosen]))
+                .accessibility_label(format!("{about}, {}", known(names[chosen])))
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
                     names.iter().enumerate().fold(menu, |menu, (ix, name)| {
                         let (view, choose) = (view.clone(), choose.clone());
-                        let item = PopupMenuItem::new(*name).checked(ix == chosen);
+                        let item = PopupMenuItem::new(known(name)).checked(ix == chosen);
                         menu.item(item.on_click(move |_, window, cx| {
                             view.update(cx, |this, cx| choose(this, ix, window, cx))
                                 .ok();
@@ -824,8 +850,8 @@ pub fn pick<V: 'static>(
 impl Render for ExportView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let label = match self.total(cx) {
-            Some(total) => format!("Export {}", documents(total)),
-            None => "Export".into(),
+            Some(total) => tf("Export {documents}", &[("documents", &documents(total))]),
+            None => t("Export").into(),
         };
         let nothing = !self.fields.is_empty() && self.ticked.is_empty();
         panel(cx)
@@ -837,11 +863,14 @@ impl Render for ExportView {
                             .ghost()
                             .small()
                             .icon(IconName::ArrowLeft)
-                            .accessibility_label("Back")
-                            .tooltip("Back")
+                            .accessibility_label(t("Back"))
+                            .tooltip(t("Back"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
                     )
-                    .child(title(format!("Export {}", self.place))),
+                    .child(title(tf(
+                        "Export {place}",
+                        &[("place", &self.place.to_string())],
+                    ))),
             )
             .child(
                 h_flex()
