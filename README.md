@@ -119,6 +119,7 @@ See [installation and connection help](https://mqlens.com/docs/). The optional e
 ## Trust and privacy
 
 - No account required and no app telemetry.
+- The map view draws on a world outline built into the app (Natural Earth, public domain). Its optional street map, off by default, loads images from openstreetmap.org, which then sees your IP address and the areas you look at.
 - Connection credentials and settings are encrypted locally with AES-256-GCM and an Argon2id-derived key.
 - Read-only and destructive-operation controls complement your MongoDB permissions and backups.
 - AI is optional. Configured providers or agent clients may receive prompts, schema context, and tool results. Keeping a key in the backend does not mean AI processing stays on your device.

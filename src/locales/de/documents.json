@@ -518,6 +518,7 @@
     "viewModes": {
       "chart": "Diagramm",
       "json": "JSON",
+      "map": "Karte",
       "rawJson": "Roh-JSON",
       "table": "Tabelle",
       "tree": "Baum",
@@ -533,6 +534,19 @@
       "showAll_one": "Alle Spalten anzeigen ({{count}} ausgeblendet)",
       "showAll_other": "Alle Spalten anzeigen ({{count}} ausgeblendet)"
     }
+  },
+  "mapView": {
+    "attribution": "© OpenStreetMap-Mitwirkende",
+    "close": "Schließen",
+    "empty": "Keine Orte in diesen Ergebnissen. Die Karte zeigt GeoJSON-Werte und [Längengrad, Breitengrad]-Paare.",
+    "field": "Ortsfeld",
+    "marker_one": "{{count}} Ort",
+    "marker_other": "{{count}} Orte",
+    "selected_one": "{{count}} Dokument",
+    "selected_other": "{{count}} Dokumente",
+    "shown": "{{shown}} von {{total}} Dokumenten",
+    "streetMap": "Straßenkarte",
+    "streetMapHint": "Lädt Kartenbilder von openstreetmap.org. Der Dienst sieht dann deine IP-Adresse und die angezeigten Gebiete. Deine Dokumente werden nie gesendet."
   },
   "schemaView": {
     "empty": {

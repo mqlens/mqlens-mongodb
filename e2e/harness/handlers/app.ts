@@ -154,6 +154,8 @@ export function registerAppHandlers(backend: Backend, state: E2EState): void {
     // Updater and crash log
     update_check: () => null,
     update_install: () => null,
+    // One blank pixel; the browser tests never reach OpenStreetMap.
+    map_tile: () => Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0)).buffer,
     log_frontend_error: ({ message }) => {
       state.frontendErrors.push(String(message));
       return null;

@@ -278,6 +278,7 @@
     "viewModes": {
       "chart": "Chart",
       "json": "JSON",
+      "map": "Map",
       "rawJson": "Raw JSON",
       "table": "Table",
       "tree": "Tree",
@@ -568,6 +569,19 @@
     },
     "restore": "Restore",
     "title": "History: {{collection}}"
+  },
+  "mapView": {
+    "attribution": "© OpenStreetMap contributors",
+    "close": "Close",
+    "empty": "No locations in these results. The map shows GeoJSON values and [longitude, latitude] pairs.",
+    "field": "Location field",
+    "marker_one": "{{count}} location",
+    "marker_other": "{{count}} locations",
+    "selected_one": "{{count}} document",
+    "selected_other": "{{count}} documents",
+    "shown": "{{shown}} of {{total}} documents",
+    "streetMap": "Street map",
+    "streetMapHint": "Loads map images from openstreetmap.org, which can then see your IP address and the areas you look at. Your documents are never sent."
   },
   "schemaView": {
     "empty": {

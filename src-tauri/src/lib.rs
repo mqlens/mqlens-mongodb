@@ -24,6 +24,7 @@ mod db;
 pub mod durable;
 pub mod mcp;
 pub mod mcp_tools;
+mod map_tiles;
 pub(crate) mod mock_db;
 pub mod monitoring;
 pub mod path_env;
@@ -4885,6 +4886,7 @@ pub fn run() {
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
             log_frontend_error,
+            map_tiles::map_tile,
             run_transaction,
             connect_db,
             cancel_oidc_login,
