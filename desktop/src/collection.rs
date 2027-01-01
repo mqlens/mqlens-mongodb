@@ -11,6 +11,7 @@ use crate::generate::GenerateView;
 use crate::highlight;
 use crate::import::{ImportEvent, ImportView};
 use crate::indexes::IndexesView;
+use crate::language::{t, tf};
 use crate::many::{ManyEvent, ManyView};
 use crate::pipeline::{PipelineEvent, PipelineView};
 use crate::results::Results;
@@ -109,7 +110,7 @@ struct Page {
 
 fn whole() -> Choice {
     Choice {
-        name: "Whole collection",
+        name: t("Whole collection"),
         source: Source::Find {
             query: Find::default(),
             skip: 0,
@@ -158,7 +159,8 @@ impl CollectionView {
                 }
             })
         });
-        let results = cx.new(|_| Results::new(format!("Documents in {place}")));
+        let results =
+            cx.new(|_| Results::new(tf("Documents in {place}", &[("place", &place.to_string())])));
         let watched = [
             cx.observe(&results, |_, _, cx| cx.notify()),
             cx.subscribe_in(&results, window, |this, _, event, window, cx| {
@@ -218,7 +220,7 @@ impl CollectionView {
             Ok(query) => {
                 self.query = query;
                 self.done = leaves_out_g(&typed(&self.filter))
-                    .then(|| "MongoDB has no pattern flag g, so it was left out.".into());
+                    .then(|| t("MongoDB has no pattern flag g, so it was left out.").into());
                 self.start = self.skip.read(cx).value().parse().unwrap_or(0);
                 self.start_count(cx);
                 self.read(self.start, window, cx);
@@ -416,7 +418,7 @@ impl CollectionView {
                     }
                     PipelineEvent::Export(pipeline) => {
                         let pipeline = Choice {
-                            name: "Everything the pipeline gives",
+                            name: t("Everything the pipeline gives"),
                             source: Source::Pipeline(pipeline.clone()),
                         };
                         this.export(vec![pipeline, whole()], 0, window, cx);
@@ -438,13 +440,13 @@ impl CollectionView {
         let mut choices = Vec::new();
         if !read.is_empty() {
             choices.push(Choice {
-                name: "Current results",
+                name: t("Current results"),
                 source: Source::Documents(read),
             });
         }
         if queried {
             choices.push(Choice {
-                name: "Everything the query matches",
+                name: t("Everything the query matches"),
                 source: Source::Find {
                     query: self.query.clone(),
                     skip: self.start,
@@ -682,25 +684,27 @@ impl CollectionView {
     fn summary(&self, cx: &App) -> SharedString {
         let Some(page) = &self.page else {
             let reading = self.running.is_some();
-            return if reading { "Reading documents" } else { "" }.into();
+            return if reading { t("Reading documents") } else { "" }.into();
         };
         let shown = self.results.read(cx).documents().len() as u64;
         if shown == 0 {
             if page.skip > 0 {
-                return format!("Nothing after the first {}", page.skip).into();
+                let skip = page.skip.to_string();
+                return tf("Nothing after the first {count}", &[("count", &skip)]).into();
             }
             return if self.query == Find::default() {
-                "This collection is empty"
+                t("This collection is empty")
             } else {
-                "No documents match"
+                t("No documents match")
             }
             .into();
         }
         let (first, last) = (page.skip + 1, page.skip + shown);
+        let values = [("first", &*first.to_string()), ("last", &last.to_string())];
         let range = if first == last {
-            format!("Showing {first}")
+            tf("Showing {first}", &values[..1])
         } else {
-            format!("Showing {first} to {last}")
+            tf("Showing {first} to {last}", &values)
         };
         // The last page knows better than a count, which may be an estimate.
         let total = if page.more {
@@ -709,7 +713,11 @@ impl CollectionView {
             Some(last)
         };
         match total {
-            Some(total) => format!("{range} of {total}").into(),
+            Some(total) => tf(
+                "{range} of {total}",
+                &[("range", &range), ("total", &total.to_string())],
+            )
+            .into(),
             None => range.into(),
         }
     }
@@ -789,12 +797,12 @@ impl CollectionView {
             .child(
                 h_flex()
                     .gap(px(10.))
-                    .child(input("filter", "Filter", &self.filter))
+                    .child(input("filter", t("Filter"), &self.filter))
                     .child(
                         Button::new("run")
                             .primary()
                             .icon(IconName::Play)
-                            .label("Run")
+                            .label(t("Run"))
                             .loading(self.running.is_some())
                             .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
                     ),
@@ -802,18 +810,22 @@ impl CollectionView {
             .child(
                 h_flex()
                     .gap(px(20.))
-                    .child(input("sort", "Sort", &self.sort))
-                    .child(input("fields", "Fields", &self.fields))
+                    .child(input("sort", t("Sort"), &self.sort))
+                    .child(input("fields", t("Fields"), &self.fields))
                     .child(
                         h_flex()
                             .flex_none()
                             .gap(px(10.))
-                            .child(div().text_color(cx.theme().muted_foreground).child("Skip"))
+                            .child(
+                                div()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t("Skip")),
+                            )
                             .child(
                                 div().w(px(90.)).child(
                                     Input::new(&self.skip)
                                         .id("skip")
-                                        .aria_label("Skip")
+                                        .aria_label(t("Skip"))
                                         .text_size(px(12.5))
                                         .font_family(mono.clone()),
                                 ),
@@ -837,7 +849,7 @@ impl CollectionView {
 
     fn render_writes(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if self.place.connection.is_read_only() {
-            let text = "Writes are blocked";
+            let text = t("Writes are blocked");
             return Some(
                 h_flex()
                     .id("writes-blocked")
@@ -859,10 +871,10 @@ impl CollectionView {
                     Button::new("change-many")
                         .outline()
                         .small()
-                        .label("Change many")
+                        .label(t("Change many"))
                         .dropdown_caret(true)
                         .dropdown_menu(move |menu, _, _| {
-                            let items = [("Update many", false), ("Delete many", true)];
+                            let items = [(t("Update many"), false), (t("Delete many"), true)];
                             items.into_iter().fold(menu, |menu, (name, deletes)| {
                                 let view = view.clone();
                                 menu.item(PopupMenuItem::new(name).on_click(
@@ -883,7 +895,7 @@ impl CollectionView {
                             .outline()
                             .small()
                             .icon(IconName::Upload)
-                            .label("Import")
+                            .label(t("Import"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.show_import(window, cx)),
                             ),
@@ -894,7 +906,7 @@ impl CollectionView {
                         .outline()
                         .small()
                         .icon(IconName::Plus)
-                        .label("Insert")
+                        .label(t("Insert"))
                         .on_click(cx.listener(|this, _, window, cx| this.insert(window, cx))),
                 )
                 .into_any_element()
@@ -921,7 +933,7 @@ impl CollectionView {
                 }))
         };
         let view = cx.weak_entity();
-        let per_page = |size| format!("{size} per page");
+        let per_page = |size: usize| tf("{count} per page", &[("count", &size.to_string())]);
         let more = self.page.as_ref().is_some_and(|page| page.more);
         h_flex()
             .h(px(42.))
@@ -966,14 +978,17 @@ impl CollectionView {
             )
             .child(turn(
                 "previous-page",
-                "Previous page",
+                t("Previous page"),
                 IconName::ChevronLeft,
                 (skip > start).then(|| skip.saturating_sub(size).max(start)),
             ))
-            .child(format!("Page {}", (skip - start) / size + 1))
+            .child(tf(
+                "Page {number}",
+                &[("number", &((skip - start) / size + 1).to_string())],
+            ))
             .child(turn(
                 "next-page",
-                "Next page",
+                t("Next page"),
                 IconName::ChevronRight,
                 more.then_some(skip + size),
             ))
@@ -1021,7 +1036,7 @@ impl Render for CollectionView {
                                 .ghost()
                                 .small()
                                 .icon(IconName::Download)
-                                .label("Export")
+                                .label(t("Export"))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.show_export(window, cx)),
                                 ),
@@ -1031,11 +1046,11 @@ impl Render for CollectionView {
                                 .ghost()
                                 .small()
                                 .icon(IconName::Sparkles)
-                                .accessibility_label("Ask AI")
-                                .tooltip("Ask AI")
+                                .accessibility_label(t("Ask AI"))
+                                .tooltip(t("Ask AI"))
                                 // The others would not fit beside a document.
                                 .when(self.beside.is_none() && !self.asking, |this| {
-                                    this.label("Ask AI")
+                                    this.label(t("Ask AI"))
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.show_assistant(window, cx)
@@ -1046,7 +1061,7 @@ impl Render for CollectionView {
                                 .ghost()
                                 .small()
                                 .icon(IconName::Workflow)
-                                .label("Aggregate")
+                                .label(t("Aggregate"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.show_pipeline(window, cx)
                                 })),
@@ -1056,7 +1071,7 @@ impl Render for CollectionView {
                                 .ghost()
                                 .small()
                                 .icon(IconName::ListChecks)
-                                .label("Schema")
+                                .label(t("Schema"))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.show_schema(window, cx)),
                                 ),
@@ -1067,7 +1082,7 @@ impl Render for CollectionView {
                                     .ghost()
                                     .small()
                                     .icon(IconName::KeyRound)
-                                    .label("Indexes")
+                                    .label(t("Indexes"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.show_indexes(window, cx)
                                     })),

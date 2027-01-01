@@ -1,6 +1,7 @@
 //! Work that goes on while the user does something else.
 
 use crate::engine;
+use crate::language::{t, tf};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -53,8 +54,8 @@ pub enum State {
 
 pub fn documents(count: u64) -> String {
     match count {
-        1 => "1 document".into(),
-        _ => format!("{count} documents"),
+        1 => t("1 document").into(),
+        _ => tf("{count} documents", &[("count", &count.to_string())]),
     }
 }
 
@@ -63,17 +64,21 @@ impl Job {
         match (&self.state, self.total) {
             // A total may be an estimate.
             (State::Running(_), Some(total)) if total >= self.done => {
-                format!("{} of {}", self.done, documents(total)).into()
+                let values = [
+                    ("done", &*self.done.to_string()),
+                    ("total", &documents(total)),
+                ];
+                tf("{done} of {total}", &values).into()
             }
             // What was written to a server stays there.
             (State::Stopped, _) if self.file.is_none() && self.done > 0 => {
-                format!("Stopped after {}", documents(self.done)).into()
+                tf("Stopped after {count}", &[("count", &documents(self.done))]).into()
             }
-            (State::Stopped, _) => "Stopped".into(),
+            (State::Stopped, _) => t("Stopped").into(),
             (State::Finished(outcome), _) => outcome.clone(),
-            (State::Failed(_), _) => "Failed".into(),
+            (State::Failed(_), _) => t("Failed").into(),
             // A server that does it does not tell how far it is.
-            _ if self.done == 0 => "Running".into(),
+            _ if self.done == 0 => t("Running").into(),
             _ => documents(self.done).into(),
         }
     }
@@ -191,13 +196,13 @@ impl Tasks {
         let action = match &job.state {
             State::Running(_) => Some(
                 Button::new(("stop-task", id))
-                    .label("Stop")
-                    .accessibility_label(format!("Stop {}", job.name))
+                    .label(t("Stop"))
+                    .accessibility_label(tf("Stop {name}", &[("name", &job.name)]))
                     .on_click(cx.listener(move |this, _, _, cx| this.stop(id, cx))),
             ),
             State::Finished(_) => job.file.clone().map(|file| {
                 Button::new(("show-file", id))
-                    .label("Show file")
+                    .label(t("Show file"))
                     .on_click(move |_, _, cx| cx.reveal_path(&file))
             }),
             _ => None,
@@ -264,13 +269,13 @@ impl Render for Tasks {
             .child(
                 bar(cx)
                     .justify_between()
-                    .child(title("Tasks"))
+                    .child(title(t("Tasks")))
                     .when(finished, |bar| {
                         bar.child(
                             Button::new("clear-tasks")
                                 .ghost()
                                 .small()
-                                .label("Clear finished")
+                                .label(t("Clear finished"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.list
                                         .retain(|job| matches!(job.state, State::Running(_)));
@@ -283,7 +288,7 @@ impl Render for Tasks {
                 v_flex()
                     .id("tasks")
                     .role(Role::List)
-                    .aria_label("Tasks")
+                    .aria_label(t("Tasks"))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -293,7 +298,7 @@ impl Render for Tasks {
                             div()
                                 .p(px(16.))
                                 .text_color(cx.theme().muted_foreground)
-                                .child("Nothing is running."),
+                                .child(t("Nothing is running.")),
                         )
                     }),
             )

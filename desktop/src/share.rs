@@ -2,6 +2,7 @@
 
 use crate::engine;
 use crate::highlight;
+use crate::language::{t, tf};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -170,7 +171,7 @@ impl ShareView {
             let done = match path {
                 Ok(path) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    let done = format!("Saved to {name}.");
+                    let done = tf("Saved to {name}.", &[("name", &name)]);
                     engine::run(async move { save(&path, &format!("{text}\n")).map(|()| done) })
                         .await
                 }
@@ -196,24 +197,34 @@ impl ShareView {
             ssh.is_some_and(|ssh| ssh.enabled)
         };
         match (self.picked.len(), self.share.passwords) {
-            (0, _) => "Choose a connection.".into(),
+            (0, _) => t("Choose a connection.").into(),
             (count, _) if !self.is_ready() => {
-                let them = if count == 1 { "it" } else { "them" };
-                format!("Asking DNS about the hosts of {them}.").into()
+                let text = match count {
+                    1 => t("Asking DNS about its hosts."),
+                    _ => t("Asking DNS about their hosts."),
+                };
+                text.into()
             }
             (1, passwords) => {
-                let with = if passwords { "with" } else { "without" };
-                let tunnel = match self.picked.iter().any(tunnel) {
-                    true => " Its SSH tunnel is left out.",
-                    false => "",
+                let text = match passwords {
+                    true => t("1 connection, with its password."),
+                    false => t("1 connection, without its password."),
                 };
-                format!("1 connection, {with} its password.{tunnel}").into()
+                match self.picked.iter().any(tunnel) {
+                    true => format!("{text} {}", t("Its SSH tunnel is left out.")).into(),
+                    false => text.into(),
+                }
             }
-            (count, true) => {
-                format!("{count} connections, with passwords. Whoever has this can use them.")
-                    .into()
-            }
-            (count, false) => format!("{count} connections, without passwords.").into(),
+            (count, true) => tf(
+                "{count} connections, with passwords. Whoever has this can use them.",
+                &[("count", &count.to_string())],
+            )
+            .into(),
+            (count, false) => tf(
+                "{count} connections, without passwords.",
+                &[("count", &count.to_string())],
+            )
+            .into(),
         }
     }
 
@@ -252,20 +263,20 @@ impl ShareView {
             .border_color(cx.theme().border)
             .child(check(
                 "share-passwords",
-                "Include passwords",
+                t("Include passwords"),
                 self.share.passwords,
                 |this, on| this.share.passwords = on,
             ))
             .child(check(
                 "share-settings",
-                "Include connection settings",
+                t("Include connection settings"),
                 self.share.settings,
                 |this, on| this.share.settings = on,
             ))
             .when(dns || self.hosts, |form| {
                 form.child(check(
                     "share-hosts",
-                    "List hosts instead of the DNS name",
+                    t("List hosts instead of the DNS name"),
                     self.hosts,
                     |this, on| {
                         this.hosts = on;
@@ -278,16 +289,22 @@ impl ShareView {
                 h_flex()
                     .flex_none()
                     .justify_between()
-                    .child(div().text_color(muted).child(format!(
-                        "Connections, {} of {}",
-                        self.picked.len(),
-                        self.profiles.len()
+                    .child(div().text_color(muted).child(tf(
+                        "Connections, {picked} of {total}",
+                        &[
+                            ("picked", &self.picked.len().to_string()),
+                            ("total", &self.profiles.len().to_string()),
+                        ],
                     )))
                     .child(
                         Button::new("share-all")
                             .link()
                             .small()
-                            .label(if every { "Select none" } else { "Select all" })
+                            .label(if every {
+                                t("Select none")
+                            } else {
+                                t("Select all")
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.picked = match every {
                                     true => BTreeSet::new(),
@@ -339,11 +356,11 @@ impl Render for ShareView {
                             .ghost()
                             .small()
                             .icon(IconName::ArrowLeft)
-                            .accessibility_label("Back")
-                            .tooltip("Back")
+                            .accessibility_label(t("Back"))
+                            .tooltip(t("Back"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
                     )
-                    .child(title("Export connections")),
+                    .child(title(t("Export connections"))),
             )
             .child(
                 h_flex()
@@ -356,7 +373,7 @@ impl Render for ShareView {
                             Editor::new(&self.preview)
                                 .readonly(true)
                                 .bordered(false)
-                                .aria_label("Preview")
+                                .aria_label(t("Preview"))
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .h(relative(1.)),
                         ),
@@ -375,14 +392,14 @@ impl Render for ShareView {
                     .child(
                         Button::new("share-save")
                             .outline()
-                            .label("Save to a file")
+                            .label(t("Save to a file"))
                             .disabled(!self.is_ready())
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     )
                     .child(
                         Button::new("share-copy")
                             .primary()
-                            .label("Copy")
+                            .label(t("Copy"))
                             .disabled(!self.is_ready())
                             .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
                     ),

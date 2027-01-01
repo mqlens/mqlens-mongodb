@@ -2,6 +2,7 @@
 //! shares. The sign-in is this app's own, and gone when it closes.
 
 use crate::engine;
+use crate::language::{t, tf};
 use crate::theme::danger_text;
 use crate::workspace::{Row, alert, cells, open_page};
 use gpui_kit::TestSupportExt as _;
@@ -75,10 +76,10 @@ fn host(account: &ServerAccount) -> &str {
 /// What the account may do with a connection, in words.
 fn may(allows: &[String]) -> SharedString {
     let words = [
-        ("read", "read"),
-        ("write", "write"),
-        ("ddl", "change collections"),
-        ("admin", "administer"),
+        ("read", t("read")),
+        ("write", t("write")),
+        ("ddl", t("change collections")),
+        ("admin", t("administer")),
     ];
     let words: Vec<_> = words
         .iter()
@@ -86,14 +87,19 @@ fn may(allows: &[String]) -> SharedString {
         .map(|(_, word)| *word)
         .collect();
     match words.as_slice() {
-        [] => "Nothing".into(),
-        [_, _, _, _] => "Do everything".into(),
+        [] => t("Nothing").into(),
+        [_, _, _, _] => t("Do everything").into(),
         [first @ .., last] => {
             let text = match first {
-                [] => format!("Only {last}"),
-                _ => format!("{} and {last}", first.join(", ")),
+                [] => tf("Only {what}", &[("what", last)]),
+                _ => tf(
+                    "{first} and {last}",
+                    &[("first", &first.join(t(", "))), ("last", last)],
+                ),
             };
-            (text[..1].to_uppercase() + &text[1..]).into()
+            let mut rest = text.chars();
+            let first = rest.next().map(|first| first.to_uppercase().to_string());
+            (first.unwrap_or_default() + rest.as_str()).into()
         }
     }
 }
@@ -249,13 +255,13 @@ impl ServerView {
                 .into_any_element()
         };
         match &self.shared {
-            _ if self.signed_in.is_none() => {
-                note("Sign in to see the connections your team shares with you.")
-            }
-            Shared::Busy(_) => note("Loading"),
+            _ if self.signed_in.is_none() => note(t(
+                "Sign in to see the connections your team shares with you.",
+            )),
+            Shared::Busy(_) => note(t("Loading")),
             Shared::Failed => div().into_any_element(),
             Shared::Ready(shared) if shared.is_empty() => {
-                note("Nobody has shared a connection with you yet.")
+                note(t("Nobody has shared a connection with you yet."))
             }
             Shared::Ready(shared) => v_flex()
                 .children(shared.iter().map(|shared| self.render_row(shared, cx)))
@@ -271,10 +277,11 @@ impl ServerView {
         let row = Row::shared(shared, may(&shared.allows));
         let named = |what| SharedString::from(format!("{what}/{}/{}", self.ix, shared.id));
         let link = self.links.get(&shared.id);
+        let name = &[("name", shared.name.as_str())];
         let (action, label) = match link {
-            None | Some(Link::Failed(_)) => ("Connect", "Connect to"),
-            Some(Link::Opening(_)) => ("Cancel", "Cancel connecting to"),
-            Some(Link::Open) => ("Disconnect", "Disconnect from"),
+            None | Some(Link::Failed(_)) => (t("Connect"), tf("Connect to {name}", name)),
+            Some(Link::Opening(_)) => (t("Cancel"), tf("Cancel connecting to {name}", name)),
+            Some(Link::Open) => (t("Disconnect"), tf("Disconnect from {name}", name)),
         };
         let error = match link {
             Some(Link::Failed(error)) => Some(alert(named("shared-error"), error)),
@@ -307,7 +314,7 @@ impl ServerView {
                             .small()
                             .w(px(96.))
                             .label(action)
-                            .accessibility_label(format!("{label} {}", shared.name))
+                            .accessibility_label(label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle(one.clone(), cx);
                             })),
@@ -322,8 +329,8 @@ impl Render for ServerView {
         let ix = self.ix;
         let muted = cx.theme().muted_foreground;
         let who: SharedString = match &self.signed_in {
-            Some(session) => format!("signed in as {}", session.email()).into(),
-            None => "not signed in".into(),
+            Some(session) => tf("signed in as {email}", &[("email", session.email())]).into(),
+            None => t("not signed in").into(),
         };
         let host = host(&self.account).to_string();
         let label = format!("{}, {host}, {who}", self.account.name);
@@ -336,32 +343,44 @@ impl Render for ServerView {
         };
         let buttons = match &self.signed_in {
             None => vec![
-                button("server-sign-in", "Sign in", format!("Sign in to {name}"))
-                    .outline()
-                    .on_click(cx.listener(|this, _, window, cx| this.sign_in(window, cx))),
+                button(
+                    "server-sign-in",
+                    t("Sign in"),
+                    tf("Sign in to {name}", &[("name", name)]),
+                )
+                .outline()
+                .on_click(cx.listener(|this, _, window, cx| this.sign_in(window, cx))),
             ],
             Some(session) => [
                 self.manages.then(|| {
                     let (session, name) = (session.clone(), SharedString::from(name.clone()));
-                    button("server-manage", "Manage", format!("Manage {name}"))
-                        .outline()
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(ServerEvent::Manage(session.clone(), name.clone()))
-                        }))
+                    button(
+                        "server-manage",
+                        t("Manage"),
+                        tf("Manage {name}", &[("name", &name)]),
+                    )
+                    .outline()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(ServerEvent::Manage(session.clone(), name.clone()))
+                    }))
                 }),
                 Some(
                     button(
                         "server-again",
-                        "Read again",
-                        format!("Read again what {name} shares"),
+                        t("Read again"),
+                        tf("Read again what {name} shares", &[("name", name)]),
                     )
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.read(cx))),
                 ),
                 Some(
-                    button("server-sign-out", "Sign out", format!("Sign out of {name}"))
-                        .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
+                    button(
+                        "server-sign-out",
+                        t("Sign out"),
+                        tf("Sign out of {name}", &[("name", name)]),
+                    )
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
                 ),
             ]
             .into_iter()
@@ -428,7 +447,7 @@ impl EventEmitter<SignedInTo> for SignInView {}
 
 impl SignInView {
     fn open(account: ServerAccount, window: &mut Window, cx: &mut App) -> Entity<Self> {
-        let title = SharedString::from(format!("Sign in to {}", account.name));
+        let title = SharedString::from(tf("Sign in to {name}", &[("name", &account.name)]));
         let view = cx.new(|cx| Self::new(account, window, cx));
         let shown = view.clone();
         let dialog = window.open_dialog(cx, move |dialog, _, _| {
@@ -573,11 +592,11 @@ impl SignInView {
         let empty = self.password.read(cx).value().is_empty();
         v_flex()
             .gap(px(6.))
-            .child(format!("Password of {}", self.account.email))
+            .child(tf("Password of {email}", &[("email", &self.account.email)]))
             .child(
                 Input::new(&self.password)
                     .id("server-password")
-                    .aria_label("Password")
+                    .aria_label(t("Password"))
                     .mask_toggle()
                     .disabled(working),
             )
@@ -586,7 +605,7 @@ impl SignInView {
                     .primary()
                     .mt(px(8.))
                     .w_full()
-                    .label("Sign in")
+                    .label(t("Sign in"))
                     .loading(working)
                     .disabled(working || empty)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
@@ -594,14 +613,14 @@ impl SignInView {
             .child(
                 div()
                     .text_color(cx.theme().muted_foreground)
-                    .child("MQLens never stores this password."),
+                    .child(t("MQLens never stores this password.")),
             )
             .into_any_element()
     }
 
     fn render_browser(&self, cx: &Context<Self>) -> AnyElement {
         if let Some(page) = self.page.clone() {
-            let text = "Finish signing in in your browser.";
+            let text = t("Finish signing in in your browser.");
             return h_flex()
                 .gap(px(10.))
                 .child(Spinner::new().small())
@@ -619,7 +638,7 @@ impl SignInView {
                     Button::new("browser-again")
                         .link()
                         .small()
-                        .label("Open browser again")
+                        .label(t("Open browser again"))
                         .on_click(move |_, _, cx| open_page(&page, cx)),
                 )
                 .into_any_element();
@@ -633,7 +652,7 @@ impl SignInView {
         v_flex()
             .gap(px(8.))
             .when(providers.is_empty(), |list| {
-                let none = "This server offers no way to sign in through the browser.";
+                let none = t("This server offers no way to sign in through the browser.");
                 list.child(div().text_color(danger_text(cx)).child(none))
             })
             .children(providers.iter().enumerate().map(|(ix, (id, name))| {
@@ -642,7 +661,7 @@ impl SignInView {
                     .outline()
                     .w_full()
                     .icon(IconName::ExternalLink)
-                    .label(format!("Continue with {name}"))
+                    .label(tf("Continue with {name}", &[("name", name)]))
                     .disabled(self.working.is_some())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.continue_with(id.clone(), window, cx)
@@ -676,9 +695,29 @@ impl Render for SignInView {
                 h_flex().justify_end().child(
                     Button::new("cancel-sign-in")
                         .ghost()
-                        .label("Cancel")
+                        .label(t("Cancel"))
                         .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
                 ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::language;
+
+    #[test]
+    fn what_an_account_may_do_is_said_in_each_language() {
+        let may = |allows: &[&str]| {
+            let allows: Vec<_> = allows.iter().map(|class| class.to_string()).collect();
+            may(&allows).to_string()
+        };
+        assert_eq!(may(&["read", "write"]), "Read and write");
+        language::follow("de");
+        assert_eq!(may(&["read"]), "Nur lesen");
+        assert_eq!(may(&["read", "write"]), "Lesen und schreiben");
+        language::follow("zh-Hans");
+        assert_eq!(may(&["read", "write"]), "读取和写入");
     }
 }

@@ -3,6 +3,7 @@
 use crate::document_tree::{DocumentTree, OpenDocument};
 use crate::documents::Documents;
 use crate::highlight;
+use crate::language::t;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -140,11 +141,16 @@ impl Results {
             .gap(gpui_kit::px(4.))
             .child(view(
                 "view-table",
-                "Table",
+                t("Table"),
                 IconName::Table2,
                 ShownAs::Table,
             ))
-            .child(view("view-tree", "Tree", IconName::ListTree, ShownAs::Tree))
+            .child(view(
+                "view-tree",
+                t("Tree"),
+                IconName::ListTree,
+                ShownAs::Tree,
+            ))
             .child(view("view-json", "JSON", IconName::Braces, ShownAs::Json))
     }
 }
@@ -157,7 +163,7 @@ impl Render for Results {
                 (ShownAs::Json, Some(json), _) => Editor::new(json)
                     .readonly(true)
                     .bordered(false)
-                    .aria_label("Documents as JSON")
+                    .aria_label(t("Documents as JSON"))
                     .font_family(cx.theme().mono_font_family.clone())
                     .h(relative(1.))
                     .into_any_element(),

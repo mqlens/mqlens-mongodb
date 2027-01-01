@@ -2,6 +2,7 @@
 
 use crate::engine;
 use crate::highlight;
+use crate::language::{known, t, tf};
 use crate::workspace::alert;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
@@ -105,11 +106,15 @@ impl ChangeView {
         cx: &mut App,
     ) -> Entity<Self> {
         let title: SharedString = match &what {
-            What::Collection(None) => "New database".into(),
-            What::Collection(Some(database)) => format!("New collection in {database}").into(),
-            What::View { database, .. } => format!("New view in {database}").into(),
-            What::Rename(thing) => format!("Rename {}", thing.name()).into(),
-            What::Drop(thing) => format!("Drop {}?", thing.name()).into(),
+            What::Collection(None) => t("New database").into(),
+            What::Collection(Some(database)) => {
+                tf("New collection in {database}", &[("database", database)]).into()
+            }
+            What::View { database, .. } => {
+                tf("New view in {database}", &[("database", database)]).into()
+            }
+            What::Rename(thing) => tf("Rename {name}", &[("name", thing.name())]).into(),
+            What::Drop(thing) => tf("Drop {name}?", &[("name", thing.name())]).into(),
         };
         let view = cx.new(|cx| Self::new(connection, what, unsaved, window, cx));
         let shown = view.clone();
@@ -175,10 +180,10 @@ impl ChangeView {
             database: input("", ""),
             kind: 0,
             time: input("", "at"),
-            sensor: input("", "None"),
+            sensor: input("", t("No field")),
             unit: 0,
             size: input("", "100"),
-            most: input("", "Any number"),
+            most: input("", t("Any number")),
             order: input("", "{ locale: \"en\", strength: 2 }"),
             source: input(source, ""),
             confirm: input("", ""),
@@ -217,7 +222,7 @@ impl ChangeView {
             // Not every server tells, and it can be dropped all the same.
             let Ok(held) = held.await else { return };
             this.update(cx, |this, cx| {
-                this.held = Some(format!("It holds {held}.").into());
+                this.held = Some(tf("It holds {held}.", &[("held", &known(&held))]).into());
                 cx.notify();
             })
             .ok();
@@ -246,7 +251,7 @@ impl ChangeView {
             1 => {
                 let time = text(&self.time);
                 if time.is_empty() {
-                    return Err("Type the field that holds the time.".into());
+                    return Err(t("Type the field that holds the time.").into());
                 }
                 Kind::TimeSeries {
                     time,
@@ -256,10 +261,12 @@ impl ChangeView {
             }
             _ => {
                 let size = text(&self.size).parse::<u32>().ok();
-                let size = size.filter(|size| *size > 0).ok_or("Type a size in MB.")?;
+                let size = size
+                    .filter(|size| *size > 0)
+                    .ok_or(t("Type a size in MB."))?;
                 let documents = match text(&self.most) {
                     most if most.is_empty() => None,
-                    most => Some(most.parse().map_err(|_| "Type a number of documents.")?),
+                    most => Some(most.parse().map_err(|_| t("Type a number of documents."))?),
                 };
                 Kind::Capped {
                     bytes: u64::from(size) * 1024 * 1024,
@@ -284,7 +291,7 @@ impl ChangeView {
         let (name, order, source) = (text(&self.name), text(&self.order), text(&self.source));
         let new_database = text(&self.database);
         if matches!(self.what, What::Collection(None)) && new_database.is_empty() {
-            self.error = Some("Type a name for the database.".into());
+            self.error = Some(t("Type a name for the database.").into());
             return cx.notify();
         }
         let pipeline = self.pipeline.read(cx).value().to_string();
@@ -362,23 +369,25 @@ impl ChangeView {
 
     fn note(&self) -> Option<&'static str> {
         Some(match &self.what {
-            What::Collection(None) => "MongoDB makes a database along with its first collection.",
-            What::Rename(Thing::Database(_)) => {
-                "The server moves every collection to the new name, which can take a while. Programs and roles that use the old name do not follow."
+            What::Collection(None) => {
+                t("MongoDB makes a database along with its first collection.")
             }
-            What::Rename(_) => "Programs that use the old name do not follow.",
-            What::Drop(Thing::Database(_)) => {
-                "This deletes the database and everything in it for everyone. MQLens cannot undo it."
-            }
-            What::Drop(Thing::Collection(..)) => {
-                "This deletes the collection and its indexes for everyone. MQLens cannot undo it."
-            }
+            What::Rename(Thing::Database(_)) => t(
+                "The server moves every collection to the new name, which can take a while. Programs and roles that use the old name do not follow.",
+            ),
+            What::Rename(_) => t("Programs that use the old name do not follow."),
+            What::Drop(Thing::Database(_)) => t(
+                "This deletes the database and everything in it for everyone. MQLens cannot undo it.",
+            ),
+            What::Drop(Thing::Collection(..)) => t(
+                "This deletes the collection and its indexes for everyone. MQLens cannot undo it.",
+            ),
             What::Drop(Thing::View(..)) => {
-                "This deletes the view for everyone. The documents it shows stay where they are."
+                t("This deletes the view for everyone. The documents it shows stay where they are.")
             }
-            What::Drop(Thing::Bucket(..)) => {
-                "This deletes the bucket and every file in it for everyone. MQLens cannot undo it."
-            }
+            What::Drop(Thing::Bucket(..)) => t(
+                "This deletes the bucket and every file in it for everyone. MQLens cannot undo it.",
+            ),
             _ => return None,
         })
     }
@@ -386,12 +395,15 @@ impl ChangeView {
     fn render_kind(&self, cx: &Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let kinds = [
-            ("Standard", "Any documents."),
+            (t("Standard"), t("Any documents.")),
             (
-                "Time series",
-                "Measurements over time, stored in compact buckets.",
+                t("Time series"),
+                t("Measurements over time, stored in compact buckets."),
             ),
-            ("Capped", "A fixed size that drops the oldest documents."),
+            (
+                t("Capped"),
+                t("A fixed size that drops the oldest documents."),
+            ),
         ];
         let about = kinds[self.kind].1;
         // A server makes only the first.
@@ -411,7 +423,7 @@ impl ChangeView {
             Button::new(("unit", ix))
                 .outline()
                 .small()
-                .label(name)
+                .label(known(name))
                 .selected(self.unit == ix)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.unit = ix;
@@ -425,27 +437,27 @@ impl ChangeView {
                     .child(div().text_color(muted).child(about))
             })
             .when(self.kind == 1, |this| {
-                this.child(field("change-time", "Field with the time", &self.time))
+                this.child(field("change-time", t("Field with the time"), &self.time))
                     .child(field(
                         "change-sensor",
-                        "Field that tells the sources apart",
+                        t("Field that tells the sources apart"),
                         &self.sensor,
                     ))
                     .child(
                         v_flex()
                             .gap(px(6.))
-                            .child("Measurements are apart by")
+                            .child(t("Measurements are apart by"))
                             .child(h_flex().gap(px(8.)).children(units)),
                     )
             })
             .when(self.kind == 2, |this| {
-                this.child(field("change-size", "Size in MB", &self.size))
-                    .child(field("change-most", "Most documents", &self.most))
+                this.child(field("change-size", t("Size in MB"), &self.size))
+                    .child(field("change-most", t("Most documents"), &self.most))
             })
             .when(any, |this| {
                 this.child(field(
                     "change-order",
-                    "Text order (collation), or empty to compare by byte. It cannot change later.",
+                    t("Text order (collation), or empty to compare by byte. It cannot change later."),
                     &self.order,
                 ))
             })
@@ -467,20 +479,20 @@ fn field(
 impl Render for ChangeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (verb, danger) = match &self.what {
-            What::Collection(None) => ("Create database", false),
-            What::Collection(_) => ("Create collection", false),
-            What::View { .. } => ("Create view", false),
-            What::Rename(_) => ("Rename", false),
-            What::Drop(Thing::Database(_)) => ("Drop database", true),
-            What::Drop(Thing::Collection(..)) => ("Drop collection", true),
-            What::Drop(Thing::View(..)) => ("Drop view", true),
-            What::Drop(Thing::Bucket(..)) => ("Drop bucket", true),
+            What::Collection(None) => (t("Create database"), false),
+            What::Collection(_) => (t("Create collection"), false),
+            What::View { .. } => (t("Create view"), false),
+            What::Rename(_) => (t("Rename"), false),
+            What::Drop(Thing::Database(_)) => (t("Drop database"), true),
+            What::Drop(Thing::Collection(..)) => (t("Drop collection"), true),
+            What::Drop(Thing::View(..)) => (t("Drop view"), true),
+            What::Drop(Thing::Bucket(..)) => (t("Drop bucket"), true),
         };
         let name = match &self.what {
             What::Drop(_) => None,
-            What::Rename(_) => Some("New name"),
-            What::Collection(None) => Some("First collection"),
-            _ => Some("Name"),
+            What::Rename(_) => Some(t("New name")),
+            What::Collection(None) => Some(t("First collection")),
+            _ => Some(t("Name")),
         };
         let apply = Button::new("apply-change")
             .label(verb)
@@ -500,7 +512,7 @@ impl Render for ChangeView {
                     .child(held)
             }))
             .when(self.unsaved, |this| {
-                let lost = "What you have not saved there is lost too.";
+                let lost = t("What you have not saved there is lost too.");
                 this.child(
                     div()
                         .id("change-unsaved")
@@ -511,23 +523,23 @@ impl Render for ChangeView {
                 )
             })
             .when(matches!(self.what, What::Collection(None)), |this| {
-                this.child(field("change-database", "Database", &self.database))
+                this.child(field("change-database", t("Database"), &self.database))
             })
             .children(name.map(|name| field("change-name", name, &self.name)))
             .when(matches!(self.what, What::Collection(_)), |this| {
                 this.child(self.render_kind(cx))
             })
             .when(matches!(self.what, What::View { .. }), |this| {
-                this.child(field("change-source", "Reads from", &self.source))
+                this.child(field("change-source", t("Reads from"), &self.source))
                     .child(
-                        v_flex().gap(px(6.)).child("Pipeline").child(
+                        v_flex().gap(px(6.)).child(t("Pipeline")).child(
                             div()
                                 .id("change-pipeline")
                                 .test_support()
                                 .h(px(180.))
                                 .child(
                                     Editor::new(&self.pipeline)
-                                        .aria_label("Pipeline")
+                                        .aria_label(t("Pipeline"))
                                         .font_family(mono)
                                         .h(relative(1.)),
                                 ),
@@ -537,7 +549,7 @@ impl Render for ChangeView {
             .children(self.asked().map(|name| {
                 field(
                     "confirm-change",
-                    format!("Type {name} to confirm."),
+                    tf("Type {name} to confirm.", &[("name", name)]),
                     &self.confirm,
                 )
             }))
@@ -549,7 +561,7 @@ impl Render for ChangeView {
                     .child(
                         Button::new("cancel-change")
                             .ghost()
-                            .label("Cancel")
+                            .label(t("Cancel"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(dialog) = this.dialog {
                                     window.close_dialog_by_id(dialog, cx);

@@ -4,7 +4,9 @@
 use crate::document::Place;
 use crate::engine;
 use crate::highlight;
+use crate::language::{t, tf};
 use crate::results::{Results, json};
+use crate::tasks::documents;
 use crate::workspace::{alert, bar, beside, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -98,7 +100,8 @@ impl PipelineView {
             } => this.run(window, cx),
             _ => {}
         });
-        let results = cx.new(|_| Results::new(format!("Results from {place}")));
+        let results =
+            cx.new(|_| Results::new(tf("Results from {place}", &[("place", &place.to_string())])));
         Self {
             place,
             typed: Pipeline::read(NEW_PIPELINE).ok(),
@@ -206,7 +209,7 @@ impl PipelineView {
         });
         self.error = None;
         self.writing = confirmed;
-        self.summary = "Running the pipeline".into();
+        self.summary = t("Running the pipeline").into();
         self.running = Some(cx.spawn_in(window, async move |this, cx| {
             let done = work.await;
             this.update_in(cx, |this, window, cx| {
@@ -216,13 +219,18 @@ impl PipelineView {
                 match done {
                     Ok(page) => {
                         this.summary = match (&to, page.documents.len(), page.more) {
-                            (Some(to), ..) => format!("The results were written to {to}"),
-                            (_, 0, _) => "No results".into(),
-                            (_, 1, _) => "1 result".into(),
-                            (_, count, false) => format!("{count} results"),
-                            (_, count, true) => {
-                                format!("The first {count} results, there are more")
+                            (Some(to), ..) => {
+                                tf("The results were written to {place}", &[("place", to)])
                             }
+                            (_, 0, _) => t("No results").into(),
+                            (_, 1, _) => t("1 result").into(),
+                            (_, count, false) => {
+                                tf("{count} results", &[("count", &count.to_string())])
+                            }
+                            (_, count, true) => tf(
+                                "The first {count} results, there are more",
+                                &[("count", &count.to_string())],
+                            ),
                         }
                         .into();
                         if to.is_some() {
@@ -268,9 +276,11 @@ impl PipelineView {
                 let mut side = |page: Result<Page, String>| -> Side {
                     let page = page?;
                     let count = match page.documents.len() {
-                        1 => "1 document".into(),
-                        count if page.more => format!("the first {count} documents"),
-                        count => format!("{count} documents"),
+                        count if page.more => tf(
+                            "the first {count} documents",
+                            &[("count", &count.to_string())],
+                        ),
+                        count => documents(count as u64),
                     };
                     Ok((count.into(), json(&page.documents, window, cx)))
                 };
@@ -295,7 +305,7 @@ impl PipelineView {
         let database = to.database.as_ref().unwrap_or(&self.place.database);
         match &to.collection {
             Some(collection) => format!("{database}.{collection}"),
-            None => "the place it names".into(),
+            None => t("the place it names").into(),
         }
     }
 
@@ -313,7 +323,7 @@ impl PipelineView {
                     Editor::new(&self.text)
                         .readonly(self.writing)
                         .bordered(false)
-                        .aria_label("Pipeline")
+                        .aria_label(t("Pipeline"))
                         .font_family(cx.theme().mono_font_family.clone())
                         .h(relative(1.)),
                 ),
@@ -336,11 +346,11 @@ impl PipelineView {
                                     .outline()
                                     .small()
                                     .label(format!("{} {name}", ix + 1))
-                                    .accessibility_label(format!(
-                                        "Look at stage {}, {name}",
-                                        ix + 1
+                                    .accessibility_label(tf(
+                                        "Look at stage {number}, {name}",
+                                        &[("number", &(ix + 1).to_string()), ("name", name)],
                                     ))
-                                    .tooltip("See what goes in and what comes out")
+                                    .tooltip(t("See what goes in and what comes out"))
                                     .selected(looked_at == Some(ix))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.look(ix, window, cx)
@@ -355,7 +365,7 @@ impl PipelineView {
                                 Button::new("export-pipeline")
                                     .outline()
                                     .icon(IconName::Download)
-                                    .label("Export")
+                                    .label(t("Export"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(PipelineEvent::Export(typed.clone()))
                                     }))
@@ -366,7 +376,7 @@ impl PipelineView {
                             Button::new("save-view")
                                 .outline()
                                 .icon(IconName::Eye)
-                                .label("Save as view")
+                                .label(t("Save as view"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let text = this.text.read(cx).value().to_string();
                                     cx.emit(PipelineEvent::Save(text));
@@ -377,7 +387,7 @@ impl PipelineView {
                         Button::new("run-pipeline")
                             .primary()
                             .icon(IconName::Play)
-                            .label("Run")
+                            .label(t("Run"))
                             .loading(self.running.is_some())
                             .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
                     ),
@@ -397,8 +407,8 @@ impl PipelineView {
                     .ghost()
                     .small()
                     .icon(IconName::X)
-                    .accessibility_label("Close")
-                    .tooltip("Close")
+                    .accessibility_label(t("Close"))
+                    .tooltip(t("Close"))
                     .disabled(self.writing)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.beside = None;
@@ -413,14 +423,17 @@ impl PipelineView {
             } => {
                 let (into, expected) = (self.name_of(to), expected(to));
                 let what: SharedString = if pipeline.stages().contains(&"$out") {
-                    format!("This replaces everything in {into} with the results.")
+                    tf(
+                        "This replaces everything in {place} with the results.",
+                        &[("place", &into)],
+                    )
                 } else {
-                    format!("This merges the results into {into}.")
+                    tf("This merges the results into {place}.", &[("place", &into)])
                 }
                 .into();
                 panel(cx)
                     .size_full()
-                    .child(head("This pipeline writes".into()))
+                    .child(head(t("This pipeline writes").into()))
                     .child(
                         v_flex()
                             .flex_1()
@@ -438,11 +451,14 @@ impl PipelineView {
                                 this.child(
                                     v_flex()
                                         .gap(px(6.))
-                                        .child(format!("Type {expected} to confirm."))
+                                        .child(tf(
+                                            "Type {name} to confirm.",
+                                            &[("name", &expected)],
+                                        ))
                                         .child(
                                             Input::new(name)
                                                 .id("confirm-target")
-                                                .aria_label("Where it writes")
+                                                .aria_label(t("Where it writes"))
                                                 .font_family(cx.theme().mono_font_family.clone()),
                                         ),
                                 )
@@ -459,7 +475,7 @@ impl PipelineView {
                             .child(
                                 Button::new("write-pipeline")
                                     .danger()
-                                    .label("Run pipeline")
+                                    .label(t("Run pipeline"))
                                     .loading(self.writing)
                                     .disabled(!self.can_write(cx))
                                     .on_click(
@@ -481,7 +497,7 @@ impl PipelineView {
         let muted = cx.theme().muted_foreground;
         let side = |id: &'static str, name: &str, side: Option<&Side>| {
             let said: SharedString = match side {
-                None => format!("{name}, reading documents").into(),
+                None => tf("{name}, reading documents", &[("name", name)]).into(),
                 Some(Ok((count, _))) => format!("{name}, {count}").into(),
                 Some(Err(error)) => error.clone(),
             };
@@ -507,7 +523,7 @@ impl PipelineView {
                         Editor::new(text)
                             .readonly(true)
                             .bordered(false)
-                            .aria_label(format!("{name} as JSON"))
+                            .aria_label(tf("{name} as JSON", &[("name", name)]))
                             .font_family(cx.theme().mono_font_family.clone())
                             .h(relative(1.)),
                     )
@@ -517,11 +533,14 @@ impl PipelineView {
         let name = look.pipeline.stages()[stage].to_string();
         let stale = self.typed.as_ref() != Some(&look.pipeline);
         let hint: SharedString =
-            "The pipeline has changed since. Pick a stage to look again.".into();
+            t("The pipeline has changed since. Pick a stage to look again.").into();
         let sides = look.sides.as_ref();
         panel(cx)
             .size_full()
-            .child(head(format!("Stage {}, {name}", stage + 1)))
+            .child(head(tf(
+                "Stage {number}, {name}",
+                &[("number", &(stage + 1).to_string()), ("name", &name)],
+            )))
             .when(stale, |this| {
                 this.child(
                     div()
@@ -535,8 +554,8 @@ impl PipelineView {
                         .child(hint),
                 )
             })
-            .child(side("stage-in", "In", sides.map(|sides| &sides[0])))
-            .child(side("stage-out", "Out", sides.map(|sides| &sides[1])))
+            .child(side("stage-in", t("In"), sides.map(|sides| &sides[0])))
+            .child(side("stage-out", t("Out"), sides.map(|sides| &sides[1])))
             .into_any_element()
     }
 }
@@ -555,14 +574,17 @@ impl Render for PipelineView {
             .child(
                 bar(cx)
                     .justify_between()
-                    .child(title(format!("Aggregate {}", self.place)))
+                    .child(title(tf(
+                        "Aggregate {place}",
+                        &[("place", &self.place.to_string())],
+                    )))
                     .child(
                         h_flex().flex_none().gap(px(12.)).child(views).child(
                             Button::new("show-documents")
                                 .ghost()
                                 .small()
                                 .icon(IconName::Table2)
-                                .label("Documents")
+                                .label(t("Documents"))
                                 .on_click(
                                     cx.listener(|_, _, _, cx| cx.emit(PipelineEvent::Closed)),
                                 ),

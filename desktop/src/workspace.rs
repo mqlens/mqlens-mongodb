@@ -12,6 +12,7 @@ use crate::engine;
 use crate::files::FilesView;
 use crate::generate::GenerateView;
 use crate::import::{ImportEvent, ImportView};
+use crate::language::{known, t, tf};
 use crate::manage::{self, ManageView};
 use crate::monitor::MonitorView;
 use crate::restore::RestoreView;
@@ -147,20 +148,24 @@ impl Test {
     /// How it stands, as a screen reader says it.
     fn label(&self) -> SharedString {
         match self.failure() {
-            Some((phase, error)) => format!("{} failed. {error}", phase_name(phase)).into(),
-            None if self.running.is_some() => "Testing".into(),
-            None => "The test passed.".into(),
+            Some((phase, error)) => tf(
+                "{step} failed. {error}",
+                &[("step", phase_name(phase)), ("error", error)],
+            )
+            .into(),
+            None if self.running.is_some() => t("Testing").into(),
+            None => t("The test passed.").into(),
         }
     }
 }
 
 fn phase_name(phase: &TestPhase) -> &'static str {
     match phase {
-        TestPhase::Parse => "Read the address",
-        TestPhase::Resolve => "Find the host",
-        TestPhase::Connect => "Reach the server",
-        TestPhase::Authenticate => "Sign in through the browser",
-        TestPhase::Ping => "Get an answer from MongoDB",
+        TestPhase::Parse => t("Read the address"),
+        TestPhase::Resolve => t("Find the host"),
+        TestPhase::Connect => t("Reach the server"),
+        TestPhase::Authenticate => t("Sign in through the browser"),
+        TestPhase::Ping => t("Get an answer from MongoDB"),
     }
 }
 
@@ -299,8 +304,8 @@ impl Row {
         Self {
             name: profile.name.clone().into(),
             hosts: summary.hosts.into(),
-            topology: summary.topology.into(),
-            sign_in: summary.sign_in.into(),
+            topology: known(summary.topology).into(),
+            sign_in: known(&summary.sign_in).into(),
             safeguard: safeguard(profile.connection_mode),
             color: profile.color_tag.as_deref().and_then(parse_color),
         }
@@ -311,7 +316,7 @@ impl Row {
         Self {
             name: shared.name.clone().into(),
             hosts: shared.tags.join(", ").into(),
-            topology: shared.kind.clone().into(),
+            topology: known(&shared.kind).into(),
             sign_in: may,
             safeguard: safeguard(shared.mode),
             color: None,
@@ -335,8 +340,8 @@ impl Row {
 fn safeguard(mode: ConnectionMode) -> Option<SharedString> {
     match mode {
         ConnectionMode::Normal => None,
-        ConnectionMode::ConfirmDestructive => Some("Confirm destructive".into()),
-        ConnectionMode::ReadOnly => Some("Read-only".into()),
+        ConnectionMode::ConfirmDestructive => Some(t("Confirm destructive").into()),
+        ConnectionMode::ReadOnly => Some(t("Read-only").into()),
     }
 }
 
@@ -394,7 +399,10 @@ impl Workspace {
         let (servers, servers_error) = match servers {
             Ok(servers) => (servers, None),
             Err(error) => {
-                let error = format!("MQLens could not read your MQLens Servers: {error}");
+                let error = tf(
+                    "MQLens could not read your MQLens Servers: {error}",
+                    &[("error", &error)],
+                );
                 (Vec::new(), Some(error.into()))
             }
         };
@@ -881,25 +889,25 @@ impl Workspace {
         let again = {
             let id = id.clone();
             let again = cx.listener(move |this: &mut Self, _, _, cx| this.load(&id, true, cx));
-            PopupMenuItem::new("Read again").on_click(again)
+            PopupMenuItem::new(t("Read again")).on_click(again)
         };
         let copy = {
             let id = id.clone();
             let copy = cx
                 .listener(move |this: &mut Self, _, window, cx| this.copy(id.clone(), window, cx));
-            PopupMenuItem::new("Copy to").on_click(copy)
+            PopupMenuItem::new(t("Copy to")).on_click(copy)
         };
         let dump = {
             let id = id.clone();
             let dump = cx
                 .listener(move |this: &mut Self, _, window, cx| this.dump(id.clone(), window, cx));
-            PopupMenuItem::new("Dump").on_click(dump)
+            PopupMenuItem::new(t("Dump")).on_click(dump)
         };
         let shell = {
             let id = id.clone();
             let shell = cx
                 .listener(move |this: &mut Self, _, window, cx| this.shell(id.clone(), window, cx));
-            PopupMenuItem::new("Open shell").on_click(shell)
+            PopupMenuItem::new(t("Open shell")).on_click(shell)
         };
         let view = |database: &str, source: &str| What::View {
             database: database.into(),
@@ -915,11 +923,11 @@ impl Workspace {
                     let restore = cx.listener(move |this: &mut Self, _, window, cx| {
                         this.restore(ix, window, cx)
                     });
-                    menu.item(PopupMenuItem::new("Restore").on_click(restore))
+                    menu.item(PopupMenuItem::new(t("Restore")).on_click(restore))
                 })
                 .when(open.connection.may_manage(), |menu| menu.item(shell))
                 .when(shapes, |menu| {
-                    menu.item(item("New database", What::Collection(None), false))
+                    menu.item(item(t("New database"), What::Collection(None), false))
                 }),
             Node::Database(_, database) => {
                 let whole = Thing::Database(database.into());
@@ -929,7 +937,7 @@ impl Workspace {
                     .when(open.connection.may_manage(), |menu| menu.item(shell))
                     .when(shapes, |menu| {
                         let collection = What::Collection(Some(database.into()));
-                        menu.item(item("New collection", collection, false))
+                        menu.item(item(t("New collection"), collection, false))
                     })
                     .when(writable, |menu| {
                         let add = |generates| {
@@ -939,16 +947,16 @@ impl Workspace {
                             })
                         };
                         let (import, generate) = (add(false), add(true));
-                        menu.item(PopupMenuItem::new("Import").on_click(import))
-                            .item(PopupMenuItem::new("Generate").on_click(generate))
+                        menu.item(PopupMenuItem::new(t("Import")).on_click(import))
+                            .item(PopupMenuItem::new(t("Generate")).on_click(generate))
                     })
                     .when(shapes, |menu| {
-                        menu.item(item("New view", view(database, ""), false))
+                        menu.item(item(t("New view"), view(database, ""), false))
                     })
                     .when(shapes && !OWN.contains(&database), |menu| {
                         menu.separator()
-                            .item(item("Rename", What::Rename(whole.clone()), true))
-                            .item(item("Drop database", What::Drop(whole), true).danger())
+                            .item(item(t("Rename"), What::Rename(whole.clone()), true))
+                            .item(item(t("Drop database"), What::Drop(whole), true).danger())
                     })
             }
             Node::Collection(_, database, name) => {
@@ -960,7 +968,7 @@ impl Workspace {
                     let export = cx.listener(move |this: &mut Self, _, window, cx| {
                         this.open_page(id.clone(), window, cx, CollectionView::show_export)
                     });
-                    menu.item(PopupMenuItem::new("Export").on_click(export))
+                    menu.item(PopupMenuItem::new(t("Export")).on_click(export))
                 });
                 let copies = matches!(group, Some("Collections" | "Views"));
                 let menu = menu.when(copies, |menu| {
@@ -970,7 +978,7 @@ impl Workspace {
                     });
                     menu.item(copy)
                         .item(dump)
-                        .item(PopupMenuItem::new("Compare with").on_click(compare))
+                        .item(PopupMenuItem::new(t("Compare with")).on_click(compare))
                 });
                 let menu = menu.when(writable && group == Some("Collections"), |menu| {
                     let there = id.clone();
@@ -981,26 +989,26 @@ impl Workspace {
                     let generate = cx.listener(move |this: &mut Self, _, window, cx| {
                         this.open_page(id.clone(), window, cx, CollectionView::show_generate)
                     });
-                    menu.item(PopupMenuItem::new("Import").on_click(import))
-                        .item(PopupMenuItem::new("Generate").on_click(generate))
+                    menu.item(PopupMenuItem::new(t("Import")).on_click(import))
+                        .item(PopupMenuItem::new(t("Generate")).on_click(generate))
                 });
                 match group.filter(|_| shapes) {
                     Some("Collections") => {
                         let thing = Thing::Collection(place, name.clone());
-                        menu.item(item("New view", view(database, &name), false))
+                        menu.item(item(t("New view"), view(database, &name), false))
                             .separator()
-                            .item(item("Rename", What::Rename(thing.clone()), true))
-                            .item(item("Drop collection", What::Drop(thing), true).danger())
+                            .item(item(t("Rename"), What::Rename(thing.clone()), true))
+                            .item(item(t("Drop collection"), What::Drop(thing), true).danger())
                     }
                     Some("Views") => {
                         let thing = Thing::View(place, name.clone());
-                        menu.item(item("New view", view(database, &name), false))
+                        menu.item(item(t("New view"), view(database, &name), false))
                             .separator()
-                            .item(item("Drop view", What::Drop(thing), true).danger())
+                            .item(item(t("Drop view"), What::Drop(thing), true).danger())
                     }
                     Some(BUCKETS) => {
                         let thing = Thing::Bucket(place, name);
-                        menu.item(item("Drop bucket", What::Drop(thing), true).danger())
+                        menu.item(item(t("Drop bucket"), What::Drop(thing), true).danger())
                     }
                     _ => menu,
                 }
@@ -1349,11 +1357,11 @@ impl Workspace {
                         .map(|name| self.database_item(&id, name, open))
                         .collect()
                 });
-                let mut own = vec![TreeItem::new(format!("{id}//monitor"), "Monitor")];
+                let mut own = vec![TreeItem::new(format!("{id}//monitor"), t("Monitor"))];
                 if open.connection.may_look_into() {
-                    own.push(TreeItem::new(format!("{id}//users"), "Users and roles"));
+                    own.push(TreeItem::new(format!("{id}//users"), t("Users and roles")));
                 }
-                own.push(TreeItem::new(format!("{id}//changes"), "Live changes"));
+                own.push(TreeItem::new(format!("{id}//changes"), t("Live changes")));
                 children.splice(0..0, own);
                 self.folder(id, name.clone(), children)
             })
@@ -1386,7 +1394,7 @@ impl Workspace {
         let children = match open.collections.get(name) {
             None => Vec::new(),
             Some(load) => load.items(&id, |collections| {
-                let changes = TreeItem::new(format!("{id}//changes"), "Live changes");
+                let changes = TreeItem::new(format!("{id}//changes"), t("Live changes"));
                 let groups = self.groups(&id, collections);
                 [changes].into_iter().chain(groups).collect()
             }),
@@ -1427,7 +1435,7 @@ impl Workspace {
             .map(|(group, mut names)| {
                 names.sort();
                 let id = format!("{parent}/{group}");
-                let label = format!("{group}, {}", names.len());
+                let label = format!("{}, {}", known(group), names.len());
                 let children = names
                     .into_iter()
                     .map(|name| TreeItem::new(format!("{id}/{name}"), name))
@@ -1449,7 +1457,7 @@ impl Workspace {
                     .child(div().flex_1())
                     .m(px(8.))
                     .icon(IconName::Server)
-                    .label("All connections")
+                    .label(t("All connections"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.leave(window, cx, |this, _, cx| {
                             this.showing = None;
@@ -1467,8 +1475,8 @@ impl Workspace {
                     .mb(px(8.))
                     .icon(IconName::ListTodo)
                     .label(match self.tasks.read(cx).running() {
-                        0 => "Tasks".into(),
-                        running => format!("Tasks, {running} running"),
+                        0 => t("Tasks").to_string(),
+                        running => tf("Tasks, {count} running", &[("count", &running.to_string())]),
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.leave(window, cx, |this, _, cx| {
@@ -1555,8 +1563,8 @@ impl Workspace {
             .child(div().flex_1())
             .icon(IconName::Plug)
             .label(match self.agents.read(cx).is_on() {
-                true => "AI agents, on",
-                false => "AI agents",
+                true => t("AI agents, on"),
+                false => t("AI agents"),
             })
             .on_click(cx.listener(|this, _, window, cx| {
                 this.leave(window, cx, |this, _, cx| {
@@ -1589,7 +1597,7 @@ impl Workspace {
             .min_w_0()
             .child(
                 bar(cx)
-                    .child(title("Connections"))
+                    .child(title(t("Connections")))
                     .child(div().text_color(muted).child(self.saved.len().to_string()))
                     .child(div().flex_1())
                     .when(!self.has_sidebar(cx), |bar| {
@@ -1600,7 +1608,7 @@ impl Workspace {
                             Button::new("export-connections")
                                 .ghost()
                                 .icon(IconName::Upload)
-                                .label("Export")
+                                .label(t("Export"))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.share(window, cx)),
                                 ),
@@ -1611,7 +1619,7 @@ impl Workspace {
                 v_flex()
                     .id("connections")
                     .role(Role::List)
-                    .aria_label("Connections")
+                    .aria_label(t("Connections"))
                     .test_support()
                     .flex_1()
                     .min_h_0()
@@ -1634,7 +1642,7 @@ impl Workspace {
                             div()
                                 .p(px(16.))
                                 .text_color(muted)
-                                .child("No saved connections yet."),
+                                .child(t("No saved connections yet.")),
                         )
                     }),
             )
@@ -1657,12 +1665,12 @@ impl<T> Load<T> {
         let note =
             |text: SharedString| vec![TreeItem::new(format!("{parent}//"), text).disabled(true)];
         match self {
-            Load::Busy(_) => note("Loading".into()),
+            Load::Busy(_) => note(t("Loading").into()),
             Load::Failed(error) => note(error.clone()),
             Load::Ready(value) => {
                 let items = ready(value);
                 if items.is_empty() {
-                    note("Empty".into())
+                    note(t("Empty").into())
                 } else {
                     items
                 }
@@ -1753,7 +1761,7 @@ impl RenderOnce for Alert {
 }
 
 fn render_sign_in(ix: usize, page: SharedString, cx: &App) -> impl IntoElement {
-    let text = "Finish signing in in your browser.";
+    let text = t("Finish signing in in your browser.");
     h_flex()
         .pl(px(42.))
         .pb(px(10.))
@@ -1771,7 +1779,7 @@ fn render_sign_in(ix: usize, page: SharedString, cx: &App) -> impl IntoElement {
             Button::new(("open-browser", ix))
                 .link()
                 .small()
-                .label("Open browser again")
+                .label(t("Open browser again"))
                 .on_click(move |_, _, cx| open_page(&page, cx)),
         )
 }
@@ -1869,10 +1877,11 @@ pub fn cells(row: &Row, cx: &App) -> gpui_kit::Div {
 fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoElement {
     let theme = cx.theme();
     let row = &saved.row;
+    let name = &[("name", row.name.as_ref())];
     let (action, label) = match saved.link {
-        Link::Closed(_) => ("Connect", format!("Connect to {}", row.name)),
-        Link::Opening(_) => ("Cancel", format!("Cancel connecting to {}", row.name)),
-        Link::Open(_) => ("Disconnect", format!("Disconnect from {}", row.name)),
+        Link::Closed(_) => (t("Connect"), tf("Connect to {name}", name)),
+        Link::Opening(_) => (t("Cancel"), tf("Cancel connecting to {name}", name)),
+        Link::Open(_) => (t("Disconnect"), tf("Disconnect from {name}", name)),
     };
     let line = cells(row, cx)
         .child(
@@ -1880,8 +1889,8 @@ fn render_row(ix: usize, saved: &Saved, cx: &Context<Workspace>) -> impl IntoEle
                 .w(px(64.))
                 .when(matches!(saved.link, Link::Closed(_)), |slot| {
                     let (action, label) = match saved.attempt() {
-                        None => ("Test", format!("Test {}", row.name)),
-                        Some(_) => ("Stop", format!("Stop testing {}", row.name)),
+                        None => (t("Test"), tf("Test {name}", name)),
+                        Some(_) => (t("Stop"), tf("Stop testing {name}", name)),
                     };
                     slot.child(
                         Button::new(("test", ix))

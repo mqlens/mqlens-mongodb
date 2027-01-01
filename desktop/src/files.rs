@@ -5,6 +5,7 @@ use crate::documents::Documents;
 use crate::engine;
 use crate::highlight;
 use crate::indexes::bytes;
+use crate::language::{t, tf};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -79,7 +80,7 @@ type Done = (String, Option<String>);
 
 impl FilesView {
     pub fn new(place: Place, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Part of a name"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("Part of a name")));
         let filtering = cx.subscribe_in(&filter, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::Change) {
                 this.read(window, cx);
@@ -155,7 +156,7 @@ impl FilesView {
             ]
         };
         let page = Page {
-            columns: ["Name", "Size", "Uploaded", "Type"]
+            columns: [t("Name"), t("Size"), t("Uploaded"), t("Type")]
                 .map(String::from)
                 .into(),
             rows: files.iter().map(row).collect(),
@@ -311,7 +312,7 @@ impl FilesView {
 
     fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.work = None;
-        self.done = "Stopped. ".into();
+        self.done = format!("{} ", t("Stopped."));
         self.read(window, cx);
         cx.notify();
     }
@@ -327,8 +328,11 @@ impl FilesView {
         }
         let total = files.iter().map(|file| file.size).sum();
         let doing = match &files[..] {
-            [file] => format!("Uploading {}", file.label),
-            files => format!("Uploading {} files", files.len()),
+            [file] => tf("Uploading {name}", &[("name", &file.label)]),
+            files => tf(
+                "Uploading {count} files",
+                &[("count", &files.len().to_string())],
+            ),
         };
         let files: Vec<_> = files
             .iter()
@@ -356,9 +360,12 @@ impl FilesView {
             }
             let done = files.len() - failed.len();
             let done = match files.len() {
-                1 if done == 1 => format!("Uploaded {}. ", files[0].3),
+                1 if done == 1 => tf("Uploaded {name}.", &[("name", &files[0].3)]) + " ",
                 1 => String::new(),
-                all => format!("Uploaded {done} of {all} files. "),
+                all => {
+                    let values = [("done", &*done.to_string()), ("total", &all.to_string())];
+                    tf("Uploaded {done} of {total} files.", &values) + " "
+                }
             };
             Ok((done, (!failed.is_empty()).then(|| failed.join("\n"))))
         });
@@ -401,7 +408,7 @@ impl FilesView {
         cx: &mut Context<Self>,
     ) {
         let place = self.place.clone();
-        let doing = format!("Downloading {}", file.name);
+        let doing = tf("Downloading {name}", &[("name", &file.name)]);
         self.start(doing, file.size, window, cx, |tell| async move {
             let tell = |fetched| {
                 tell.send(fetched).ok();
@@ -411,7 +418,10 @@ impl FilesView {
                 .connection
                 .download(database, bucket, &file, &path, &tell);
             fetch.await?;
-            Ok((format!("Downloaded {}. ", file.name), None))
+            Ok((
+                tf("Downloaded {name}.", &[("name", &file.name)]) + " ",
+                None,
+            ))
         });
     }
 
@@ -426,16 +436,22 @@ impl FilesView {
         let (place, file) = (self.place.clone(), file.clone());
         let name = name.read(cx).value().to_string();
         if name.trim().is_empty() {
-            self.error = Some("Type a name.".into());
+            self.error = Some(t("Type a name.").into());
             return cx.notify();
         }
         self.beside = None;
-        let doing = format!("Renaming {}", file.name);
+        let doing = tf("Renaming {name}", &[("name", &file.name)]);
         self.start(doing, 0, window, cx, |_| async move {
             let (database, bucket) = (&place.database, &place.collection);
             let rename = place.connection.rename_file(database, bucket, &file, &name);
             rename.await?;
-            Ok((format!("Renamed {} to {name}. ", file.name), None))
+            Ok((
+                tf(
+                    "Renamed {name} to {new}.",
+                    &[("name", &file.name), ("new", &name)],
+                ) + " ",
+                None,
+            ))
         });
     }
 
@@ -446,13 +462,12 @@ impl FilesView {
             let (this, file) = (this.clone(), file.clone());
             dialog
                 .confirm()
-                .title("Delete this file?")
-                .description(format!(
-                    "{}, {}. This cannot be undone.",
-                    file.name,
-                    bytes(file.size)
+                .title(t("Delete this file?"))
+                .description(tf(
+                    "{name}, {size}. This cannot be undone.",
+                    &[("name", &file.name), ("size", &bytes(file.size))],
                 ))
-                .ok_text("Delete file")
+                .ok_text(t("Delete file"))
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, window, cx| {
                     let file = file.clone();
@@ -468,14 +483,14 @@ impl FilesView {
         }
         let place = self.place.clone();
         self.beside = None;
-        let doing = format!("Deleting {}", file.name);
+        let doing = tf("Deleting {name}", &[("name", &file.name)]);
         self.start(doing, 0, window, cx, |_| async move {
             let (database, bucket) = (&place.database, &place.collection);
             place
                 .connection
                 .delete_file(database, bucket, &file)
                 .await?;
-            Ok((format!("Deleted {}. ", file.name), None))
+            Ok((tf("Deleted {name}.", &[("name", &file.name)]) + " ", None))
         });
     }
 
@@ -489,17 +504,22 @@ impl FilesView {
         }
         if self.table.is_none() {
             let reading = self.error.is_none();
-            return if reading { "Reading files" } else { "" }.into();
+            return if reading { t("Reading files") } else { "" }.into();
         }
         let size = bytes(self.files.iter().map(|file| file.size).sum());
-        let done = &self.done;
-        match self.files.len() {
-            count if self.more => format!("{done}The first {count} files. Filter to find others"),
-            0 => format!("{done}No files"),
-            1 => format!("{done}1 file, {size}"),
-            count => format!("{done}{count} files, {size}"),
-        }
-        .into()
+        let files = match self.files.len() {
+            count if self.more => tf(
+                "The first {count} files. Filter to find others",
+                &[("count", &count.to_string())],
+            ),
+            0 => t("No files").into(),
+            1 => tf("1 file, {size}", &[("size", &size)]),
+            count => tf(
+                "{count} files, {size}",
+                &[("count", &count.to_string()), ("size", &size)],
+            ),
+        };
+        format!("{}{files}", self.done).into()
     }
 
     fn render_beside(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -512,8 +532,8 @@ impl FilesView {
                     .ghost()
                     .small()
                     .icon(IconName::X)
-                    .accessibility_label("Close")
-                    .tooltip("Close")
+                    .accessibility_label(t("Close"))
+                    .tooltip(t("Close"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.change(window, cx, |this, _, _| this.beside = None)
                     })),
@@ -550,14 +570,14 @@ impl FilesView {
                         .flex_none()
                         .p(px(16.))
                         .gap(px(6.))
-                        .child("Name")
+                        .child(t("Name"))
                         .child(
                             h_flex()
                                 .gap(px(8.))
                                 .child(
                                     Input::new(name)
                                         .id("file-name")
-                                        .aria_label("Name")
+                                        .aria_label(t("Name"))
                                         .disabled(!writable || busy)
                                         .flex_1(),
                                 )
@@ -565,7 +585,7 @@ impl FilesView {
                                     this.child(
                                         Button::new("rename-file")
                                             .outline()
-                                            .label("Rename")
+                                            .label(t("Rename"))
                                             .disabled(!self.can_rename(cx))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.rename(window, cx)
@@ -576,7 +596,7 @@ impl FilesView {
                 )
                 .child(text(
                     "file-text",
-                    "About the file",
+                    t("About the file"),
                     Editor::new(about).readonly(true),
                 ))
                 .child(
@@ -585,7 +605,7 @@ impl FilesView {
                             Button::new("delete-file")
                                 .ghost()
                                 .icon(IconName::Trash)
-                                .label("Delete")
+                                .label(t("Delete"))
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.ask_to_delete(window, cx)
@@ -595,7 +615,7 @@ impl FilesView {
                     .child(
                         Button::new("download")
                             .primary()
-                            .label("Download")
+                            .label(t("Download"))
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.download(window, cx))),
                     ),
@@ -617,15 +637,15 @@ impl FilesView {
                         .child(
                             Input::new(&file.name)
                                 .id(("upload-name", ix))
-                                .aria_label(format!("Name of {}", file.label)),
+                                .aria_label(tf("Name of {name}", &[("name", &file.label)])),
                         )
                 });
                 let (what, start) = match files.len() {
-                    1 => ("Upload 1 file".to_string(), "Upload".to_string()),
-                    count => (
-                        format!("Upload {count} files"),
-                        format!("Upload {count} files"),
-                    ),
+                    1 => (t("Upload 1 file").to_string(), t("Upload").to_string()),
+                    count => {
+                        let what = tf("Upload {count} files", &[("count", &count.to_string())]);
+                        (what.clone(), what)
+                    }
                 };
                 panel(cx)
                     .size_full()
@@ -640,11 +660,15 @@ impl FilesView {
                             .children(names),
                     )
                     .child(div().flex_none().px(px(16.)).pb(px(8.)).child(if several {
-                        "Metadata for all of them"
+                        t("Metadata for all of them")
                     } else {
-                        "Metadata"
+                        t("Metadata")
                     }))
-                    .child(text("upload-metadata", "Metadata", Editor::new(metadata)))
+                    .child(text(
+                        "upload-metadata",
+                        t("Metadata"),
+                        Editor::new(metadata),
+                    ))
                     .child(
                         foot.child(
                             Button::new("start-upload")
@@ -672,14 +696,17 @@ impl Render for FilesView {
             .child(
                 bar(cx)
                     .justify_between()
-                    .child(title(format!("Files in {}", self.place)))
+                    .child(title(tf(
+                        "Files in {place}",
+                        &[("place", &self.place.to_string())],
+                    )))
                     .when(self.place.writable, |this| {
                         this.child(
                             Button::new("upload")
                                 .outline()
                                 .small()
                                 .icon(IconName::Upload)
-                                .label("Upload")
+                                .label(t("Upload"))
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.change(window, cx, Self::choose)
@@ -691,7 +718,7 @@ impl Render for FilesView {
                 div().flex_none().px(px(16.)).py(px(10.)).child(
                     Input::new(&self.filter)
                         .id("files-filter")
-                        .aria_label("Filter by name"),
+                        .aria_label(t("Filter by name")),
                 ),
             )
             .children(self.error.as_ref().map(|error| {
@@ -732,7 +759,7 @@ impl Render for FilesView {
                                 Button::new("stop")
                                     .outline()
                                     .small()
-                                    .label("Stop")
+                                    .label(t("Stop"))
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.stop(window, cx)),
                                     ),

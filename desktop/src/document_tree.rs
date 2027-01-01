@@ -1,5 +1,6 @@
 //! A page of documents as a tree, read level by level as it is opened.
 
+use crate::language::{t, tf};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
@@ -74,7 +75,10 @@ impl DocumentTree {
                     value: id
                         .map_or_else(String::new, |id| format!("_id: {}", id.value))
                         .into(),
-                    kind: format!("{count} field{}", if count == 1 { "" } else { "s" }).into(),
+                    kind: match count {
+                        1 => t("1 field").into(),
+                        _ => tf("{count} fields", &[("count", &count.to_string())]).into(),
+                    },
                     document: Some(ix),
                 };
                 let id = format!("tree/{ix}").into();
@@ -165,8 +169,8 @@ impl Render for DocumentTree {
                             .ghost()
                             .xsmall()
                             .icon(IconName::PanelRightOpen)
-                            .accessibility_label("Open document")
-                            .tooltip("Open document")
+                            .accessibility_label(t("Open document"))
+                            .tooltip(t("Open document"))
                             .on_click(move |_, _, cx| {
                                 // The row would open or close as well.
                                 cx.stop_propagation();

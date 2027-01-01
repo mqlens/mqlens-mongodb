@@ -5,8 +5,8 @@ use gpui_kit::test::{
     ElementSnapshot, TestAppContextExt as _, TestQueryExt as _, TestWindowExt as _,
 };
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, ElementId, Role, TestAppContext, VisualTestContext, Window,
-    base::Root, px, size,
+    AnyWindowHandle, AppContext as _, ElementId, Role, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, Window, base::Root, point, px, size,
 };
 use mongodb::bson::{Document, doc};
 use mqlens_core::mcp::Affects;
@@ -333,15 +333,25 @@ async fn choose(cx: &mut TestAppContext, window: AnyWindowHandle, item: &'static
         window.elements().iter().any(is_it)
     })
     .await;
-    let at = look(cx, window, |window| {
-        window
-            .elements()
-            .iter()
-            .find(|e| is_it(e))
-            .unwrap()
-            .bounds()
-            .center()
-    });
+    let places = |cx: &mut TestAppContext| {
+        look(cx, window, |window| {
+            let elements = window.elements();
+            let item = elements.iter().find(|e| is_it(e)).unwrap();
+            let menu = elements.iter().rfind(|e| e.role() == Some(Role::Menu));
+            (item.bounds().center(), menu.unwrap().bounds())
+        })
+    };
+    // A long menu shows it only after some scrolling.
+    let (at, menu) = places(cx);
+    if !menu.contains(&at) {
+        let down = point(px(0.), menu.center().y - at.y);
+        VisualTestContext::from_window(window, cx).simulate_event(ScrollEvent {
+            position: menu.center(),
+            delta: ScrollDelta::Pixels(down),
+            ..Default::default()
+        });
+    }
+    let (at, _) = places(cx);
     VisualTestContext::from_window(window, cx).simulate_click(at, Default::default());
     cx.run_until_parked();
 }
@@ -1725,7 +1735,7 @@ async fn a_server_can_be_monitored(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    // The first of all tests, since a long menu shows only its first names.
+
     let name = format!("mqlens_a_desktop_monitor_{}", std::process::id());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {

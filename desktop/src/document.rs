@@ -3,6 +3,7 @@
 use crate::completion::{Completion, Known};
 use crate::engine;
 use crate::highlight;
+use crate::language::{t, tf};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -126,12 +127,11 @@ impl DocumentView {
     /// compared with it.
     pub fn compared(&self, cx: &App) -> Option<(SharedString, Arc<Opened>)> {
         let opened = self.opened.clone().filter(|_| self.comparing)?;
-        let stored = if self.is_changed(cx) {
-            " as stored"
-        } else {
-            ""
+        let name = match self.is_changed(cx) {
+            true => tf("{name} as stored", &[("name", &opened.id_text())]),
+            false => opened.id_text().to_string(),
         };
-        Some((format!("{}{stored}", opened.id_text()).into(), opened))
+        Some((name.into(), opened))
     }
 
     pub fn end_compare(&mut self, cx: &mut Context<Self>) {
@@ -212,14 +212,18 @@ impl DocumentView {
             return;
         };
         // The row picked in the table may be another one by now.
-        let what = format!("{} in {}.", opened.id_text(), self.place);
+        let place = self.place.to_string();
+        let what = tf(
+            "{name} in {place}. This cannot be undone.",
+            &[("name", &opened.id_text()), ("place", &place)],
+        );
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
             dialog
                 .confirm()
-                .title("Delete this document?")
-                .description(format!("{what} This cannot be undone."))
-                .ok_text("Delete document")
+                .title(t("Delete this document?"))
+                .description(what.clone())
+                .ok_text(t("Delete document"))
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| this.delete(cx));
@@ -245,11 +249,11 @@ pub fn unless_unsaved<T: 'static>(
         let (this, then) = (this.clone(), then.clone());
         dialog
             .confirm()
-            .title("Discard your changes?")
-            .description("What is not saved or finished yet will be lost.")
-            .ok_text("Discard changes")
+            .title(t("Discard your changes?"))
+            .description(t("What is not saved or finished yet will be lost."))
+            .ok_text(t("Discard changes"))
             .ok_variant(ButtonVariant::Danger)
-            .cancel_text("Keep editing")
+            .cancel_text(t("Keep editing"))
             .on_ok(move |_, window, cx| {
                 this.update(cx, |this, cx| then(this, window, cx));
                 true
@@ -265,9 +269,9 @@ impl Render for DocumentView {
         let note = self.opened.as_ref().and_then(|o| o.cannot_edit.clone());
         let note = note.filter(|_| self.place.writable);
         let heading = if self.opened.is_none() {
-            "New document"
+            t("New document")
         } else {
-            "Document"
+            t("Document")
         };
         panel(cx)
             .size_full()
@@ -282,8 +286,8 @@ impl Render for DocumentView {
                                 .ghost()
                                 .small()
                                 .icon(IconName::GitCompareArrows)
-                                .accessibility_label("Compare with another document")
-                                .tooltip("Compare with another document")
+                                .accessibility_label(t("Compare with another document"))
+                                .tooltip(t("Compare with another document"))
                                 .selected(self.comparing)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.comparing = !this.comparing;
@@ -296,8 +300,8 @@ impl Render for DocumentView {
                             .ghost()
                             .small()
                             .icon(IconName::X)
-                            .accessibility_label("Close document")
-                            .tooltip("Close document")
+                            .accessibility_label(t("Close document"))
+                            .tooltip(t("Close document"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let unsaved = this.is_changed(cx);
                                 unless_unsaved(this, unsaved, window, cx, |_, _, cx| {
@@ -307,7 +311,7 @@ impl Render for DocumentView {
                     ),
             )
             .when(self.comparing, |this| {
-                let hint = "Open the document to compare this one with.";
+                let hint = t("Open the document to compare this one with.");
                 this.child(
                     div()
                         .id("compare-hint")
@@ -333,7 +337,7 @@ impl Render for DocumentView {
                         Editor::new(&self.editor)
                             .readonly(!can_edit || writing)
                             .bordered(false)
-                            .aria_label("Document")
+                            .aria_label(t("Document"))
                             .font_family(cx.theme().mono_font_family.clone())
                             .h(relative(1.)),
                     ),
@@ -363,7 +367,7 @@ impl Render for DocumentView {
                                 Button::new("delete")
                                     .ghost()
                                     .icon(IconName::Trash)
-                                    .label("Delete")
+                                    .label(t("Delete"))
                                     .disabled(writing)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.ask_to_delete(window, cx)
@@ -375,9 +379,9 @@ impl Render for DocumentView {
                                 Button::new("save")
                                     .primary()
                                     .label(if self.opened.is_some() {
-                                        "Save changes"
+                                        t("Save changes")
                                     } else {
-                                        "Insert document"
+                                        t("Insert document")
                                     })
                                     .loading(writing)
                                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),

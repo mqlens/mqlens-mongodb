@@ -4,6 +4,8 @@ use crate::document::{Place, unless_unsaved};
 use crate::documents::Documents;
 use crate::engine;
 use crate::highlight;
+use crate::language::{t, tf};
+use crate::tasks::documents;
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -82,8 +84,8 @@ fn type_name(name: &str) -> &str {
 /// `part` of `all` in percent. Only all of them make 100%.
 fn percent(part: usize, all: usize) -> String {
     match part * 100 / all.max(1) {
-        0 => "under 1%".into(),
-        percent => format!("{percent}%"),
+        0 => t("under 1%").into(),
+        percent => tf("{percent}%", &[("percent", &percent.to_string())]),
     }
 }
 
@@ -166,7 +168,7 @@ impl SchemaView {
             schema.await
         });
         self.fields_error = None;
-        self.summary = "Reading documents".into();
+        self.summary = t("Reading documents").into();
         self._sampling = cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
             this.update_in(cx, |this, window, cx| {
@@ -186,21 +188,21 @@ impl SchemaView {
     }
 
     fn show_fields(&mut self, report: &SchemaReport, window: &mut Window, cx: &mut Context<Self>) {
-        let count = |count: usize, one: &str, many: &str| match count {
-            1 => format!("1 {one}"),
-            _ => format!("{count} {many}"),
-        };
         self.summary = match report.sampled {
-            0 => "There are no documents to read".into(),
+            0 => t("There are no documents to read").into(),
             sampled => {
-                let documents = count(sampled, "document", "documents");
-                let fields = count(report.fields.len(), "field", "fields");
-                format!("{documents} read, {fields}").into()
+                let fields = match report.fields.len() {
+                    1 => t("1 field").into(),
+                    count => tf("{count} fields", &[("count", &count.to_string())]),
+                };
+                let documents = documents(sampled as u64);
+                let values = [("documents", &*documents), ("fields", &fields)];
+                tf("{documents} read, {fields}", &values).into()
             }
         };
         let rows = report.fields.iter().map(|field| row(field, report.sampled));
         let page = Page {
-            columns: ["Field", "Types", "Present", "Values"]
+            columns: [t("Field"), t("Types"), t("Present"), t("Values")]
                 .map(String::from)
                 .into(),
             rows: rows.collect(),
@@ -277,10 +279,11 @@ impl SchemaView {
             // It says nothing about what was typed meanwhile.
             if this.typed(cx).text == rules.text {
                 this.done = Some(match count {
-                    0 => "Every stored document keeps these rules.".into(),
-                    1 => "1 stored document breaks these rules. It stays as it is.".into(),
-                    _ => format!(
-                        "{count} stored documents break these rules. They stay as they are."
+                    0 => t("Every stored document keeps these rules.").into(),
+                    1 => t("1 stored document breaks these rules. It stays as it is.").into(),
+                    _ => tf(
+                        "{count} stored documents break these rules. They stay as they are.",
+                        &[("count", &count.to_string())],
                     )
                     .into(),
                 });
@@ -325,17 +328,17 @@ impl SchemaView {
         };
         self.work(work, window, cx, move |this, (), _, _| {
             this.rules = Some(applied);
-            this.done = Some("The rules were applied.".into());
+            this.done = Some(t("The rules were applied.").into());
         });
         self.writing = true;
     }
 
     fn render_fields(&self, cx: &Context<Self>) -> AnyElement {
         let view = cx.weak_entity();
-        let sizes = [100, 250, 500, 1000].map(|size| (format!("{size} documents"), size));
-        let ways = [("Random sample", false), ("First documents", true)];
+        let sizes = [100, 250, 500, 1000].map(|size| (documents(size as u64), size));
+        let ways = [(t("Random sample"), false), (t("First documents"), true)];
         let (size, first) = (self.size, self.first);
-        let at_most = format!("Up to {size} documents");
+        let at_most = tf("Up to {count} documents", &[("count", &size.to_string())]);
         let summary = self.summary.clone();
         v_flex()
             .size_full()
@@ -427,7 +430,7 @@ impl SchemaView {
         let can_change = self.place.may_shape() && self.rules.is_some();
         let choice = |id: &'static str, name: &'static str, chosen: bool| {
             let said = if chosen {
-                format!("{name}, chosen")
+                tf("{name}, chosen", &[("name", name)])
             } else {
                 name.into()
             };
@@ -465,7 +468,7 @@ impl SchemaView {
                     Editor::new(&self.text)
                         .readonly(!can_change || self.writing)
                         .bordered(false)
-                        .aria_label("Rules")
+                        .aria_label(t("Rules"))
                         .font_family(cx.theme().mono_font_family.clone())
                         .h(relative(1.)),
                 ),
@@ -479,19 +482,23 @@ impl SchemaView {
                     .border_color(cx.theme().border)
                     .when(self.rules.is_some(), |this| {
                         this.child(
-                            group("Which writes are checked")
-                                .child(level("level-strict", "Every write", "strict"))
+                            group(t("Which writes are checked"))
+                                .child(level("level-strict", t("Every write"), "strict"))
                                 .child(level(
                                     "level-moderate",
-                                    "New and already valid documents",
+                                    t("New and already valid documents"),
                                     "moderate",
                                 ))
-                                .child(level("level-off", "None", "off")),
+                                .child(level("level-off", t("None"), "off")),
                         )
                         .child(
-                            group("When a write breaks a rule")
-                                .child(action("action-error", "Reject it", "error"))
-                                .child(action("action-warn", "Allow it and log a warning", "warn")),
+                            group(t("When a write breaks a rule"))
+                                .child(action("action-error", t("Reject it"), "error"))
+                                .child(action(
+                                    "action-warn",
+                                    t("Allow it and log a warning"),
+                                    "warn",
+                                )),
                         )
                     })
                     .children(self.rules_error.as_ref().map(|e| alert("rules-error", e)))
@@ -518,7 +525,7 @@ impl SchemaView {
                             this.child(
                                 Button::new("generate-rules")
                                     .outline()
-                                    .label("Generate from schema")
+                                    .label(t("Generate from schema"))
                                     .disabled(working)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| {
@@ -530,7 +537,7 @@ impl SchemaView {
                         .child(
                             Button::new("check-rules")
                                 .outline()
-                                .label("Check stored documents")
+                                .label(t("Check stored documents"))
                                 .disabled(working)
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.check(window, cx)),
@@ -540,7 +547,7 @@ impl SchemaView {
                             this.child(
                                 Button::new("apply-rules")
                                     .primary()
-                                    .label("Apply rules")
+                                    .label(t("Apply rules"))
                                     .loading(self.writing)
                                     .disabled(!self.can_apply(cx))
                                     .on_click(
@@ -569,14 +576,17 @@ impl Render for SchemaView {
         };
         let tabs = h_flex()
             .gap(px(4.))
-            .child(tab("show-fields", "Fields", false))
-            .child(tab("show-rules", "Validation rules", true));
+            .child(tab("show-fields", t("Fields"), false))
+            .child(tab("show-rules", t("Validation rules"), true));
         panel(cx)
             .size_full()
             .child(
                 bar(cx)
                     .justify_between()
-                    .child(title(format!("Schema of {}", self.place)))
+                    .child(title(tf(
+                        "Schema of {place}",
+                        &[("place", &self.place.to_string())],
+                    )))
                     .child(
                         h_flex()
                             .flex_none()
@@ -587,7 +597,7 @@ impl Render for SchemaView {
                                     .ghost()
                                     .small()
                                     .icon(IconName::Table2)
-                                    .label("Documents")
+                                    .label(t("Documents"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let unsaved = this.is_changed(cx);
                                         unless_unsaved(this, unsaved, window, cx, |this, _, cx| {

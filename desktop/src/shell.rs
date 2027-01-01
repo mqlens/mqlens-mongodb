@@ -3,6 +3,7 @@
 use crate::document::unless_unsaved;
 use crate::engine;
 use crate::highlight;
+use crate::language::{t, tf};
 use crate::results::Results;
 use crate::tools::Tool;
 use crate::workspace::{alert, bar, panel, title};
@@ -123,7 +124,7 @@ impl ShellView {
                     .soft_wrap(true)
                     .line_number(false)
             }),
-            results: cx.new(|_| Results::new("What the script found")),
+            results: cx.new(|_| Results::new(t("What the script found"))),
             found: None,
             shows_console: false,
             took: None,
@@ -171,7 +172,10 @@ impl ShellView {
 
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.say(
-            "The shell was stopped and started again. Its variables are gone.\n",
+            &format!(
+                "{}\n",
+                t("The shell was stopped and started again. Its variables are gone.")
+            ),
             window,
             cx,
         );
@@ -260,11 +264,16 @@ impl ShellView {
                         this.took = Some(begun.elapsed());
                         this.error = ran
                             .failed
-                            .then(|| "The script stopped with an error.".into());
+                            .then(|| t("The script stopped with an error.").into());
                         this.shows_console = ran.page.is_none();
                         this.found = ran.page.as_ref().map(|page| {
-                            let first = if page.more { "first " } else { "" };
-                            format!("Results, {first}{}", page.documents.len()).into()
+                            let count = page.documents.len().to_string();
+                            let count = [("count", count.as_str())];
+                            match page.more {
+                                true => tf("Results, first {count}", &count),
+                                false => tf("Results, {count}", &count),
+                            }
+                            .into()
                         });
                         this.results.update(cx, |results, cx| match ran.page {
                             Some(page) => results.show(page, 0, window, cx),
@@ -332,24 +341,27 @@ impl ShellView {
         }
         let asks = self.connection.asks_for_name();
         let (text, color): (SharedString, _) = match (&self.state, self.took) {
-            (State::Running(..), _) => ("Running".into(), cx.theme().muted_foreground),
+            (State::Running(..), _) => (t("Running").into(), cx.theme().muted_foreground),
             (State::Ready(_), Some(took)) => {
                 let text = match took.as_millis() {
-                    ms @ ..10_000 => format!("Finished in {ms} ms"),
-                    ms => format!("Finished in {} s", ms / 1000),
+                    ms @ ..10_000 => tf("Finished in {count} ms", &[("count", &ms.to_string())]),
+                    ms => tf(
+                        "Finished in {count} s",
+                        &[("count", &(ms / 1000).to_string())],
+                    ),
                 };
                 (text.into(), cx.theme().muted_foreground)
             }
             (State::Ready(_), None) if asks => (
-                "Ready. Nothing asks before a script changes or deletes data.".into(),
+                t("Ready. Nothing asks before a script changes or deletes data.").into(),
                 cx.theme().warning,
             ),
             (State::Ready(_), None) if self.connection.is_shared() => (
-                "Ready. It runs on the MQLens Server, which is where its files are.".into(),
+                t("Ready. It runs on the MQLens Server, which is where its files are.").into(),
                 cx.theme().success,
             ),
-            (State::Ready(_), None) => ("Ready".into(), cx.theme().success),
-            _ => ("Starting mongosh".into(), cx.theme().muted_foreground),
+            (State::Ready(_), None) => (t("Ready").into(), cx.theme().success),
+            _ => (t("Starting mongosh").into(), cx.theme().muted_foreground),
         };
         div()
             .id("shell-status")
@@ -373,7 +385,7 @@ impl ShellView {
                     .ghost()
                     .small()
                     .icon(IconName::FolderOpen)
-                    .label("Open script")
+                    .label(t("Open script"))
                     .on_click(cx.listener(|this, _, window, cx| this.open(window, cx))),
             )
             .child(
@@ -381,7 +393,7 @@ impl ShellView {
                     .ghost()
                     .small()
                     .icon(IconName::RotateCw)
-                    .label("Restart")
+                    .label(t("Restart"))
                     .disabled(!idle && !matches!(self.state, State::Ended(_)))
                     .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx))),
             )
@@ -390,14 +402,16 @@ impl ShellView {
                     .danger()
                     .small()
                     .icon(IconName::Square)
-                    .label("Stop")
+                    .label(t("Stop"))
                     .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx))),
                 false => Button::new("run-shell")
                     .primary()
                     .small()
                     .icon(IconName::Play)
-                    .label("Run")
-                    .tooltip("Run all of it (Shift+Enter). Ctrl+Enter runs one statement.")
+                    .label(t("Run"))
+                    .tooltip(t(
+                        "Run all of it (Shift+Enter). Ctrl+Enter runs one statement.",
+                    ))
                     .disabled(!idle)
                     .on_click(cx.listener(|this, _, window, cx| this.run(false, window, cx))),
             })
@@ -405,7 +419,7 @@ impl ShellView {
 
     fn render_output(&self, cx: &Context<Self>) -> impl IntoElement {
         let mono = cx.theme().mono_font_family.clone();
-        let found = self.found.clone().unwrap_or("Results".into());
+        let found = self.found.clone().unwrap_or(t("Results").into());
         let tab = |id: &'static str, name: SharedString, icon, console: bool| {
             Button::new(id)
                 .ghost()
@@ -420,8 +434,8 @@ impl ShellView {
                 }))
         };
         let nothing = match self.took {
-            Some(_) => "The script did not end with documents. The console has what it said.",
-            None => "The documents a script ends with are shown here.",
+            Some(_) => t("The script did not end with documents. The console has what it said."),
+            None => t("The documents a script ends with are shown here."),
         };
         v_flex()
             .flex_1()
@@ -439,7 +453,7 @@ impl ShellView {
                     .child(tab("show-results", found, IconName::Table2, false))
                     .child(tab(
                         "show-console",
-                        "Console".into(),
+                        t("Console").into(),
                         IconName::SquareTerminal,
                         true,
                     ))
@@ -449,7 +463,7 @@ impl ShellView {
                             .ghost()
                             .small()
                             .icon(IconName::Eraser)
-                            .label("Clear")
+                            .label(t("Clear"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.said.clear();
                                 this.show_said(window, cx);
@@ -466,7 +480,7 @@ impl ShellView {
                         (true, _) => Editor::new(&self.console)
                             .readonly(true)
                             .bordered(false)
-                            .aria_label("What the shell said")
+                            .aria_label(t("What the shell said"))
                             .font_family(mono)
                             .h(relative(1.))
                             .into_any_element(),
@@ -482,8 +496,13 @@ impl ShellView {
 }
 
 fn read(path: &std::path::Path) -> Result<String, String> {
-    let text = std::fs::read(path).map_err(|e| format!("The file could not be read: {e}"))?;
-    let text = String::from_utf8(text).map_err(|_| "This file is not text.")?;
+    let text = std::fs::read(path).map_err(|e| {
+        tf(
+            "The file could not be read: {error}",
+            &[("error", &e.to_string())],
+        )
+    })?;
+    let text = String::from_utf8(text).map_err(|_| t("This file is not text."))?;
     Ok(text.trim_start_matches('\u{feff}').replace("\r\n", "\n"))
 }
 
@@ -497,8 +516,8 @@ impl Render for ShellView {
                         .ghost()
                         .small()
                         .icon(IconName::ArrowLeft)
-                        .accessibility_label("Back")
-                        .tooltip("Back")
+                        .accessibility_label(t("Back"))
+                        .tooltip(t("Back"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
                 )
                 .child(
@@ -536,7 +555,7 @@ impl Render for ShellView {
                 .child(
                     Editor::new(&self.script)
                         .bordered(false)
-                        .aria_label("Script")
+                        .aria_label(t("Script"))
                         .font_family(cx.theme().mono_font_family.clone())
                         .h(relative(1.)),
                 ),

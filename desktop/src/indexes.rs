@@ -4,6 +4,7 @@ use crate::document::{Place, unless_unsaved};
 use crate::documents::Documents;
 use crate::engine;
 use crate::highlight;
+use crate::language::{known, t, tf};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -57,6 +58,11 @@ enum Beside {
 pub struct Closed;
 
 impl EventEmitter<Closed> for IndexesView {}
+
+/// In the language of the app.
+fn properties(index: &Index) -> Vec<String> {
+    index.properties.iter().map(|said| known(said)).collect()
+}
 
 pub fn bytes(size: u64) -> String {
     let (mut size, mut unit) = (size as f64, "bytes");
@@ -127,11 +133,11 @@ impl IndexesView {
                 index.keys.clone(),
                 uses.map(|uses| uses.to_string()).unwrap_or_default(),
                 used.map(|used| bytes(used.size)).unwrap_or_default(),
-                index.properties.join(", "),
+                properties(index).join(", "),
             ]
         };
         let page = Page {
-            columns: ["Name", "Keys", "Uses", "Size", "Properties"]
+            columns: [t("Name"), t("Keys"), t("Uses"), t("Size"), t("Properties")]
                 .map(String::from)
                 .into(),
             rows: indexes.iter().map(row).collect(),
@@ -305,13 +311,13 @@ impl IndexesView {
             return if self.error.is_some() {
                 ""
             } else {
-                "Reading indexes"
+                t("Reading indexes")
             }
             .into();
         }
         let count = match self.indexes.len() {
-            1 => "1 index".to_string(),
-            count => format!("{count} indexes"),
+            1 => t("1 index").to_string(),
+            count => tf("{count} indexes", &[("count", &count.to_string())]),
         };
         if self.used.is_empty() {
             return count.into();
@@ -324,7 +330,10 @@ impl IndexesView {
             .filter_map(|used| used.since.as_ref())
             .max()
         {
-            Some(since) => format!("{count}, {}. Uses since {since}", bytes(size)).into(),
+            Some(since) => {
+                let values = [("count", &*count), ("size", &bytes(size)), ("since", since)];
+                tf("{count}, {size}. Uses since {since}", &values).into()
+            }
             None => format!("{count}, {}", bytes(size)).into(),
         }
     }
@@ -340,8 +349,8 @@ impl IndexesView {
                     .ghost()
                     .small()
                     .icon(IconName::X)
-                    .accessibility_label("Close")
-                    .tooltip("Close")
+                    .accessibility_label(t("Close"))
+                    .tooltip(t("Close"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.change(window, cx, |this, _, _| this.beside = None)
                     })),
@@ -359,11 +368,13 @@ impl IndexesView {
         };
         let (index, typed) = match self.beside.as_ref()? {
             Beside::New { editor, .. } => {
-                let hint = "Add a name, unique: true or other options beside the key. Without a name, one is made from the keys.";
+                let hint = t(
+                    "Add a name, unique: true or other options beside the key. Without a name, one is made from the keys.",
+                );
                 return Some(
                     panel(cx)
                         .size_full()
-                        .child(head("New index".into()))
+                        .child(head(t("New index").into()))
                         .child(div().flex_none().p(px(16.)).text_color(muted).child(hint))
                         .child(
                             div()
@@ -375,7 +386,7 @@ impl IndexesView {
                                     Editor::new(editor)
                                         .readonly(writing)
                                         .bordered(false)
-                                        .aria_label("New index")
+                                        .aria_label(t("New index"))
                                         .font_family(mono)
                                         .h(relative(1.)),
                                 ),
@@ -385,7 +396,7 @@ impl IndexesView {
                             foot().child(
                                 Button::new("create-index")
                                     .primary()
-                                    .label("Create index")
+                                    .label(t("Create index"))
                                     .loading(writing)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.create(window, cx)),
@@ -398,7 +409,7 @@ impl IndexesView {
             Beside::Chosen { typed, .. } => (self.chosen()?, typed),
         };
         let mut label = vec![index.name.clone(), index.keys.clone()];
-        label.extend(index.properties.iter().cloned());
+        label.extend(properties(index));
         let unused = self
             .used
             .get(&index.name)
@@ -425,8 +436,11 @@ impl IndexesView {
                         .p(px(16.))
                         .gap(px(12.))
                         .children(unused.map(|since| {
-                            let hide = if can_hide { " Before you drop it, hide it for a while to check that nothing slows down." } else { "" };
-                            let text: SharedString = format!("No query has used this index since {since}.{hide}").into();
+                            let text = tf("No query has used this index since {since}.", &[("since", since)]);
+                            let text: SharedString = match can_hide {
+                                true => format!("{text} {}", t("Before you drop it, hide it for a while to check that nothing slows down.")),
+                                false => text,
+                            }.into();
                             div()
                                 .id("index-unused")
                                 .role(Role::Status)
@@ -443,11 +457,11 @@ impl IndexesView {
                             .flex_none()
                             .p(px(16.))
                             .gap(px(6.))
-                            .child(format!("To drop it, type {}.", index.name))
+                            .child(tf("To drop it, type {name}.", &[("name", &index.name)]))
                             .child(
                                 Input::new(typed)
                                     .id("confirm-index")
-                                    .aria_label("Index name")
+                                    .aria_label(t("Index name"))
                                     .font_family(mono),
                             ),
                     )
@@ -457,7 +471,7 @@ impl IndexesView {
                                 this.child(
                                     Button::new("hide-index")
                                         .outline()
-                                        .label(if index.hidden { "Show to queries" } else { "Hide from queries" })
+                                        .label(if index.hidden { t("Show to queries") } else { t("Hide from queries") })
                                         .disabled(writing)
                                         .on_click(cx.listener(|this, _, window, cx| this.hide(window, cx))),
                                 )
@@ -465,7 +479,7 @@ impl IndexesView {
                             .child(
                                 Button::new("drop-index")
                                     .danger()
-                                    .label("Drop index")
+                                    .label(t("Drop index"))
                                     .loading(writing)
                                     .disabled(!self.can_drop(cx))
                                     .on_click(cx.listener(|this, _, window, cx| this.drop_chosen(window, cx))),
@@ -488,7 +502,10 @@ impl Render for IndexesView {
             .child(
                 bar(cx)
                     .justify_between()
-                    .child(title(format!("Indexes on {}", self.place)))
+                    .child(title(tf(
+                        "Indexes on {place}",
+                        &[("place", &self.place.to_string())],
+                    )))
                     .child(
                         h_flex()
                             .flex_none()
@@ -498,7 +515,7 @@ impl Render for IndexesView {
                                     .ghost()
                                     .small()
                                     .icon(IconName::Table2)
-                                    .label("Documents")
+                                    .label(t("Documents"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.change(window, cx, |_, _, cx| cx.emit(Closed))
                                     })),
@@ -509,7 +526,7 @@ impl Render for IndexesView {
                                         .outline()
                                         .small()
                                         .icon(IconName::Plus)
-                                        .label("New index")
+                                        .label(t("New index"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.change(window, cx, Self::add)
                                         })),
@@ -519,7 +536,7 @@ impl Render for IndexesView {
             )
             .children(failed.map(|error| div().p(px(16.)).child(alert("indexes-error", error))))
             .children(self.unmeasured.as_ref().map(|why| {
-                let why = format!("Sizes and uses are not available. {why}");
+                let why = tf("Sizes and uses are not available. {why}", &[("why", why)]);
                 div()
                     .p(px(16.))
                     .child(alert("indexes-unmeasured", &why.into()))

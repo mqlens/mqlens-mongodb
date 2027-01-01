@@ -2,9 +2,10 @@
 //! `t("Connect")`, or `tf("Drop {name}?", &[("name", &name)])` with values.
 //! A text without a translation stays English.
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::LazyLock;
+#[cfg(not(test))]
+use std::sync::RwLock;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Language {
@@ -13,10 +14,21 @@ enum Language {
     Chinese,
 }
 
+#[cfg(not(test))]
+static SPOKEN: RwLock<Language> = RwLock::new(Language::English);
+
+// Tests run at once, each in its own language. What one of them says away from
+// its thread is English.
+#[cfg(test)]
 thread_local! {
-    // The interface has one thread, and so has each test. Say things there:
-    // another thread always speaks English.
-    static SPOKEN: Cell<Language> = const { Cell::new(Language::English) };
+    static SPOKEN: std::cell::Cell<Language> = const { std::cell::Cell::new(Language::English) };
+}
+
+fn spoken() -> Language {
+    #[cfg(not(test))]
+    return *SPOKEN.read().unwrap();
+    #[cfg(test)]
+    SPOKEN.get()
 }
 
 /// Uses the language that was chosen in today's app, or else the computer's.
@@ -27,6 +39,11 @@ pub fn follow(chosen: &str) {
         false => sys_locale::get_locales().collect(),
     };
     let language = choose(chosen, &computer);
+    #[cfg(not(test))]
+    {
+        *SPOKEN.write().unwrap() = language;
+    }
+    #[cfg(test)]
     SPOKEN.set(language);
     // The kit's own few words, for the whole process. It has no German.
     #[cfg(not(test))]
@@ -76,9 +93,96 @@ fn read(catalog: &str) -> Catalog {
 }
 
 pub fn t(english: &'static str) -> &'static str {
-    let found = catalog(SPOKEN.get()).and_then(|catalog| catalog.get(english));
+    let found = catalog(spoken()).and_then(|catalog| catalog.get(english));
     found.map_or(english, String::as_str)
 }
+
+/// A text that comes from elsewhere, such as the engine. One that is not in
+/// `ELSEWHERE` stays as it is.
+pub fn known(text: &str) -> String {
+    let Some(catalog) = catalog(spoken()) else {
+        return text.into();
+    };
+    if let Some(found) = catalog.get(text) {
+        return found.clone();
+    }
+    let fits = |english: &&'static str| Some((*english, values_in(text, english)?));
+    let Some((english, values)) = ELSEWHERE.iter().find_map(fits) else {
+        return text.into();
+    };
+    let values: Vec<_> = values
+        .iter()
+        .map(|(name, value)| (*name, known(value)))
+        .collect();
+    let values: Vec<_> = values
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
+    tf(english, &values)
+}
+
+/// The values that make `text` of `english`, which has places for some.
+fn values_in<'a>(text: &'a str, english: &'static str) -> Option<Vec<(&'static str, &'a str)>> {
+    let (start, places) = english.split_once('{')?;
+    let mut rest = text.strip_prefix(start)?;
+    let mut values = Vec::new();
+    for place in places.split('{') {
+        let (name, after) = place.split_once('}')?;
+        let at = match after {
+            "" => rest.len(),
+            _ => rest.find(after)?,
+        };
+        values.push((name, &rest[..at]));
+        rest = &rest[at + after.len()..];
+    }
+    rest.is_empty().then_some(values)
+}
+
+/// What `known` can translate. The first that fits counts.
+const ELSEWHERE: &[&str] = &[
+    // How a connection is made, from the engine's summary.
+    "Cluster, found through DNS",
+    "Replica set",
+    "Single server",
+    "Sharded",
+    "Certificate",
+    "Password",
+    "No sign-in",
+    // The groups of a database, whose English names are in the tree's ids.
+    "Collections",
+    "Views",
+    "GridFS buckets",
+    "System",
+    // How far measurements are apart, kept with MongoDB's names for it.
+    "Seconds",
+    "Minutes",
+    "Hours",
+    // What goes with a drop.
+    "{first} and {last}",
+    "{collections} with {documents}",
+    "1 document",
+    "{count} documents",
+    "1 index",
+    "{count} indexes",
+    "1 collection",
+    "{count} collections",
+    // The properties of an index.
+    "Default",
+    "Unique",
+    "Refuses new duplicates",
+    "Sparse",
+    "Hidden",
+    "Partial",
+    "Expires after {time}",
+    "1 day",
+    "{count} days",
+    "1 hour",
+    "{count} hours",
+    "1 minute",
+    "{count} minutes",
+    "1 second",
+    "{count} seconds",
+];
 
 pub fn tf(english: &'static str, values: &[(&str, &str)]) -> String {
     let mut said = String::new();
@@ -210,12 +314,29 @@ mod tests {
     }
 
     #[test]
+    fn what_the_engine_says_is_translated_with_its_values() {
+        assert_eq!(known("Expires after 3 days"), "Expires after 3 days");
+        follow("de");
+        assert_eq!(known("Unique"), "Eindeutig");
+        assert_eq!(known("Expires after 3 days"), "Ablaufzeit: 3 Tage");
+        assert_eq!(known("Expires after 1 hour"), "Ablaufzeit: 1 Stunde");
+        assert_eq!(known("Collation fr"), "Collation fr");
+        assert_eq!(known("2 documents and 1 index"), "2 Dokumente und 1 Index");
+        assert_eq!(
+            known("2 collections with 4 documents"),
+            "2 Collections, 4 Dokumente"
+        );
+        assert_eq!(known("Something else"), "Something else");
+    }
+
+    #[test]
     fn every_text_is_translated_with_its_values() {
         let mut english = BTreeSet::new();
         texts(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
             &mut english,
         );
+        english.extend(ELSEWHERE.iter().map(|text| text.to_string()));
         assert!(english.len() > 5, "the texts are found: {english:?}");
         for (language, catalog) in CATALOGS {
             let catalog: BTreeMap<String, String> = serde_json::from_str(catalog).unwrap();
