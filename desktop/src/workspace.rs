@@ -768,13 +768,7 @@ impl Workspace {
                         return;
                     };
                     let connection = open.connection.clone();
-                    let names = match &open.databases {
-                        Load::Ready(names) => names.clone(),
-                        _ => Vec::new(),
-                    };
-                    View::Monitor(
-                        cx.new(|cx| MonitorView::new(connection, server, names, window, cx)),
-                    )
+                    View::Monitor(cx.new(|cx| MonitorView::new(connection, server, window, cx)))
                 }
                 Node::Changes(ix, database) => {
                     let Some((server, open)) = this.open_named(ix) else {

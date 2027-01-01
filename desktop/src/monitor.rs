@@ -9,7 +9,7 @@ use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
     chart::LineChart,
     h_flex,
@@ -86,6 +86,7 @@ enum Beside {
 /// What a page shows, as the server told it.
 enum Told {
     Nothing,
+    Databases(Vec<String>),
     Operations(Vec<Operation>, bool),
     Cluster(Cluster),
     Profiled(Profiling, Vec<Shape>),
@@ -101,7 +102,6 @@ impl MonitorView {
     pub fn new(
         connection: Arc<Connection>,
         name: SharedString,
-        databases: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -175,7 +175,7 @@ impl MonitorView {
         let mut this = Self {
             connection,
             name,
-            databases,
+            databases: Vec::new(),
             page: Page::Overview,
             live: true,
             looks: VecDeque::new(),
@@ -226,6 +226,9 @@ impl MonitorView {
                                 Told::Operations(operations, all)
                             }
                             (Page::Cluster, _) => Told::Cluster(connection.cluster().await?),
+                            (Page::Profiler, None) => {
+                                Told::Databases(connection.databases().await?)
+                            }
                             (Page::Profiler, Some(database)) => {
                                 let profiling = connection.profiling(database).await?;
                                 Told::Profiled(profiling, connection.profiled(database).await?)
@@ -275,6 +278,7 @@ impl MonitorView {
         self.error = None;
         match told {
             Ok(Told::Nothing) => {}
+            Ok(Told::Databases(names)) => self.databases = names,
             Ok(Told::Operations(operations, all)) => {
                 self.operations = Some((operations, all));
                 self.list(cx);
@@ -754,6 +758,7 @@ impl MonitorView {
             .small()
             .label(label.unwrap_or_else(|| t("Database").into()))
             .dropdown_caret(true)
+            .disabled(names.is_empty())
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu.scrollable(true).max_h(px(320.));
                 names.iter().fold(menu, |menu, name| {

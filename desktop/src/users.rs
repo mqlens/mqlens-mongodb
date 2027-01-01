@@ -492,7 +492,8 @@ impl UsersView {
                     }));
                 h_flex()
                     .justify_between()
-                    .child(role.to_string())
+                    // A long name leaves room for the button.
+                    .child(div().flex_1().min_w_0().truncate().child(role.to_string()))
                     .when(can_change, |row| row.child(remove))
             }))
             .when(roles.is_empty(), |this| {

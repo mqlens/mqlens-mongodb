@@ -17,7 +17,7 @@ use mqlens_core::server::accounts::ServerAccount;
 use mqlens_core::server::fake::{Code, Env, FakeAdmin, FakeWrite, PASSWORD};
 use mqlens_core::server::pb::mqlens::v1::OidcRoleMapping;
 use mqlens_core::settings::AppSettings;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 fn open(cx: &mut TestAppContext, uris: &[&str]) -> AnyWindowHandle {
@@ -64,7 +64,49 @@ fn look<T>(cx: &mut TestAppContext, window: AnyWindowHandle, read: impl FnOnce(&
 }
 
 /// Clicks an element once it is there.
+/// Names what this run makes. Windows gives the number of a process away again,
+/// and a run that was cut short leaves its databases.
+fn run() -> u128 {
+    static RUN: LazyLock<u128> = LazyLock::new(|| {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap();
+        now.as_millis()
+    });
+    *RUN
+}
+
+/// Waits until `is_so`. The kit counts only the frames it draws, so without the
+/// pause a busy computer runs out of them before a database has answered.
+async fn until(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    seconds: u64,
+    mut is_so: impl FnMut(&mut Window, &mut gpui_kit::App) -> bool,
+) {
+    cx.wait_for(window, Duration::from_secs(seconds), move |window, cx| {
+        let so = is_so(window, cx);
+        if !so {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        so
+    })
+    .await;
+}
+
+/// Clicks it once it can be: a button may be there before its list is read.
 async fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
+    let id = id.into();
+    let wanted = id.clone();
+    until(cx, window, 3, move |window, _| {
+        let found = window.try_find(wanted.clone());
+        found.is_some_and(|found| found.disabled() != Some(true))
+    })
+    .await;
+    cx.update_window(window, |_, window, cx| window.click(id, cx))
+        .unwrap();
+}
+
+/// Clicks it though it may not be clicked, to see that nothing happens.
+async fn click_in_vain(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
     let id = id.into();
     wait_for(cx, window, id.clone()).await;
     cx.update_window(window, |_, window, cx| window.click(id, cx))
@@ -73,7 +115,7 @@ async fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<E
 
 async fn wait_for(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) {
     let id = id.into();
-    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+    until(cx, window, 3, move |window, _| {
         window.try_find(id.clone()).is_some()
     })
     .await;
@@ -212,7 +254,7 @@ async fn wait_for_label(
     start: &'static str,
 ) {
     let id = id.into();
-    cx.wait_for(window, Duration::from_secs(6), move |window, _| {
+    until(cx, window, 6, move |window, _| {
         window
             .try_find(id.clone())
             .and_then(|found| found.label().map(|label| label.starts_with(start)))
@@ -227,7 +269,7 @@ async fn a_server_can_be_browsed_to_its_documents(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_{}", std::process::id());
+    let name = format!("mqlens_desktop_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let db = mongodb::Client::with_uri_str(&uri)
@@ -329,7 +371,7 @@ async fn fill(
 async fn choose(cx: &mut TestAppContext, window: AnyWindowHandle, item: &'static str) {
     let is_it =
         move |e: &ElementSnapshot| e.role() == Some(Role::MenuItem) && e.label() == Some(item);
-    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+    until(cx, window, 3, move |window, _| {
         window.elements().iter().any(is_it)
     })
     .await;
@@ -357,7 +399,7 @@ async fn choose(cx: &mut TestAppContext, window: AnyWindowHandle, item: &'static
 }
 
 async fn take_offered(cx: &mut TestAppContext, window: AnyWindowHandle, first: &'static str) {
-    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+    until(cx, window, 3, move |window, _| {
         let offered = window.find_all_by_role(Role::MenuItem);
         offered.first().and_then(|item| item.label()) == Some(first)
     })
@@ -376,7 +418,7 @@ async fn wait_for_summary(cx: &mut TestAppContext, window: AnyWindowHandle, text
 }
 
 async fn wait_for_json(cx: &mut TestAppContext, window: AnyWindowHandle, text: &'static str) {
-    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+    until(cx, window, 3, move |window, _| {
         window
             .try_find_by_label("Documents as JSON")
             .is_some_and(|json| json.value() == Some(text))
@@ -385,7 +427,7 @@ async fn wait_for_json(cx: &mut TestAppContext, window: AnyWindowHandle, text: &
 }
 
 async fn wait_for_first_row(cx: &mut TestAppContext, window: AnyWindowHandle, text: &'static str) {
-    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+    until(cx, window, 3, move |window, _| {
         let rows = window.find_all_by_role(Role::Row);
         rows.first().and_then(|row| row.label()) == Some(text)
     })
@@ -405,7 +447,7 @@ async fn documents_can_be_searched_and_paged_through(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_find_{}", std::process::id());
+    let name = format!("mqlens_desktop_find_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let db = mongodb::Client::with_uri_str(&uri)
@@ -552,7 +594,7 @@ async fn documents_can_be_searched_and_paged_through(cx: &mut TestAppContext) {
     // What the server refuses has no results.
     fill(cx, window, "filter", "$nope: 1").await;
     click(cx, window, "run").await;
-    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+    until(cx, window, 3, |window, _| {
         window.try_find("documents").is_none()
     })
     .await;
@@ -653,7 +695,7 @@ async fn wait_for_document(
     window: AnyWindowHandle,
     text: Option<&'static str>,
 ) {
-    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+    until(cx, window, 3, move |window, _| {
         let editor = window.try_find_by_label("Document");
         editor.as_ref().and_then(|editor| editor.value()) == text
     })
@@ -680,7 +722,7 @@ async fn a_document_can_be_changed_added_and_deleted(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_edit_{}", std::process::id());
+    let name = format!("mqlens_desktop_edit_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let db = mongodb::Client::with_uri_str(&uri)
@@ -716,7 +758,7 @@ async fn a_document_can_be_changed_added_and_deleted(cx: &mut TestAppContext) {
     // A row opens in full, though the table shows a part.
     fill(cx, window, "fields", "{ _id: 1 }").await;
     press(cx, window, "enter");
-    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+    until(cx, window, 3, |window, _| {
         window
             .find_all_by_role(Role::Row)
             .iter()
@@ -790,6 +832,7 @@ async fn a_document_can_be_changed_added_and_deleted(cx: &mut TestAppContext) {
     click(cx, window, ("row", 1usize)).await;
     click(cx, window, "delete").await;
     click(cx, window, "cancel").await;
+    cx.executor().advance_clock(Duration::from_secs(1));
     assert!(stored(2).is_some());
     click(cx, window, "delete").await;
     click(cx, window, "ok").await;
@@ -839,7 +882,7 @@ async fn many_documents_can_be_changed_and_deleted(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_many_{}", std::process::id());
+    let name = format!("mqlens_desktop_many_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let db = mongodb::Client::with_uri_str(&uri)
@@ -951,7 +994,7 @@ async fn click_row(cx: &mut TestAppContext, window: AnyWindowHandle, start: &'st
     let is_it = move |e: &ElementSnapshot| {
         e.role() == Some(Role::Row) && e.label().is_some_and(|label| label.starts_with(start))
     };
-    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+    until(cx, window, 3, move |window, _| {
         window.elements().iter().any(is_it)
     })
     .await;
@@ -968,7 +1011,7 @@ async fn indexes_can_be_added_hidden_and_dropped(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_indexes_{}", std::process::id());
+    let name = format!("mqlens_desktop_indexes_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let db = mongodb::Client::with_uri_str(&uri)
@@ -1072,7 +1115,7 @@ async fn pipelines_can_be_run_and_looked_into(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_pipeline_{}", std::process::id());
+    let name = format!("mqlens_desktop_pipeline_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let db = mongodb::Client::with_uri_str(&uri)
@@ -1223,7 +1266,7 @@ async fn a_schema_is_shown_and_rules_can_be_changed(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_schema_{}", std::process::id());
+    let name = format!("mqlens_desktop_schema_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let db = mongodb::Client::with_uri_str(&uri)
@@ -1287,7 +1330,7 @@ async fn a_schema_is_shown_and_rules_can_be_changed(cx: &mut TestAppContext) {
     assert!(add(11));
 
     click(cx, window, "generate-rules").await;
-    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+    until(cx, window, 3, |window, _| {
         window.try_find_by_label("Rules").is_some_and(|rules| {
             rules
                 .value()
@@ -1341,7 +1384,7 @@ async fn users_and_roles_can_be_managed(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_AUTH_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_users_{}", std::process::id());
+    let name = format!("mqlens_desktop_users_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
@@ -1460,7 +1503,7 @@ async fn files_can_be_stored_and_fetched(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_files_{}", std::process::id());
+    let name = format!("mqlens_desktop_files_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
@@ -1533,7 +1576,7 @@ async fn files_can_be_stored_and_fetched(cx: &mut TestAppContext) {
     )
     .await;
     click(cx, window, ("row", 0usize)).await;
-    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+    until(cx, window, 3, |window, _| {
         window
             .try_find_by_label("About the file")
             .is_some_and(|about| about.value().is_some_and(|text| text.contains("ST-4")))
@@ -1559,6 +1602,7 @@ async fn files_can_be_stored_and_fetched(cx: &mut TestAppContext) {
     click(cx, window, ("row", 1usize)).await;
     click(cx, window, "delete-file").await;
     click(cx, window, "cancel").await;
+    cx.executor().advance_clock(Duration::from_secs(1));
     click(cx, window, "delete-file").await;
     click(cx, window, "ok").await;
     wait_for_label(cx, window, "files-summary", "Deleted d.json. 1 file").await;
@@ -1605,7 +1649,7 @@ async fn changes_show_as_they_happen(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_REPLICA_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_watch_{}", std::process::id());
+    let name = format!("mqlens_desktop_watch_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
@@ -1642,7 +1686,7 @@ async fn changes_show_as_they_happen(cx: &mut TestAppContext) {
     let shows = |cx: &mut TestAppContext, name: &'static str, part: &'static str| {
         let mut cx = cx.clone();
         async move {
-            cx.wait_for(window, Duration::from_secs(5), move |window, _| {
+            until(&mut cx, window, 5, move |window, _| {
                 let shown = window.try_find_by_label(name);
                 shown.is_some_and(|shown| shown.value().is_some_and(|text| text.contains(part)))
             })
@@ -1701,7 +1745,7 @@ async fn changes_show_as_they_happen(cx: &mut TestAppContext) {
     click(cx, window, "1//changes").await;
     wait_for_label(cx, window, "watch-summary", "Watching. No changes yet").await;
     runtime.block_on(async { db.drop().await.unwrap() });
-    cx.wait_for(window, Duration::from_secs(5), |window, _| {
+    until(cx, window, 5, |window, _| {
         let rows = window.elements();
         rows.iter().any(|row| {
             let label = row.label();
@@ -1736,7 +1780,7 @@ async fn a_server_can_be_monitored(cx: &mut TestAppContext) {
         return;
     };
 
-    let name = format!("mqlens_a_desktop_monitor_{}", std::process::id());
+    let name = format!("mqlens_a_desktop_monitor_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let db = mongodb::Client::with_uri_str(&uri)
@@ -1764,7 +1808,7 @@ async fn a_server_can_be_monitored(cx: &mut TestAppContext) {
             .ends_with("Not known yet")
     );
     cx.executor().advance_clock(Duration::from_secs(6));
-    cx.wait_for(window, Duration::from_secs(5), |window, _| {
+    until(cx, window, 5, |window, _| {
         let card = window.try_find("card-operations").unwrap();
         card.label().unwrap().contains(" a second")
     })
@@ -1805,6 +1849,7 @@ async fn a_server_can_be_monitored(cx: &mut TestAppContext) {
     click(cx, window, ("row", 0usize)).await;
     click(cx, window, "stop-operation").await;
     click(cx, window, "cancel").await;
+    cx.executor().advance_clock(Duration::from_secs(1));
     assert!(!running.is_finished());
     click(cx, window, "stop-operation").await;
     click(cx, window, "ok").await;
@@ -1828,8 +1873,18 @@ async fn a_server_can_be_monitored(cx: &mut TestAppContext) {
     click(cx, window, "show-cluster").await;
     wait_for_label(cx, window, "monitor-summary", "This server stands alone.").await;
 
-    // The profiler keeps what is slow, or everything.
+    // The profiler keeps what is slow, or everything. A database made since
+    // the connection was opened is there too.
+    let later = db.client().database(&format!("{name}_later"));
+    runtime.block_on(async {
+        let one = doc! { "_id": 1 };
+        later.collection("slow").insert_one(one).await.unwrap();
+    });
     click(cx, window, "show-profiler").await;
+    click(cx, window, "profiled-database").await;
+    choose(cx, window, later.name().to_string().leak()).await;
+    wait_for_label(cx, window, "monitor-summary", "The profiler is off. ").await;
+    runtime.block_on(async { later.drop().await.unwrap() });
     click(cx, window, "profiled-database").await;
     choose(cx, window, name.clone().leak()).await;
     wait_for_label(cx, window, "monitor-summary", "The profiler is off. ").await;
@@ -1857,7 +1912,7 @@ async fn a_server_can_be_monitored(cx: &mut TestAppContext) {
     });
     click(cx, window, "refresh").await;
     click_row(cx, window, "Find").await;
-    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+    until(cx, window, 3, |window, _| {
         let shown = window.try_find_by_label("The slowest one");
         shown.is_some_and(|shown| {
             shown
@@ -1959,7 +2014,7 @@ async fn wait_until_gone(
     id: impl Into<ElementId>,
 ) {
     let id = id.into();
-    cx.wait_for(window, Duration::from_secs(3), move |window, _| {
+    until(cx, window, 3, move |window, _| {
         window.try_find(id.clone()).is_none()
     })
     .await;
@@ -1970,7 +2025,7 @@ async fn collections_and_databases_can_be_made_renamed_and_dropped(cx: &mut Test
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_shape_{}", std::process::id());
+    let name = format!("mqlens_desktop_shape_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let client = runtime
         .block_on(mongodb::Client::with_uri_str(&uri))
@@ -2072,7 +2127,7 @@ async fn collections_and_databases_can_be_made_renamed_and_dropped(cx: &mut Test
     press(cx, window, "enter");
     wait_for(cx, window, at("Collections/sales")).await;
     wait_until_gone(cx, window, at("Collections/orders")).await;
-    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+    until(cx, window, 3, |window, _| {
         let shown = window.try_find("documents");
         shown.is_some_and(|shown| shown.label().unwrap().ends_with(".sales"))
     })
@@ -2149,7 +2204,7 @@ async fn collections_and_databases_can_be_made_renamed_and_dropped(cx: &mut Test
     )
     .await;
     fill(cx, window, "confirm-change", &name).await;
-    click(cx, window, "apply-change").await;
+    click_in_vain(cx, window, "apply-change").await;
     press(cx, window, "enter");
     cx.run_until_parked();
     let databases = || runtime.block_on(async { client.list_database_names().await.unwrap() });
@@ -2165,7 +2220,7 @@ async fn documents_can_be_exported_in_the_background(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_export_{}", std::process::id());
+    let name = format!("mqlens_desktop_export_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let client = runtime
         .block_on(mongodb::Client::with_uri_str(&uri))
@@ -2187,7 +2242,7 @@ async fn documents_can_be_exported_in_the_background(cx: &mut TestAppContext) {
         window: AnyWindowHandle,
         text: &'static str,
     ) {
-        cx.wait_for(window, Duration::from_secs(6), move |window, _| {
+        until(cx, window, 6, move |window, _| {
             let preview = window.try_find_by_label("Preview");
             preview.is_some_and(|preview| preview.value().is_some_and(|value| value == text))
         })
@@ -2380,7 +2435,7 @@ async fn documents_can_be_imported(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_import_{}", std::process::id());
+    let name = format!("mqlens_desktop_import_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let client = runtime
         .block_on(mongodb::Client::with_uri_str(&uri))
@@ -2494,7 +2549,7 @@ async fn collections_can_be_copied(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_copy_{}", std::process::id());
+    let name = format!("mqlens_desktop_copy_{}", run());
     let other = format!("{name}_two");
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let client = runtime
@@ -2592,7 +2647,7 @@ async fn collections_can_be_compared_and_synced(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_a_desktop_compare_{}", std::process::id());
+    let name = format!("mqlens_a_desktop_compare_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let client = runtime
         .block_on(mongodb::Client::with_uri_str(&uri))
@@ -2759,7 +2814,7 @@ async fn two_documents_can_be_compared(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_two_{}", std::process::id());
+    let name = format!("mqlens_desktop_two_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let db = mongodb::Client::with_uri_str(&uri)
@@ -2838,7 +2893,7 @@ async fn documents_can_be_generated(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_generate_{}", std::process::id());
+    let name = format!("mqlens_desktop_generate_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let db = mongodb::Client::with_uri_str(&uri)
@@ -3014,7 +3069,7 @@ async fn databases_can_be_dumped_and_restored(cx: &mut TestAppContext) {
     let (Ok(uri), Ok(tools)) = (uri, std::env::var("MQLENS_TEST_TOOLS")) else {
         return;
     };
-    let name = format!("mqlens_desktop_dump_{}", std::process::id());
+    let name = format!("mqlens_desktop_dump_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let db = mongodb::Client::with_uri_str(&uri)
@@ -3157,7 +3212,7 @@ async fn databases_can_be_dumped_and_restored(cx: &mut TestAppContext) {
     let chosen = folder.join("all");
     cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
     wait_for_label(cx, window, "restore-found", "all, 1 database").await;
-    let other = format!("mqlens_a_{}", std::process::id());
+    let other = format!("mqlens_a_{}", run());
     fill(cx, window, ("restore-name", 0usize), &other).await;
     wait_until_gone(cx, window, "restore-warning").await;
     click(cx, window, "start-restore").await;
@@ -3241,7 +3296,7 @@ async fn connections_can_be_exported(cx: &mut TestAppContext) {
     click(cx, window, "share-copy").await;
     assert_eq!(copied(cx), "mongodb://ada:s3cret@one:27017/");
 
-    let folder = std::env::temp_dir().join(format!("mqlens_share_{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("mqlens_share_{}", run()));
     std::fs::create_dir_all(&folder).unwrap();
     let file = folder.join("one.txt");
     click(cx, window, "share-save").await;
@@ -3267,7 +3322,7 @@ async fn a_script_does_not_outlive_the_app(cx: &mut TestAppContext) {
     let (Ok(uri), Ok(program)) = (uri, std::env::var("MQLENS_TEST_MONGOSH")) else {
         return;
     };
-    let name = format!("mqlens_desktop_quit_{}", std::process::id());
+    let name = format!("mqlens_desktop_quit_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
@@ -3306,7 +3361,7 @@ async fn scripts_run_in_a_shell(cx: &mut TestAppContext) {
     let (Ok(uri), Ok(program)) = (uri, std::env::var("MQLENS_TEST_MONGOSH")) else {
         return;
     };
-    let name = format!("mqlens_desktop_shell_{}", std::process::id());
+    let name = format!("mqlens_desktop_shell_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
@@ -3426,7 +3481,7 @@ async fn scripts_run_in_a_shell(cx: &mut TestAppContext) {
     cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
     wait_for(cx, window, "ok").await;
     click(cx, window, "ok").await;
-    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+    until(cx, window, 3, |window, _| {
         window.find_by_label("Script").value() == Some("// from a file\n1")
     })
     .await;
@@ -3435,7 +3490,7 @@ async fn scripts_run_in_a_shell(cx: &mut TestAppContext) {
     click(cx, window, "open-script").await;
     let chosen = file.clone();
     cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
-    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+    until(cx, window, 3, |window, _| {
         window.find_by_label("Script").value() == Some("2")
     })
     .await;
@@ -3499,7 +3554,7 @@ async fn an_assistant_writes_queries(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_ai_{}", std::process::id());
+    let name = format!("mqlens_desktop_ai_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let db = runtime.block_on(async {
         let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
@@ -3697,7 +3752,7 @@ async fn agents_can_use_what_is_shared(cx: &mut TestAppContext) {
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_desktop_agents_{}", std::process::id());
+    let name = format!("mqlens_desktop_agents_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let client = runtime.block_on(mongodb::Client::with_uri_str(&uri));
     let database = client.unwrap().database(&name);
@@ -3842,7 +3897,7 @@ async fn agents_can_use_what_is_shared(cx: &mut TestAppContext) {
 }
 
 async fn wait_until_allowed(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+    until(cx, window, 3, |window, _| {
         window
             .try_find("allow-write")
             .is_some_and(|button| button.disabled() != Some(true))
@@ -3904,12 +3959,12 @@ async fn a_question_goes_when_nobody_waits_for_it(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| agents::ask(write, window, cx))
         .unwrap();
     fill(cx, window, "write-name", "orders").await;
-    click(cx, window, "allow-write").await;
+    click_in_vain(cx, window, "allow-write").await;
     assert!(waiting.try_recv().is_err());
     // Later it still takes the right name.
     std::thread::sleep(Duration::from_millis(1100));
     fill(cx, window, "write-name", "order").await;
-    click(cx, window, "allow-write").await;
+    click_in_vain(cx, window, "allow-write").await;
     assert!(waiting.try_recv().is_err());
     fill(cx, window, "write-name", "orders").await;
     wait_until_allowed(cx, window).await;
@@ -4041,7 +4096,9 @@ async fn a_server_that_stops_answering_says_so(cx: &mut TestAppContext) {
     assert!(label(cx, window, "shared/0/c1").is_none());
     wait_for(cx, window, ("server-sign-in", 0usize)).await;
 
-    // Signed in again, and out while the server is away.
+    // Signed in again, once the first question is gone, and out while the
+    // server is away.
+    cx.executor().advance_clock(Duration::from_secs(1));
     click(cx, window, ("server-sign-in", 0usize)).await;
     fill(cx, window, "server-password", PASSWORD).await;
     press(cx, window, "enter");
@@ -4195,7 +4252,7 @@ async fn documents_go_to_a_shared_connection_and_are_compared_there(cx: &mut Tes
     let Ok(uri) = std::env::var("MQLENS_TEST_MONGO_URI") else {
         return;
     };
-    let name = format!("mqlens_a_desktop_beside_{}", std::process::id());
+    let name = format!("mqlens_a_desktop_beside_{}", run());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let client = runtime.block_on(mongodb::Client::with_uri_str(&uri));
     let db = client.unwrap().database(&name);
@@ -4225,7 +4282,7 @@ async fn documents_go_to_a_shared_connection_and_are_compared_there(cx: &mut Tes
     choose(cx, window, "Orders").await;
     fill(cx, window, "copy-database", "sales").await;
     wait_for_label(cx, window, "start-copy", "Copy 1 collection").await;
-    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+    until(cx, window, 3, |window, _| {
         window.find("start-copy").disabled() != Some(true)
     })
     .await;
@@ -4467,7 +4524,7 @@ async fn a_server_is_looked_after_as_far_as_the_role_goes(cx: &mut TestAppContex
     click_row(cx, window, "0.0 s, Find").await;
     click(cx, window, "stop-operation").await;
     click(cx, window, "ok").await;
-    cx.wait_for(window, Duration::from_secs(3), |_, _| {
+    until(cx, window, 3, |_, _| {
         env.fake.with(|fake| !fake.admin_calls.is_empty())
     })
     .await;
@@ -4585,7 +4642,7 @@ async fn a_server_dumps_and_restores_with_its_own_tools(cx: &mut TestAppContext)
         })
     };
     roles(&["read", "write", "ddl"]);
-    let folder = format!("mqlens_desktop_server_dump_{}", std::process::id());
+    let folder = format!("mqlens_desktop_server_dump_{}", run());
     let folder = std::env::temp_dir().join(folder);
     std::fs::create_dir_all(&folder).unwrap();
     let to = folder.join("dump");
@@ -4609,7 +4666,7 @@ async fn a_server_dumps_and_restores_with_its_own_tools(cx: &mut TestAppContext)
     assert!(label(cx, window, "dump-users").is_none());
     click(cx, window, "show-tasks").await;
     click(cx, window, ("stop-task", 0usize)).await;
-    cx.wait_for(window, Duration::from_secs(3), |_, _| {
+    until(cx, window, 3, |_, _| {
         env.fake
             .with(|fake| fake.task_calls == ["cancel:server-dump", "delete:server-dump"])
     })
@@ -4997,7 +5054,7 @@ async fn a_server_tells_how_it_is(cx: &mut TestAppContext) {
     assert_eq!(rows(cx, window).len(), 3, "{:?}", rows(cx, window));
     fill(cx, window, "manage-filter", "failed").await;
     assert_eq!(rows(cx, window).len(), 1);
-    let folder = std::env::temp_dir().join(format!("mqlens-audit-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("mqlens-audit-{}", run()));
     std::fs::create_dir_all(&folder).unwrap();
     let file = folder.join("audit.csv");
     click(cx, window, "manage-export").await;
@@ -5028,7 +5085,7 @@ async fn a_server_tells_how_it_is(cx: &mut TestAppContext) {
     .await;
     assert!(rows(cx, window).is_empty());
     press(cx, window, "enter");
-    cx.wait_for(window, Duration::from_secs(3), |window, _| {
+    until(cx, window, 3, |window, _| {
         window.elements().iter().any(|e| {
             e.role() == Some(Role::Row) && e.label().is_some_and(|label| label.contains("found"))
         })
@@ -5050,7 +5107,7 @@ async fn a_server_tells_how_it_is(cx: &mut TestAppContext) {
 
     click(cx, window, "manage-license").await;
     wait_for_label(cx, window, "told-state", "License, Trial").await;
-    let file = std::env::temp_dir().join(format!("mqlens-{}.lic", std::process::id()));
+    let file = std::env::temp_dir().join(format!("mqlens-{}.lic", run()));
     for (text, id, told) in [
         ("broken", "manage-error", "the file is not signed"),
         ("signed", "manage-summary", "Installed the license"),

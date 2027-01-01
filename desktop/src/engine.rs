@@ -50,8 +50,9 @@ mod tests {
         });
         let task = cx.update(|cx| cx.spawn(async move |_| drop(work.await)));
         cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(count.load(Ordering::SeqCst) > 1);
+        while count.load(Ordering::SeqCst) < 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         drop(task);
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(50));
