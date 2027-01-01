@@ -61,9 +61,9 @@ type Value = (&'static str, String);
 /// Who a grant is for, in a word.
 pub(super) fn kind_of(principal: &str) -> &'static str {
     match principal {
-        "role" => "Role",
-        "group" => "Group",
-        _ => "Person",
+        "role" => t("Role"),
+        "group" => t("Group"),
+        _ => t("Person"),
     }
 }
 
@@ -250,7 +250,7 @@ impl ManageView {
             What::NewPerson => {
                 let (email, role) = (take("person-email"), take("role"));
                 let (password, provider) = (take("person-password"), take("person-way"));
-                let did = format!("Added {}. ", email.trim());
+                let did = tf("Added {name}.", &[("name", email.trim())]) + " ";
                 let work = |console: Arc<Console>| async move {
                     let way = match provider.as_str() {
                         "" => Way::Password(&password),
@@ -264,17 +264,21 @@ impl ManageView {
                 let (person, role) = (person.clone(), take("role"));
                 let email = &person.email;
                 let about = match self.is_me(&person) {
-                    true => {
-                        "You are signed out everywhere, and sign in again with the new role. \
-                             Only owners and admins can manage the server."
+                    true => t(
+                        "You are signed out everywhere, and sign in again with the new role. Only owners and admins can manage the server.",
+                    ),
+                    false => {
+                        t("They are signed out everywhere, and sign in again with the new role.")
                     }
-                    false => "They are signed out everywhere, and sign in again with the new role.",
                 };
-                let question = format!("Change the role of {email} to {role}?");
-                let words = [question, about.into(), "Change role".into()];
+                let question = tf(
+                    "Change the role of {name} to {role}?",
+                    &[("name", email), ("role", &known(&role))],
+                );
+                let words = [question, about.into(), t("Change role").into()];
                 self.ask(words, window, cx, move |this, window, cx| {
                     let (person, role) = (person.clone(), role.clone());
-                    let did = format!("Changed the role of {}. ", person.email);
+                    let did = tf("Changed the role of {name}.", &[("name", &person.email)]) + " ";
                     let work = |console: Arc<Console>| async move {
                         console.set_role(&person, &role).await
                     };
@@ -290,7 +294,7 @@ impl ManageView {
                     .map(|tag| tag.trim().to_string())
                     .filter(|tag| !tag.is_empty())
                     .collect();
-                let did = format!("Added {}. ", name.trim());
+                let did = tf("Added {name}.", &[("name", name.trim())]) + " ";
                 let work = |console: Arc<Console>| async move {
                     let added = console.add_connection(&uri, &name, &kind, &tags);
                     added.await.map(drop)
@@ -316,7 +320,7 @@ impl ManageView {
                 let hours = take("provider-hours").trim().parse();
                 let Some(session_hours) = hours.ok().filter(|hours| (1..=8760).contains(hours))
                 else {
-                    let error = "Type the hours after which people sign in again, such as 12.";
+                    let error = t("Type the hours after which people sign in again, such as 12.");
                     self.error = Some(error.into());
                     return cx.notify();
                 };
@@ -364,9 +368,9 @@ impl ManageView {
                 let (issuer, secret) = (take("provider-issuer"), take("provider-secret"));
                 let id = before.as_ref().map(|before| before.id.clone());
                 let did = match id {
-                    Some(_) => format!("Saved {}. ", settings.name),
-                    None => format!("Added {}. ", settings.name),
-                };
+                    Some(_) => tf("Saved {name}.", &[("name", &settings.name)]),
+                    None => tf("Added {name}.", &[("name", &settings.name)]),
+                } + " ";
                 let work = |console: Arc<Console>| async move {
                     let Some(id) = id else {
                         return console.add_provider(&issuer, &secret, settings).await;
@@ -395,11 +399,11 @@ impl ManageView {
                 true => console.try_issuer(&typed).await,
                 false => console.try_connection(&typed).await,
             };
-            tried.map_err(|why| format!("The server cannot reach it. {why}"))
+            tried.map_err(|why| format!("{} {why}", t("The server cannot reach it.")))
         };
         self.work(work, window, cx, |this, (), _, _| {
             if let Some(beside) = &mut this.beside {
-                beside.note = Some("The server can reach it. It tried from there.".into());
+                beside.note = Some(t("The server can reach it. It tried from there.").into());
             }
         });
     }
@@ -409,48 +413,55 @@ impl ManageView {
             return;
         };
         let (id, email) = (person.id.clone(), person.email.clone());
-        let question = format!("Deactivate {email}?");
+        let question = tf("Deactivate {name}?", &[("name", &email)]);
         let run = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            let did = if active { "Reactivated" } else { "Deactivated" };
-            let (id, did) = (id.clone(), format!("{did} {email}. "));
+            let name = [("name", &*email)];
+            let did = match active {
+                true => tf("Reactivated {name}.", &name),
+                false => tf("Deactivated {name}.", &name),
+            };
+            let (id, did) = (id.clone(), did + " ");
             let work = |console: Arc<Console>| async move { console.set_active(&id, active).await };
             this.write(did, work, window, cx);
         };
         if active {
             return run(self, window, cx);
         }
-        let about = "They are signed out everywhere and cannot sign in again. Their seat becomes \
-                     free. Their role and what is shared with them stay, so you can reactivate \
-                     them later.";
-        let words = [question, about.into(), "Deactivate".into()];
+        let about = t(
+            "They are signed out everywhere and cannot sign in again. Their seat becomes free. Their role and what is shared with them stay, so you can reactivate them later.",
+        );
+        let words = [question, about.into(), t("Deactivate").into()];
         self.ask(words, window, cx, run);
     }
 
     fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (id, name, question, about, yes, did) = match self.beside.as_ref().map(|it| &it.what) {
+        let (id, question, about, yes, did) = match self.beside.as_ref().map(|it| &it.what) {
             Some(What::Connection(one)) => (
                 one.id.clone(),
-                one.name.clone(),
-                "Delete",
-                "Nobody can open it through this server any more, and its connection string is \
-                 gone for good. The databases stay as they are.",
-                "Delete",
-                "Deleted",
+                tf("Delete {name}?", &[("name", &one.name)]),
+                t(
+                    "Nobody can open it through this server any more, and its connection string is gone for good. The databases stay as they are.",
+                ),
+                t("Delete"),
+                tf("Deleted {name}.", &[("name", &one.name)]),
             ),
-            Some(What::Provider(Some(one))) => (
-                one.id.clone(),
-                one.settings
-                    .as_ref()
-                    .map_or(String::new(), |it| it.name.clone()),
-                "Remove",
-                "Nobody can sign in through it any more. Who has no password cannot sign in at all.",
-                "Remove",
-                "Removed",
-            ),
+            Some(What::Provider(Some(one))) => {
+                let name = one.settings.as_ref().map_or("", |it| it.name.as_str());
+                (
+                    one.id.clone(),
+                    tf("Remove {name}?", &[("name", name)]),
+                    t(
+                        "Nobody can sign in through it any more. Who has no password cannot sign in at all.",
+                    ),
+                    t("Remove"),
+                    tf("Removed {name}.", &[("name", name)]),
+                )
+            }
             _ => return,
         };
-        let is_connection = yes == "Delete";
-        let words = [format!("{question} {name}?"), about.into(), yes.into()];
+        let beside = self.beside.as_ref().map(|it| &it.what);
+        let is_connection = matches!(beside, Some(What::Connection(_)));
+        let words = [question, about.into(), yes.into()];
         self.ask(words, window, cx, move |this, window, cx| {
             let id = id.clone();
             let work = move |console: Arc<Console>| async move {
@@ -459,7 +470,7 @@ impl ManageView {
                     false => console.remove_provider(&id).await,
                 }
             };
-            this.write(format!("{did} {name}. "), work, window, cx);
+            this.write(format!("{did} "), work, window, cx);
         });
     }
 
@@ -472,10 +483,16 @@ impl ManageView {
         cx: &mut Context<Self>,
     ) {
         let (id, email) = (person.id.clone(), person.email.clone());
-        let question = format!("Unlink {email} from {name}?");
+        let question = tf(
+            "Unlink {email} from {name}?",
+            &[("email", &email), ("name", &name)],
+        );
         let run = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            let can = if linked { "can" } else { "can no longer" };
-            let did = format!("{email} {can} sign in with {name}. ");
+            let names = [("email", &*email), ("name", &*name)];
+            let did = match linked {
+                true => tf("{email} can sign in with {name}.", &names),
+                false => tf("{email} can no longer sign in with {name}.", &names),
+            } + " ";
             let (id, provider) = (id.clone(), provider.clone());
             let work = move |console: Arc<Console>| async move {
                 console.link(&id, &provider, linked).await
@@ -485,9 +502,11 @@ impl ManageView {
         if linked {
             return run(self, window, cx);
         }
-        let about = "They are signed out everywhere, and cannot sign in this way until they are \
-                     linked again.";
-        self.ask([question, about.into(), "Unlink".into()], window, cx, run);
+        let about = t(
+            "They are signed out everywhere, and cannot sign in this way until they are linked again.",
+        );
+        let words = [question, about.into(), t("Unlink").into()];
+        self.ask(words, window, cx, run);
     }
 
     fn field(
@@ -539,7 +558,7 @@ impl ManageView {
     ) -> AnyElement {
         let picked = self.beside.as_ref().map_or("", |beside| beside.picked(id));
         let shown = offered.iter().find(|(value, _)| value == picked);
-        let shown = shown.map_or("Choose", |(_, name)| name).to_string();
+        let shown = shown.map_or(t("Choose"), |(_, name)| name).to_string();
         let (view, picked) = (cx.weak_entity(), picked.to_string());
         v_flex()
             .flex_none()
@@ -589,9 +608,9 @@ impl ManageView {
         v_flex()
             .flex_none()
             .gap(px(6.))
-            .child("Role")
+            .child(t("Role"))
             .children((0..offered).map(|ix| {
-                let (role, about) = (ROLES[ix], ABOUT[ix]);
+                let (role, about) = (ROLES[ix], known(ABOUT[ix]));
                 Button::new(ids[ix])
                     .outline()
                     .w_full()
@@ -635,28 +654,27 @@ impl ManageView {
             .map_or(Vec::new(), |all| all.reach(person));
         let reach = v_flex()
             .gap(px(6.))
-            .child(part("Can open"))
+            .child(part(t("Can open")))
             .when(reach.is_empty(), |this| {
-                this.child(div().text_color(muted).child("Nothing yet"))
+                this.child(div().text_color(muted).child(t("Nothing yet")))
             })
             .children(reach.into_iter().enumerate().map(|(ix, (name, how))| {
                 h_flex()
                     .id(SharedString::from(format!("reach-{ix}")))
                     .role(Role::ListItem)
-                    .aria_label(format!("{name}, {how}"))
+                    .aria_label(format!("{name}, {}", known(how)))
                     .test_support()
                     .justify_between()
                     .child(name)
-                    .child(div().text_color(muted).child(how))
+                    .child(div().text_color(muted).child(known(how)))
             }))
             .when(!person.oidc_provider_ids.is_empty(), |this| {
-                let about = "What their groups open is not listed: the server learns their \
-                             groups when they sign in.";
+                let about = t("What their groups open is not listed: the server learns their groups when they sign in.");
                 this.child(div().text_size(px(12.5)).text_color(muted).child(about))
             });
         let mut parts = Vec::new();
         if self.is_above(person) {
-            parts.push(self.note("Only an owner can change an owner.", cx));
+            parts.push(self.note(t("Only an owner can change an owner."), cx));
         } else {
             parts.push(self.render_roles(cx));
         }
@@ -666,14 +684,17 @@ impl ManageView {
             let links = providers.into_iter().map(|(id, name)| {
                 let linked = person.oidc_provider_ids.contains(&id);
                 let button = SharedString::from(format!("link-{id}"));
-                let verb = if linked { "Unlink" } else { "Link" };
+                let (verb, about) = match linked {
+                    true => (t("Unlink"), tf("Unlink {name}", &[("name", &name)])),
+                    false => (t("Link"), tf("Link {name}", &[("name", &name)])),
+                };
                 let person = person.clone();
                 h_flex().justify_between().child(name.clone()).child(
                     Button::new(button)
                         .outline()
                         .small()
                         .label(verb)
-                        .accessibility_label(format!("{verb} {name}"))
+                        .accessibility_label(about)
                         .disabled(edited || self.working.is_some())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let provider = (id.clone(), name.clone());
@@ -683,7 +704,7 @@ impl ManageView {
             });
             let links = v_flex()
                 .gap(px(6.))
-                .child(part("Signs in with"))
+                .child(part(t("Signs in with")))
                 .children(links);
             parts.push(links.into_any_element());
         }
@@ -701,14 +722,14 @@ impl ManageView {
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Who can open it"),
+                    .child(t("Who can open it")),
             )
             .child(
                 Button::new("share-connection")
                     .outline()
                     .small()
                     .icon(IconName::Plus)
-                    .label("Share")
+                    .label(t("Share"))
                     .disabled(self.working.is_some())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open(Some(What::Share(id.clone())), window, cx);
@@ -731,14 +752,14 @@ impl ManageView {
             .iter()
             .filter(|grant| grant.connection_id == one.id);
         let grants = grants.enumerate().map(|(ix, grant)| {
-            let (who, grant) = (all.whom(grant), grant.clone());
+            let (who, grant) = (whom(all, grant), grant.clone());
             row(ix, who.clone(), kind_of(&grant.principal_type)).child(
                 Button::new(("unshare", ix))
                     .ghost()
                     .small()
                     .icon(IconName::X)
-                    .accessibility_label(format!("Stop sharing with {who}"))
-                    .tooltip("Stop sharing")
+                    .accessibility_label(tf("Stop sharing with {who}", &[("who", &who)]))
+                    .tooltip(t("Stop sharing"))
                     .disabled(self.working.is_some())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.share(grant.clone(), false, window, cx)
@@ -750,23 +771,27 @@ impl ManageView {
             .iter()
             .filter(|event| event.connection_id == one.id);
         let last = events.clone().next().map(|event| {
-            let [at, who, ..] = all.tell(event);
-            format!(
-                "{} in the latest {}. The last at {at}, by {who}.",
-                count(events.count(), "operation"),
-                count(all.events.len(), "event"),
+            let [at, who, ..] = tell(all, event);
+            tf(
+                "{operations} in the latest {events}. The last at {time}, by {who}.",
+                &[
+                    ("operations", &count(events.count(), "operation")),
+                    ("events", &count(all.events.len(), "event")),
+                    ("time", &at),
+                    ("who", &who),
+                ],
             )
         });
-        let last = last.unwrap_or("Not used lately.".into());
+        let last = last.unwrap_or(t("Not used lately.").into());
         vec![
             self.note(
-                "The connection string is encrypted on the server and never shown again.",
+                t("The connection string is encrypted on the server and never shown again."),
                 cx,
             ),
             v_flex()
                 .gap(px(4.))
                 .child(head)
-                .child(row(usize::MAX, "Owners and admins".into(), "Always"))
+                .child(row(usize::MAX, t("Owners and admins").into(), t("Always")))
                 .children(grants)
                 .into_any_element(),
             div().text_color(muted).child(last).into_any_element(),
@@ -777,21 +802,21 @@ impl ManageView {
         let Some(all) = &self.all else {
             return Vec::new();
         };
-        let [at, who, connection, _, target, result] = all.tell(event);
+        let [at, who, connection, _, target, result] = tell(all, event);
         let failed = event.status != "ok";
         let id = event.correlation_id.clone();
         let mut facts = vec![
-            ("Result", result),
-            ("When", at),
-            ("Person", who),
-            ("Connection", connection),
-            ("Target", target),
-            ("Details", event.summary.clone()),
-            ("Took", format!("{} ms", event.duration_ms)),
-            ("Request ID", id.clone()),
+            (t("Result"), result),
+            (t("When"), at),
+            (t("Person"), who),
+            (t("Connection"), connection),
+            (t("Target"), target),
+            (t("Details"), event.summary.clone()),
+            (t("Took"), format!("{} ms", event.duration_ms)),
+            (t("Request ID"), id.clone()),
         ];
         if event.doc_count > 0 {
-            facts.push(("Documents", event.doc_count.to_string()));
+            facts.push((t("Documents"), event.doc_count.to_string()));
         }
         facts.retain(|(_, value)| !value.is_empty());
         let muted = cx.theme().muted_foreground;
@@ -806,11 +831,11 @@ impl ManageView {
             .outline()
             .small()
             .icon(IconName::Copy)
-            .label("Copy request ID")
+            .label(t("Copy request ID"))
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
             });
-        let about = "The same ID appears in the error this person saw.";
+        let about = t("The same ID appears in the error this person saw.");
         let mut parts = vec![v_flex().gap(px(8.)).children(facts).into_any_element()];
         if failed {
             parts.push(div().text_color(muted).child(about).into_any_element());
@@ -823,13 +848,16 @@ impl ManageView {
         let all = self.all.as_ref();
         let connections = all.iter().flat_map(|all| &all.connections);
         let connections = connections.map(|one| (one.id.clone(), one.name.clone()));
-        let named = |all: [(&str, &str); 2]| all.map(|(id, name)| (id.into(), name.into()));
-        let mut kinds: Vec<(String, String)> =
-            named([("role", "A role"), ("group", "A group")]).into();
-        kinds.push(("user".into(), "A person".into()));
+        let named = |(id, name): (&str, &str)| (id.to_string(), name.to_string());
+        let kinds = [
+            ("role", t("A role")),
+            ("group", t("A group")),
+            ("user", t("A person")),
+        ];
+        let kinds = kinds.map(named).into();
         let mut parts = vec![
-            self.choice("share-what", "Connection", connections.collect(), cx),
-            self.choice("share-with", "Share with", kinds, cx),
+            self.choice("share-what", t("Connection"), connections.collect(), cx),
+            self.choice("share-with", t("Share with"), kinds, cx),
         ];
         let with = self
             .beside
@@ -842,20 +870,20 @@ impl ManageView {
                     person.status == "active" && !["admin", "owner"].contains(&role_of(person))
                 });
                 let people = people.map(|person| (person.id.clone(), person.email.clone()));
-                self.choice("share-person", "Person", people.collect(), cx)
+                self.choice("share-person", t("Person"), people.collect(), cx)
             }
             "group" => self.field(
                 "share-group",
-                "Group name",
-                "Write it exactly as your identity provider does.",
+                t("Group name"),
+                t("Write it exactly as your identity provider does."),
                 cx,
             ),
             _ => {
-                let roles = named([("viewer", "Viewers"), ("operator", "Operators")]);
-                self.choice("share-role", "Role", roles.into(), cx)
+                let roles = [("viewer", t("Viewers")), ("operator", t("Operators"))];
+                self.choice("share-role", t("Role"), roles.map(named).into(), cx)
             }
         });
-        parts.push(self.note("Everyone keeps the role they already have.", cx));
+        parts.push(self.note(t("Everyone keeps the role they already have."), cx));
         parts
     }
 
@@ -866,22 +894,22 @@ impl ManageView {
         };
         let (issuer, secret, about) = match before {
             None => (
-                "The address of the provider, such as https://login.example.com.",
-                "Client secret",
-                "Empty for a client without one.",
+                t("The address of the provider, such as https://login.example.com."),
+                t("Client secret"),
+                t("Empty for a client without one."),
             ),
             Some(before) => (
-                "It cannot change after the provider is added.",
-                "New client secret",
+                t("It cannot change after the provider is added."),
+                t("New client secret"),
                 match before.has_client_secret {
-                    true => "It has one, which stays unless you type another.",
-                    false => "It has none.",
+                    true => t("It has one, which stays unless you type another."),
+                    false => t("It has none."),
                 },
             ),
         };
         let mut roles = vec![(
             String::new(),
-            "Nothing, only what their groups get".to_string(),
+            t("Nothing, only what their groups get").to_string(),
         )];
         roles.extend(
             ROLES[..3]
@@ -889,18 +917,19 @@ impl ManageView {
                 .map(|role| (role.to_string(), capital(role))),
         );
         let mut parts = vec![
-            self.field("provider-issuer", "Issuer", issuer, cx),
-            self.field("provider-name", "Name on the sign-in page", "", cx),
-            self.field("provider-client", "Client ID", "", cx),
+            self.field("provider-issuer", t("Issuer"), issuer, cx),
+            self.field("provider-name", t("Name on the sign-in page"), "", cx),
+            self.field("provider-client", t("Client ID"), "", cx),
             self.field("provider-secret", secret, about, cx),
         ];
         parts.extend(GROUPS.map(|(id, _, name)| {
+            let name = known(name);
             let input = self
                 .beside
                 .as_ref()
                 .and_then(|beside| beside.groups.get(id));
             let input = input.map(|input| {
-                let input = Textarea::new(input).aria_label(name);
+                let input = Textarea::new(input).aria_label(name.clone());
                 div()
                     .id(id)
                     .test_support()
@@ -917,26 +946,28 @@ impl ManageView {
             div()
                 .text_size(px(12.5))
                 .text_color(cx.theme().muted_foreground)
-                .child("One group in a line, exactly as your provider writes it.")
+                .child(t(
+                    "One group in a line, exactly as your provider writes it.",
+                ))
                 .into_any_element(),
         );
         parts.extend([
             self.choice(
                 "provider-role",
-                "Everyone who signs in gets at least",
+                t("Everyone who signs in gets at least"),
                 roles,
                 cx,
             ),
-            self.field("provider-claim", "Groups come from the claim", "", cx),
+            self.field("provider-claim", t("Groups come from the claim"), "", cx),
             self.field(
                 "provider-scopes",
-                "Also ask for these scopes",
-                "Besides openid, email and profile.",
+                t("Also ask for these scopes"),
+                t("Besides openid, email and profile."),
                 cx,
             ),
-            self.field("provider-hours", "Sign in again after, in hours", "", cx),
-            self.tick("provider-jit", "Create people at first sign-in", cx),
-            self.tick("provider-unverified", "Accept unverified emails", cx),
+            self.field("provider-hours", t("Sign in again after, in hours"), "", cx),
+            self.tick("provider-jit", t("Create people at first sign-in"), cx),
+            self.tick("provider-unverified", t("Accept unverified emails"), cx),
         ]);
         parts
     }
@@ -956,70 +987,70 @@ impl ManageView {
     pub(super) fn render_beside(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let beside = self.beside.as_ref()?;
         let working = self.working.is_some();
-        let mut saves = Some("Save");
+        let mut saves = Some(t("Save"));
         let (mut tries, mut removes) = (false, None);
         let (head, parts): (String, Vec<AnyElement>) = match &beside.what {
             What::NewPerson => {
-                saves = Some("Add person");
-                let mut ways = vec![(String::new(), "Password".to_string())];
+                saves = Some(t("Add person"));
+                let mut ways = vec![(String::new(), t("Password").to_string())];
                 ways.extend(self.providers());
                 let mut parts = vec![
-                    self.field("person-email", "Email", "", cx),
-                    self.choice("person-way", "Signs in with", ways, cx),
+                    self.field("person-email", t("Email"), "", cx),
+                    self.choice("person-way", t("Signs in with"), ways, cx),
                 ];
                 parts.push(match beside.picked("person-way") {
                     "" => self.field(
                         "person-password",
-                        "Password",
-                        "Tell it to them in a safe way.",
+                        t("Password"),
+                        t("Tell it to them in a safe way."),
                         cx,
                     ),
                     _ => self.note(
-                        "No password to share. The account is ready at their first sign-in.",
+                        t("No password to share. The account is ready at their first sign-in."),
                         cx,
                     ),
                 });
                 parts.push(self.render_roles(cx));
-                ("Add a person".into(), parts)
+                (t("Add a person").into(), parts)
             }
             What::Person(person) => {
-                saves = (!self.is_above(person)).then_some("Save role");
+                saves = (!self.is_above(person)).then_some(t("Save role"));
                 (person.email.clone(), self.render_person(person, cx))
             }
             What::NewConnection => {
-                (saves, tries) = (Some("Add connection"), true);
-                let kinds = KINDS.map(|(id, name)| (id.to_string(), name.to_string()));
+                (saves, tries) = (Some(t("Add connection")), true);
+                let kinds = KINDS.map(|(id, name)| (id.to_string(), known(name)));
                 let parts = vec![
                     self.field(
                         "connection-uri",
-                        "Connection string",
-                        "Encrypted on the server. Nobody can read it back, so keep your own copy.",
+                        t("Connection string"),
+                        t("Encrypted on the server. Nobody can read it back, so keep your own copy."),
                         cx,
                     ),
-                    self.field("connection-name", "Name", "", cx),
-                    self.choice("connection-kind", "Type", kinds.into(), cx),
-                    self.field("connection-tags", "Tags", "Separate them with commas.", cx),
+                    self.field("connection-name", t("Name"), "", cx),
+                    self.choice("connection-kind", t("Type"), kinds.into(), cx),
+                    self.field("connection-tags", t("Tags"), t("Separate them with commas."), cx),
                 ];
-                ("Add a connection for your team".into(), parts)
+                (t("Add a connection for your team").into(), parts)
             }
             What::Connection(one) => {
-                (saves, removes) = (None, Some("Delete"));
+                (saves, removes) = (None, Some(t("Delete")));
                 (one.name.clone(), self.render_connection(one, cx))
             }
             What::Share(_) => {
-                saves = Some("Share");
-                ("Share a connection".into(), self.render_share(cx))
+                saves = Some(t("Share"));
+                (t("Share a connection").into(), self.render_share(cx))
             }
             What::Provider(before) => {
                 tries = true;
                 let name = match before {
                     Some(before) => {
-                        removes = Some("Remove");
+                        removes = Some(t("Remove"));
                         before.settings.as_ref().map(|it| it.name.clone())
                     }
                     None => {
-                        saves = Some("Add provider");
-                        Some("Add an identity provider".into())
+                        saves = Some(t("Add provider"));
+                        Some(t("Add an identity provider").into())
                     }
                 };
                 (name.unwrap_or_default(), self.render_provider(cx))
@@ -1053,8 +1084,8 @@ impl ManageView {
             .children(active.map(|active| {
                 let button = Button::new("manage-active").disabled(working);
                 match active {
-                    true => button.danger().outline().label("Deactivate"),
-                    false => button.outline().label("Reactivate"),
+                    true => button.danger().outline().label(t("Deactivate")),
+                    false => button.outline().label(t("Reactivate")),
                 }
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.set_active(!active, window, cx)),
@@ -1073,7 +1104,7 @@ impl ManageView {
                 this.child(
                     Button::new("manage-try")
                         .outline()
-                        .label("Test")
+                        .label(t("Test"))
                         .disabled(working)
                         .on_click(cx.listener(|this, _, window, cx| this.try_it(window, cx))),
                 )
@@ -1095,8 +1126,8 @@ impl ManageView {
                         .ghost()
                         .small()
                         .icon(IconName::X)
-                        .accessibility_label("Close")
-                        .tooltip("Close")
+                        .accessibility_label(t("Close"))
+                        .tooltip(t("Close"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.change(window, cx, |this, _, _| this.beside = None)
                         })),

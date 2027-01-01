@@ -1,6 +1,7 @@
 //! Two documents beside each other, line by line.
 
 use crate::highlight;
+use crate::language::{t, tf};
 use crate::workspace::{bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -56,9 +57,9 @@ pub fn between(before: &str, after: &str) -> DiffFile {
 /// How many lines differ, as told by the longer side.
 pub fn differing(file: &DiffFile) -> String {
     match file.additions().max(file.deletions()) {
-        0 => "no line differs".into(),
-        1 => "1 line differs".into(),
-        count => format!("{count} lines differ"),
+        0 => t("no line differs").into(),
+        1 => t("1 line differs").into(),
+        count => tf("{count} lines differ", &[("count", &count.to_string())]),
     }
 }
 
@@ -76,7 +77,13 @@ pub fn sides(state: &Entity<DiffState>, heads: [SharedString; 2], cx: &App) -> i
     };
     let heads = match split {
         true => heads.map(head).into_iter().collect::<Vec<_>>(),
-        false => vec![head(format!("{} to {}", heads[0], heads[1]).into())],
+        false => vec![head(
+            tf(
+                "{first} to {second}",
+                &[("first", &heads[0]), ("second", &heads[1])],
+            )
+            .into(),
+        )],
     };
     v_flex()
         .size_full()
@@ -156,10 +163,10 @@ impl Render for Compared {
                             .ghost()
                             .small()
                             .icon(IconName::ArrowLeft)
-                            .accessibility_label("Back")
+                            .accessibility_label(t("Back"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
                     )
-                    .child(title("Compare documents"))
+                    .child(title(t("Compare documents")))
                     .child(
                         div()
                             .id("compared")
@@ -172,17 +179,21 @@ impl Render for Compared {
                             .text_color(cx.theme().muted_foreground)
                             .child(self.lines.clone()),
                     )
-                    .child(as_mode("compared-split", "Side by side", DiffMode::Split))
-                    .child(as_mode("compared-inline", "Inline", DiffMode::Unified))
+                    .child(as_mode(
+                        "compared-split",
+                        t("Side by side"),
+                        DiffMode::Split,
+                    ))
+                    .child(as_mode("compared-inline", t("Inline"), DiffMode::Unified))
                     .child(step(
                         "compared-previous",
-                        "Previous change",
+                        t("Previous change"),
                         IconName::ArrowUp,
                         DiffState::previous_change,
                     ))
                     .child(step(
                         "compared-next",
-                        "Next change",
+                        t("Next change"),
                         IconName::ArrowDown,
                         DiffState::next_change,
                     )),

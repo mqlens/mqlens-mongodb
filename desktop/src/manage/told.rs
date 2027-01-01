@@ -27,76 +27,95 @@ fn settings(of: &GetServerSettingsResponse) -> Vec<Setting> {
     };
     let set = |variable, name: &str, value: String| (variable, name.to_string(), value);
     let mut all = vec![
-        set("MQLENS_LISTEN_ADDR", "Listens on", of.listen_addr.clone()),
+        set(
+            "MQLENS_LISTEN_ADDR",
+            t("Listens on"),
+            of.listen_addr.clone(),
+        ),
         set(
             "MQLENS_TLS_CERT",
             "TLS",
-            if of.tls_enabled { "On" } else { "Off" }.into(),
+            if of.tls_enabled { t("On") } else { t("Off") }.into(),
         ),
-        set("MQLENS_DATA_DIR", "Data folder", of.data_dir.clone()),
+        set("MQLENS_DATA_DIR", t("Data folder"), of.data_dir.clone()),
         set(
             "MQLENS_METRICS_ADDR",
-            "Metrics",
-            or(&of.metrics_addr, "Off"),
+            t("Metrics"),
+            or(&of.metrics_addr, t("Off")),
         ),
-        set("MQLENS_DRAIN_DELAY", "Drain delay", span(&of.drain_delay)),
-        set("MQLENS_SESSION_TTL", "Access token", span(&of.session_ttl)),
+        set(
+            "MQLENS_DRAIN_DELAY",
+            t("Drain delay"),
+            span(&of.drain_delay),
+        ),
+        set(
+            "MQLENS_SESSION_TTL",
+            t("Access token"),
+            span(&of.session_ttl),
+        ),
         set(
             "MQLENS_REFRESH_TTL",
-            "Stay signed in",
+            t("Stay signed in"),
             span(&of.refresh_ttl),
         ),
         set(
             "MQLENS_AUDIT_RETENTION",
-            "Audit log kept for",
+            t("Audit log kept for"),
             match of.audit_retention.as_str() {
-                "0s" => "Forever".into(),
+                "0s" => t("Forever").into(),
                 kept => span(kept),
             },
         ),
-        set("MQLENS_AUDIT_FILE", "Audit file", or(&of.audit_file, "Off")),
+        set(
+            "MQLENS_AUDIT_FILE",
+            t("Audit file"),
+            or(&of.audit_file, t("Off")),
+        ),
         set(
             "MQLENS_AUDIT_SYSLOG_ADDR",
-            "Audit to syslog",
-            or(&of.audit_syslog_addr, "Off"),
+            t("Audit to syslog"),
+            or(&of.audit_syslog_addr, t("Off")),
         ),
         set(
             "MQLENS_LICENSE_FILE",
-            "License file",
-            or(&of.license_file, "None"),
+            t("License file"),
+            or(&of.license_file, t("None")),
         ),
         set(
             "MQLENS_LICENSE_ON_LAPSE",
-            "When the license lapses",
+            t("When the license lapses"),
             of.license_on_lapse.clone(),
         ),
         set(
             "MQLENS_LICENSE_SERVER",
-            "License server",
-            or(&of.license_server, "Never asks"),
+            t("License server"),
+            or(&of.license_server, t("Never asks")),
         ),
         set(
             "MQLENS_LICENSE_CHECK_EVERY",
-            "Checks the license every",
+            t("Checks the license every"),
             span(&of.license_check_every),
         ),
         set(
             "MQLENS_DQLITE_ADDR",
-            "Cluster address",
-            or(&of.cluster_addr, "Single server"),
+            t("Cluster address"),
+            or(&of.cluster_addr, t("Single server")),
         ),
         set(
             "MQLENS_DQLITE_JOIN",
-            "Joins through",
-            or(&of.cluster_join.join(", "), "Nobody"),
+            t("Joins through"),
+            or(&of.cluster_join.join(", "), t("Nobody")),
         ),
-        set("", "Tasks at once", of.task_limit.to_string()),
-        set("", "Finished files kept", of.task_keep.to_string()),
-        set("", "Task records kept", of.task_retain.to_string()),
+        set("", t("Tasks at once"), of.task_limit.to_string()),
+        set("", t("Finished files kept"), of.task_keep.to_string()),
+        set("", t("Task records kept"), of.task_retain.to_string()),
     ];
     all.extend(of.tools.iter().map(|tool| {
-        let found = if tool.found { "" } else { ", not found" };
-        set("", &tool.name, format!("{}{found}", tool.path))
+        let path = match tool.found {
+            true => tool.path.clone(),
+            false => tf("{path}, not found", &[("path", &tool.path)]),
+        };
+        set("", &tool.name, path)
     }));
     all
 }
@@ -168,7 +187,7 @@ impl ManageView {
                 principal_id: id.clone(),
                 ..Default::default()
             };
-            let who = all.whom(&named(""));
+            let who = super::whom(all, &named(""));
             let of = beside::kind_of(&kind);
             let text = format!("{who} {of}").to_lowercase();
             if !text.contains(&filter) {
@@ -192,7 +211,10 @@ impl ManageView {
                 let grant = grant.clone();
                 cell().child(
                     Checkbox::new(id)
-                        .accessibility_label(format!("{who} can open {}", one.name))
+                        .accessibility_label(tf(
+                            "{who} can open {name}",
+                            &[("who", &who), ("name", &one.name)],
+                        ))
                         .checked(shared)
                         .disabled(self.working.is_some())
                         .on_click(cx.listener(move |this, on: &bool, window, cx| {
@@ -202,7 +224,12 @@ impl ManageView {
             });
             Some(row().children(first(who.clone(), of)).children(boxes))
         });
-        let always = || cell().text_color(muted).child("Always").into_any_element();
+        let always = || {
+            cell()
+                .text_color(muted)
+                .child(t("Always"))
+                .into_any_element()
+        };
         div()
             .id("access")
             .flex_1()
@@ -214,7 +241,7 @@ impl ManageView {
                     .child(
                         row()
                             .text_color(muted)
-                            .children(first("Who".into(), "Kind"))
+                            .children(first(t("Who").into(), t("Kind")))
                             .children(
                                 all.connections
                                     .iter()
@@ -223,7 +250,7 @@ impl ManageView {
                     )
                     .child(
                         row()
-                            .children(first("Owners and admins".into(), "Role"))
+                            .children(first(t("Owners and admins").into(), t("Role")))
                             .children(all.connections.iter().map(|_| always())),
                     )
                     .children(rows),
@@ -240,16 +267,22 @@ impl ManageView {
         cx: &mut Context<Self>,
     ) {
         let Some(all) = &self.all else { return };
-        let who = all.whom(&grant);
+        let who = whom(all, &grant);
         let connection = all
             .connections
             .iter()
             .find(|one| one.id == grant.connection_id);
         let connection = connection.map_or("", |one| one.name.as_str());
         let did = match shared {
-            true => format!("Shared {connection} with {who}. "),
-            false => format!("{who} can no longer open {connection}. "),
-        };
+            true => tf(
+                "Shared {name} with {who}.",
+                &[("name", connection), ("who", &who)],
+            ),
+            false => tf(
+                "{who} can no longer open {name}.",
+                &[("who", &who), ("name", connection)],
+            ),
+        } + " ";
         let work = |console: Arc<Console>| async move { console.share(&grant, shared).await };
         self.write(did, work, window, cx);
     }
@@ -260,22 +293,23 @@ impl ManageView {
         };
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let looks = all.needs_a_look(now.unwrap_or_default().as_secs() as i64);
+        let looks: Vec<_> = looks.iter().map(|look| known(look)).collect();
         let mut facts = vec![(
             "connections",
-            "Connections",
+            t("Connections"),
             all.connections.len().to_string(),
         )];
         if let Ok(license) = &all.license {
             let used = seats(license.seats_used, license.seats_limit);
-            facts.push(("seats", "Seats in use", used));
+            facts.push(("seats", t("Seats in use"), used));
             if license.expires_at > 0 {
-                facts.push(("ends", "License ends", day(license.expires_at)));
+                facts.push(("ends", t("License ends"), day(license.expires_at)));
             }
         }
         if let Ok(providers) = &all.providers {
             facts.push((
                 "providers",
-                "Identity providers",
+                t("Identity providers"),
                 providers.len().to_string(),
             ));
         }
@@ -283,8 +317,8 @@ impl ManageView {
             let ready = servers.iter().filter(|one| one.status == "ready").count();
             facts.push((
                 "ready",
-                "Servers ready",
-                format!("{ready} of {}", servers.len()),
+                t("Servers ready"),
+                seats(ready as i64, servers.len() as i64),
             ));
         }
         let tile = |(id, name, value): (&str, &str, String)| {
@@ -332,7 +366,9 @@ impl ManageView {
                     .gap(px(10.))
                     .children(facts.into_iter().map(tile)),
             )
-            .when(!looks.is_empty(), |this| this.child(part("Needs a look")))
+            .when(!looks.is_empty(), |this| {
+                this.child(part(t("Needs a look")))
+            })
             .children(looks.into_iter().enumerate().map(|(ix, look)| {
                 h_flex()
                     .id(SharedString::from(format!("look-{ix}")))
@@ -349,7 +385,7 @@ impl ManageView {
                     )
                     .child(div().flex_1().min_w_0().child(look))
             }))
-            .child(part("Recent activity"))
+            .child(part(t("Recent activity")))
             .child(self.render_table())
             .into_any_element()
     }
@@ -359,7 +395,7 @@ impl ManageView {
             return div().into_any_element();
         };
         let state = match license.state.as_str() {
-            "grace" => "In grace".into(),
+            "grace" => t("In grace").into(),
             state => capital(state),
         };
         let or_none = |at: i64, told: fn(i64) -> String| match at {
@@ -367,25 +403,29 @@ impl ManageView {
             _ => told(at),
         };
         let facts = [
-            ("state", "License", state),
-            ("customer", "Customer", license.customer.clone()),
+            ("state", t("License"), state),
+            ("customer", t("Customer"), license.customer.clone()),
             (
                 "seats",
-                "Seats in use",
+                t("Seats in use"),
                 seats(license.seats_used, license.seats_limit),
             ),
             (
                 "tenants",
-                "Tenants",
+                t("Tenants"),
                 seats(license.tenants_used, license.tenants_limit),
             ),
-            ("license-id", "License ID", license.license_id.clone()),
-            ("issued", "Issued", or_none(license.issued_at, day)),
-            ("ends", "Ends", or_none(license.expires_at, day)),
-            ("grace", "Grace ends", or_none(license.grace_ends_at, day)),
+            ("license-id", t("License ID"), license.license_id.clone()),
+            ("issued", t("Issued"), or_none(license.issued_at, day)),
+            ("ends", t("Ends"), or_none(license.expires_at, day)),
+            (
+                "grace",
+                t("Grace ends"),
+                or_none(license.grace_ends_at, day),
+            ),
             (
                 "checked",
-                "Last checked online",
+                t("Last checked online"),
                 or_none(license.last_online_check, when),
             ),
         ];
@@ -395,19 +435,18 @@ impl ManageView {
         }
         if license.read_only {
             notes.push(
-                "The server is read-only. People can still browse, query and export, but nobody \
-                 can change data."
+                t("The server is read-only. People can still browse, query and export, but nobody can change data.")
                     .into(),
             );
         }
         if license.seat_limited {
             notes.push(
-                "More people are active than there are seats, so some cannot sign in.".into(),
+                t("More people are active than there are seats, so some cannot sign in.").into(),
             );
         }
         let about = match self.is_owner() {
-            true => "A license is for the whole server, and works at once.",
-            false => "Only an owner can install a license.",
+            true => t("A license is for the whole server, and works at once."),
+            false => t("Only an owner can install a license."),
         };
         v_flex()
             .flex_1()
@@ -436,8 +475,9 @@ impl ManageView {
             return div().into_any_element();
         };
         let muted = cx.theme().muted_foreground;
-        let about = "These come from the server's environment. To change one, set its variable \
-                     and restart the server.";
+        let about = t(
+            "These come from the server's environment. To change one, set its variable and restart the server.",
+        );
         v_flex()
             .id("settings")
             .flex_1()
@@ -469,7 +509,7 @@ impl ManageView {
         };
         let text = settings(of).into_iter().map(line).collect();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.done = "Copied. ".into();
+        self.done = format!("{} ", t("Copied."));
         cx.notify();
     }
 
@@ -477,7 +517,8 @@ impl ManageView {
     pub(super) fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(all) = &self.all else { return };
         let written = all.csv(&self.found);
-        let did = format!("Exported {}. ", count(self.found.len(), "event"));
+        let count = count(self.found.len(), "event");
+        let did = tf("Exported {events}.", &[("events", &count)]) + " ";
         let home = std::env::home_dir().unwrap_or_default();
         let chosen = cx.prompt_for_new_path(&home, Some("audit.csv"));
         cx.spawn_in(window, async move |this, cx| {
@@ -519,7 +560,12 @@ impl ManageView {
                         let file = std::fs::read(path).map_err(|e| e.to_string())?;
                         console.install_license(file).await.map(drop)
                     };
-                    this.write("Installed the license. ".into(), work, window, cx);
+                    this.write(
+                        format!("{} ", t("Installed the license.")),
+                        work,
+                        window,
+                        cx,
+                    );
                 }
                 Ok(Err(error)) => {
                     this.error = Some(error.to_string().into());

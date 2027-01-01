@@ -6,6 +6,7 @@ mod told;
 use crate::document::unless_unsaved;
 use crate::documents::Documents;
 use crate::engine;
+use crate::language::{known, t, tf};
 use crate::workspace::{alert, bar, beside, panel, title};
 use beside::{Beside, What};
 use gpui_kit::TestSupportExt as _;
@@ -25,7 +26,7 @@ use gpui_kit::{
 };
 use mqlens_core::connect::Page as Rows;
 use mqlens_core::server::console::{Console, Everything, day, role_of, when};
-use mqlens_core::server::pb::mqlens::v1::AdminUser;
+use mqlens_core::server::pb::mqlens::v1::{self as pb, AdminUser};
 use mqlens_core::server::signed_in::{SignedIn, kind_name};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -133,18 +134,37 @@ pub struct Closed;
 
 impl EventEmitter<Closed> for ManageView {}
 
+/// Such as "3 events", in the chosen language.
 fn count(count: usize, of: &str) -> String {
-    match count {
+    known(&match count {
         1 => format!("1 {of}"),
         _ => format!("{count} {of}s"),
+    })
+}
+
+/// Who a grant is for. Only a role is a word of ours, the others are names.
+fn whom(all: &Everything, grant: &pb::ConnectionGrant) -> String {
+    match grant.principal_type.as_str() {
+        "role" => known(&all.whom(grant)),
+        _ => all.whom(grant),
     }
 }
 
-/// "not ready" as "Not ready".
+/// An event in words, without touching the names in it.
+fn tell(all: &Everything, event: &pb::AuditEvent) -> [String; 6] {
+    let mut told = all.tell(event);
+    if event.connection_id.is_empty() {
+        told[2] = known(&told[2]);
+    }
+    told[5] = known(&told[5]);
+    told
+}
+
+/// "not ready" as "Not ready", in the chosen language.
 fn capital(word: &str) -> String {
     let mut letters = word.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
-    first.chain(letters).collect()
+    known(&first.chain(letters).collect::<String>())
 }
 
 impl ManageView {
@@ -154,7 +174,7 @@ impl ManageView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search")));
         let filtering = cx.subscribe_in(&filter, window, |this, filter, event, window, cx| {
             let typed = filter.read(cx).value().trim().to_string();
             match event {
@@ -240,17 +260,17 @@ impl ManageView {
         Some(match self.page {
             Page::Connections => {
                 let columns = [
-                    ("Name", 220.),
-                    ("Type", 130.),
-                    ("Tags", 180.),
-                    ("Shares", 80.),
-                    ("Added", 110.),
+                    (t("Name"), 220.),
+                    (t("Type"), 130.),
+                    (t("Tags"), 180.),
+                    (t("Shares"), 80.),
+                    (t("Added"), 110.),
                 ];
                 let row = |one: &mqlens_core::server::pb::mqlens::v1::AdminConnection| {
                     let shares = all.grants.iter().filter(|to| to.connection_id == one.id);
                     vec![
                         one.name.clone(),
-                        kind_name(&one.deployment_kind),
+                        known(&kind_name(&one.deployment_kind)),
                         one.tags.join(", "),
                         shares.count().to_string(),
                         day(one.created_at),
@@ -260,19 +280,19 @@ impl ManageView {
             }
             Page::People => {
                 let columns = [
-                    ("Email", 260.),
-                    ("Role", 110.),
-                    ("Signs in with", 180.),
-                    ("Status", 100.),
+                    (t("Email"), 260.),
+                    (t("Role"), 110.),
+                    (t("Signs in with"), 180.),
+                    (t("Status"), 100.),
                 ];
                 let row = |person: &AdminUser| {
                     let status = match person.status.as_str() {
-                        "disabled" => "Inactive".into(),
+                        "disabled" => t("Inactive").into(),
                         status => capital(status),
                     };
                     vec![
                         match self.is_me(person) {
-                            true => format!("{} (you)", person.email),
+                            true => tf("{name} (you)", &[("name", &person.email)]),
                             false => person.email.clone(),
                         },
                         capital(role_of(person)),
@@ -283,7 +303,7 @@ impl ManageView {
                 (columns.into(), all.people.iter().map(row).collect())
             }
             Page::SignIn => {
-                let columns = [("Name", 180.), ("Issuer", 320.), ("People", 80.)];
+                let columns = [(t("Name"), 180.), (t("Issuer"), 320.), (t("People"), 80.)];
                 let providers = all.providers.iter().flatten().map(|one| {
                     let people = all.people.iter();
                     let people = people.filter(|who| who.oidc_provider_ids.contains(&one.id));
@@ -295,12 +315,12 @@ impl ManageView {
             }
             Page::Audit | Page::Overview => {
                 let columns = [
-                    ("Time", 160.),
-                    ("Person", 200.),
-                    ("Connection", 150.),
-                    ("Operation", 150.),
-                    ("Target", 200.),
-                    ("Result", 80.),
+                    (t("Time"), 160.),
+                    (t("Person"), 200.),
+                    (t("Connection"), 150.),
+                    (t("Operation"), 150.),
+                    (t("Target"), 200.),
+                    (t("Result"), 80.),
                 ];
                 let shown = match self.page {
                     Page::Overview => RECENT,
@@ -309,21 +329,21 @@ impl ManageView {
                 let events = all.events.iter().take(shown);
                 (
                     columns.into(),
-                    events.map(|event| all.tell(event).into()).collect(),
+                    events.map(|event| tell(all, event).into()).collect(),
                 )
             }
             Page::Servers => {
                 let columns = [
-                    ("Address", 240.),
-                    ("Role", 100.),
-                    ("Status", 110.),
-                    ("Version", 90.),
-                    ("Running since", 170.),
+                    (t("Address"), 240.),
+                    (t("Role"), 100.),
+                    (t("Status"), 110.),
+                    (t("Version"), 90.),
+                    (t("Running since"), 170.),
                 ];
                 let servers = all.servers.iter().flatten().map(|one| {
                     let address = match (one.address.as_str(), one.this_node) {
-                        ("", _) => "This server".into(),
-                        (address, true) => format!("{address} (this one)"),
+                        ("", _) => t("This server").into(),
+                        (address, true) => tf("{name} (this one)", &[("name", address)]),
                         (address, false) => address.into(),
                     };
                     let since = match one.started_at {
@@ -428,7 +448,7 @@ impl ManageView {
 
     /// What a person signs in with.
     fn ways(&self, person: &AdminUser) -> Vec<String> {
-        let password = (person.kind == "local").then(|| "Password".into());
+        let password = (person.kind == "local").then(|| t("Password").into());
         let providers = self.providers().into_iter();
         let linked = providers.filter(|(id, _)| person.oidc_provider_ids.contains(id));
         password
@@ -544,10 +564,16 @@ impl ManageView {
         let Some(all) = &self.all else {
             return match self.error {
                 Some(_) => "".into(),
-                None => "Reading".into(),
+                None => t("Reading").into(),
             };
         };
-        let (total, of) = match self.page {
+        let of = |found: usize, all: &str| {
+            tf(
+                "{done} of {total}",
+                &[("done", &found.to_string()), ("total", all)],
+            )
+        };
+        let (total, what) = match self.page {
             Page::Connections => (all.connections.len(), "connection"),
             Page::SignIn => (all.providers.iter().flatten().count(), "identity provider"),
             Page::Audit => (all.events.len(), "event"),
@@ -560,24 +586,26 @@ impl ManageView {
                 let people = count(all.people.len(), "account");
                 format!("{}, {people}", count(all.connections.len(), "connection"))
             }
-            Page::Access => "What someone can do once inside comes from their role. \
-                             Changes are saved as you make them."
+            Page::Access => t("What someone can do once inside comes from their role. Changes are saved as you make them.")
                 .into(),
             Page::Settings => match &all.settings {
-                Ok(settings) => format!("Version {}", settings.server_version),
+                Ok(settings) => tf("Version {version}", &[("version", &settings.server_version)]),
                 Err(_) => String::new(),
             },
             Page::License => String::new(),
-            Page::People if self.found.len() < total => format!("{} of {total}", self.found.len()),
+            Page::People if self.found.len() < total => of(self.found.len(), &total.to_string()),
             Page::People => match &all.license {
-                Ok(license) => seats(license.seats_used, license.seats_limit) + " seats in use",
+                Ok(license) => {
+                    let seats = seats(license.seats_used, license.seats_limit);
+                    tf("{count} seats in use", &[("count", &seats)])
+                },
                 Err(_) => count(total, "account"),
             },
             _ if self.found.len() < total => {
-                format!("{} of {}", self.found.len(), count(total, of))
+                of(self.found.len(), &count(total, what))
             }
-            Page::Audit if total as i64 == self.limit => format!("The latest {total} events"),
-            _ => count(total, of),
+            Page::Audit if total as i64 == self.limit => tf("The latest {count} events", &[("count", &total.to_string())]),
+            _ => count(total, what),
         };
         format!("{}{text}", self.done).into()
     }
@@ -620,7 +648,7 @@ impl ManageView {
                 .ghost()
                 .justify_start()
                 .icon(icon)
-                .label(name)
+                .label(known(name))
                 .selected(self.page == page)
                 // Also without a count, it keeps the name at the left.
                 .child(
@@ -643,15 +671,15 @@ impl ManageView {
                     .ghost()
                     .justify_start()
                     .icon(IconName::ArrowLeft)
-                    .label("My connections")
+                    .label(t("My connections"))
                     .child(div().flex_1())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.change(window, cx, |_, _, cx| cx.emit(Closed))
                     })),
             )
-            .child(part("Manage"))
+            .child(part(t("Manage")))
             .children(tenant.iter().cloned().map(to))
-            .child(part("This server"))
+            .child(part(t("This server")))
             .children(this_server.iter().cloned().map(to))
     }
 
@@ -667,25 +695,27 @@ impl ManageView {
         };
         let button = match self.page {
             Page::Connections => {
-                Some(add("Add connection").on_click(self.opens(|_| What::NewConnection, cx)))
+                Some(add(t("Add connection")).on_click(self.opens(|_| What::NewConnection, cx)))
             }
-            Page::People => Some(add("Add person").on_click(self.opens(|_| What::NewPerson, cx))),
+            Page::People => {
+                Some(add(t("Add person")).on_click(self.opens(|_| What::NewPerson, cx)))
+            }
             Page::SignIn => {
-                Some(add("Add provider").on_click(self.opens(|_| What::Provider(None), cx)))
+                Some(add(t("Add provider")).on_click(self.opens(|_| What::Provider(None), cx)))
             }
             Page::Access => {
                 let first = |this: &Self| {
                     let first = this.all.as_ref().and_then(|all| all.connections.first());
                     What::Share(first.map(|one| one.id.clone()).unwrap_or_default())
                 };
-                Some(add("Share a connection").on_click(self.opens(first, cx)))
+                Some(add(t("Share a connection")).on_click(self.opens(first, cx)))
             }
             Page::Audit => Some(
                 Button::new("manage-export")
                     .outline()
                     .small()
                     .icon(IconName::Download)
-                    .label("Export")
+                    .label(t("Export"))
                     .disabled(busy || self.found.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
             ),
@@ -694,7 +724,7 @@ impl ManageView {
                     .outline()
                     .small()
                     .icon(IconName::Upload)
-                    .label("Install a license file")
+                    .label(t("Install a license file"))
                     .disabled(busy || self.lacks().is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.install(window, cx))),
             ),
@@ -703,7 +733,7 @@ impl ManageView {
                     .outline()
                     .small()
                     .icon(IconName::Copy)
-                    .label("Copy all")
+                    .label(t("Copy all"))
                     .disabled(busy || self.lacks().is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.copy_settings(cx))),
             ),
@@ -724,7 +754,7 @@ impl ManageView {
                     Button::new("manage-more")
                         .ghost()
                         .small()
-                        .label("Read more")
+                        .label(t("Read more"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.limit = EVENTS[1];
                             this.read(window, cx);
@@ -736,8 +766,8 @@ impl ManageView {
                     .ghost()
                     .small()
                     .icon(IconName::RefreshCw)
-                    .accessibility_label("Read again")
-                    .tooltip("Read again")
+                    .accessibility_label(t("Read again"))
+                    .tooltip(t("Read again"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.done.clear();
                         this.change(window, cx, |this, window, cx| {
@@ -773,7 +803,10 @@ impl ManageView {
 fn seats(used: i64, limit: i64) -> String {
     match limit {
         0 => used.to_string(),
-        _ => format!("{used} of {limit}"),
+        _ => tf(
+            "{done} of {total}",
+            &[("done", &used.to_string()), ("total", &limit.to_string())],
+        ),
     }
 }
 
@@ -781,7 +814,7 @@ impl Render for ManageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let summary = self.summary();
         let name = PAGES.iter().find(|(page, ..)| *page == self.page);
-        let name = name.map(|(_, _, name, _)| *name).unwrap_or_default();
+        let name = name.map(|(_, _, name, _)| known(name)).unwrap_or_default();
         let failed = self.error.as_ref().filter(|_| self.beside.is_none());
         let filters = matches!(
             self.page,
@@ -808,7 +841,7 @@ impl Render for ManageView {
                     div().flex_none().px(px(16.)).py(px(10.)).child(
                         Input::new(&self.filter)
                             .id("manage-filter")
-                            .aria_label("Search"),
+                            .aria_label(t("Search")),
                     ),
                 )
             })

@@ -4,6 +4,7 @@
 use crate::assistant::saved;
 use crate::engine;
 use crate::highlight;
+use crate::language::{known, t, tf};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
@@ -108,7 +109,7 @@ impl AgentsView {
             (typed, _) => match typed.parse::<u16>() {
                 Ok(port) if port > 0 => port,
                 _ => {
-                    self.error = Some("Type a port from 1 to 65535.".into());
+                    self.error = Some(t("Type a port from 1 to 65535.").into());
                     return;
                 }
             },
@@ -135,12 +136,11 @@ impl AgentsView {
             let this = this.clone();
             dialog
                 .confirm()
-                .title("Make a new token?")
+                .title(t("Make a new token?"))
                 .description(
-                    "Agents with the old one are shut out until you set them up again. \
-                     The new one lasts until you close MQLens.",
+                    t("Agents with the old one are shut out until you set them up again. The new one lasts until you close MQLens."),
                 )
-                .ok_text("Make new token")
+                .ok_text(t("Make new token"))
                 .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| {
                         this.token = new_token();
@@ -185,7 +185,7 @@ impl AgentsView {
         let command = self.command(shown, cx);
         let button =
             |id: &'static str, label: &'static str| Button::new(id).outline().small().label(label);
-        section("Connect an agent")
+        section(t("Connect an agent"))
             .child(
                 div()
                     .id("agents-command")
@@ -204,7 +204,7 @@ impl AgentsView {
                     .flex_wrap()
                     .gap(px(8.))
                     .child(
-                        button("copy-command", "Copy for Claude Code").on_click(cx.listener(
+                        button("copy-command", t("Copy for Claude Code")).on_click(cx.listener(
                             |this, _, _, cx| {
                                 let command = this.command(&this.token, cx).to_string();
                                 cx.write_to_clipboard(ClipboardItem::new_string(command));
@@ -212,7 +212,7 @@ impl AgentsView {
                         )),
                     )
                     .child(
-                        button("copy-settings", "Copy for Cursor and others").on_click(
+                        button("copy-settings", t("Copy for Cursor and others")).on_click(
                             cx.listener(|this, _, _, cx| {
                                 let settings = this.settings(cx);
                                 cx.write_to_clipboard(ClipboardItem::new_string(settings));
@@ -223,9 +223,9 @@ impl AgentsView {
                         button(
                             "show-token",
                             if self.showing {
-                                "Hide token"
+                                t("Hide token")
                             } else {
-                                "Show token"
+                                t("Show token")
                             },
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -233,14 +233,18 @@ impl AgentsView {
                             cx.notify();
                         })),
                     )
-                    .child(button("new-token", "New token").on_click(
+                    .child(button("new-token", t("New token")).on_click(
                         cx.listener(|this, _, window, cx| this.ask_for_new_token(window, cx)),
                     )),
             )
     }
 
     fn render_call(&self, ix: usize, call: &Call, cx: &App) -> AnyElement {
-        let parts = [call.tool, &call.place, &call.said];
+        let said = match call.ok {
+            true => known(&call.said),
+            false => call.said.clone(),
+        };
+        let parts = [call.tool, &call.place, &said];
         let parts = parts.iter().filter(|part| !part.is_empty());
         let label = parts.copied().collect::<Vec<_>>().join(", ");
         h_flex()
@@ -274,7 +278,7 @@ impl AgentsView {
                     .when(!call.ok, |this| {
                         this.text_color(crate::theme::danger_text(cx))
                     })
-                    .child(call.said.clone()),
+                    .child(said),
             )
             .into_any_element()
     }
@@ -288,18 +292,21 @@ impl Render for AgentsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on = self.is_on() || self.starting.is_some();
         let address: SharedString = match &self.server {
-            Some(server) => format!("Agents on this computer connect at {}.", server.address()),
-            None if on => "Starting.".into(),
-            None => "Agents cannot use MQLens.".into(),
+            Some(server) => tf(
+                "Agents on this computer connect at {address}.",
+                &[("address", &server.address().to_string())],
+            ),
+            None if on => t("Starting.").into(),
+            None => t("Agents cannot use MQLens.").into(),
         }
         .into();
         let muted = cx.theme().muted_foreground;
         let names = if self.names.is_empty() {
-            "None".into()
+            t("None").into()
         } else {
             self.names.clone()
         };
-        panel(cx).size_full().child(bar(cx).child(title("AI agents"))).child(
+        panel(cx).size_full().child(bar(cx).child(title(t("AI agents")))).child(
             v_flex()
                 .id("agents")
                 .flex_1()
@@ -318,7 +325,7 @@ impl Render for AgentsView {
                                     v_flex()
                                         .min_w_0()
                                         .gap(px(4.))
-                                        .child("Let AI agents use MQLens until it closes")
+                                        .child(t("Let AI agents use MQLens until it closes"))
                                         .child(
                                             div()
                                                 .id("agents-address")
@@ -332,7 +339,7 @@ impl Render for AgentsView {
                                 .child(
                                     Switch::new("agents-on")
                                         .checked(on)
-                                        .accessibility_label("Let AI agents use MQLens")
+                                        .accessibility_label(t("Let AI agents use MQLens"))
                                         .on_change(cx.listener(|this, on: &bool, _, cx| {
                                             this.turn(*on, cx)
                                         })),
@@ -342,12 +349,12 @@ impl Render for AgentsView {
                         .child(
                             h_flex()
                                 .gap(px(10.))
-                                .child("Port")
+                                .child(t("Port"))
                                 .child(
                                     div().w(px(100.)).child(
                                         Input::new(&self.port)
                                             .id("agents-port")
-                                            .aria_label("Port")
+                                            .aria_label(t("Port"))
                                             .disabled(on),
                                     ),
                                 ),
@@ -355,7 +362,7 @@ impl Render for AgentsView {
                 )
                 .child(self.render_setup(cx))
                 .child(
-                    section("Connections agents can use")
+                    section(t("Connections agents can use"))
                         .child(
                             div()
                                 .id("shared-connections")
@@ -365,14 +372,13 @@ impl Render for AgentsView {
                                 .child(names),
                         )
                         .child(div().text_color(muted).child(
-                            "You choose them in the current MQLens, with \"Expose to MCP agents\". \
-                             MQLens asks you before an agent writes.",
+                            t("You choose them in the current MQLens, with “Expose to MCP agents”. MQLens asks you before an agent writes."),
                         )),
                 )
                 .child(
-                    section("Recent calls")
+                    section(t("Recent calls"))
                         .when(self.calls.is_empty(), |this| {
-                            this.child(div().text_color(muted).child("No agent has called yet."))
+                            this.child(div().text_color(muted).child(t("No agent has called yet.")))
                         })
                         .child(
                             v_flex().children(
@@ -407,7 +413,7 @@ pub fn ask(write: Write, window: &mut Window, cx: &mut App) {
     let dialog = window.open_dialog(cx, move |dialog, _, _| {
         let closed = shown.clone();
         dialog
-            .title("An agent wants to change data")
+            .title(t("An agent wants to change data"))
             .w(px(560.))
             .overlay_closable(false)
             // It may open while something else is typed: Enter is no answer.
@@ -429,14 +435,26 @@ impl WriteView {
             type_name,
             answer,
         } = write;
-        let mut what = format!("An agent wants to use {tool} on {namespace}, {connection}.");
+        let mut what = tf(
+            "An agent wants to use {tool} on {place}, {connection}.",
+            &[
+                ("tool", tool),
+                ("place", &namespace),
+                ("connection", &connection),
+            ],
+        );
         match affects {
             Affects::New => {}
             Affects::About(count) => {
-                what += &format!(" It is about {}.", crate::tasks::documents(count));
+                let count = crate::tasks::documents(count);
+                what = format!(
+                    "{what} {}",
+                    tf("It is about {documents}.", &[("documents", &count)])
+                );
             }
             Affects::Unknown => {
-                what += " MQLens could not count the documents, so it may be all of them.";
+                let all = t("MQLens could not count the documents, so it may be all of them.");
+                what = format!("{what} {all}");
             }
         }
         let type_name = type_name.map(|name| {
@@ -521,16 +539,17 @@ impl Render for WriteView {
             .child(
                 Editor::new(&self.text)
                     .readonly(true)
-                    .aria_label("What it would write")
+                    .aria_label(t("What it would write"))
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_size(px(12.5))
                     .h(px((self.lines.min(12) + 2) as f32 * 20.)),
             )
-            .child(div().text_color(cx.theme().muted_foreground).child(format!(
-                "Allow it only if you asked for this. It is refused on its own in {left} seconds."
+            .child(div().text_color(cx.theme().muted_foreground).child(tf(
+                "Allow it only if you asked for this. It is refused on its own in {count} seconds.",
+                &[("count", &left.to_string())],
             )))
             .children(self.type_name.as_ref().map(|(name, input)| {
-                let label = format!("Type {name} to allow it");
+                let label = tf("Type {name} to allow it", &[("name", name)]);
                 v_flex()
                     .gap(px(6.))
                     .child(label.clone())
@@ -540,11 +559,11 @@ impl Render for WriteView {
                 h_flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(button("refuse-write", false).outline().label("Refuse"))
+                    .child(button("refuse-write", false).outline().label(t("Refuse")))
                     .child(
                         button("allow-write", true)
                             .primary()
-                            .label("Allow once")
+                            .label(t("Allow once"))
                             .disabled(!may_allow),
                     ),
             )

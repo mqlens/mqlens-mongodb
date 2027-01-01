@@ -4,6 +4,7 @@ use crate::copy::Target;
 use crate::diff;
 use crate::document::Place;
 use crate::engine;
+use crate::language::{known, t, tf};
 use crate::tasks::{State, Tasks, documents};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
@@ -103,7 +104,7 @@ impl CompareView {
         let key = input("_id", "_id", cx);
         let filter = input("", "{ field: value }", cx);
         let ignore = input("", "updatedAt, meta.version", cx);
-        let find = input("", "Find a document", cx);
+        let find = input("", t("Find a document"), cx);
         let confirm = input("", "", cx);
         let tasks = Tasks::all(cx);
         let mut typed = vec![
@@ -248,7 +249,11 @@ impl CompareView {
                 filter,
                 ignore: ignore.split(',').map(str::to_string).collect(),
             }),
-            Err(error) => Err(format!("Only documents matching. {error}")),
+            Err(error) => Err(format!(
+                "{}. {}",
+                t("Only documents matching"),
+                known(&error)
+            )),
         })
     }
 
@@ -332,15 +337,15 @@ impl CompareView {
             let text = |document: &Option<_>| document.as_ref().map(to_text);
             let (source, target) = (text(&source), text(&target));
             let what = match (&source, &target) {
-                (Some(_), Some(_)) => "target and source side by side",
-                (Some(_), None) => "only in source",
-                (None, Some(_)) => "only in target",
-                (None, None) => return Err("This document was deleted since.".into()),
+                (Some(_), Some(_)) => t("target and source side by side"),
+                (Some(_), None) => t("only in source"),
+                (None, Some(_)) => t("only in target"),
+                (None, None) => return Err(t("This document was deleted since.").into()),
             };
             let (before, after) = (target.unwrap_or_default(), source.unwrap_or_default());
             let file = diff::between(&before, &after);
             let lines = diff::differing(&file);
-            Ok((format!("{name}, {what}, {lines}"), file))
+            Ok((format!("{name}, {}, {lines}", what), file))
         });
         self._opening = cx.spawn(async move |this, cx| {
             let read = read.await;
@@ -431,7 +436,10 @@ impl CompareView {
                 self.collection.as_deref().unwrap_or_default()
             ),
         };
-        let name = format!("Sync into {name} on {connection}");
+        let name = tf(
+            "Sync into {name} on {connection}",
+            &[("name", &name), ("connection", connection.as_ref())],
+        );
         let (choice, confirmed) = (self.choice.clone(), self.is_confirmed(cx));
         let total = self.chosen().iter().sum();
         let task = self.tasks.update(cx, |tasks, cx| {
@@ -481,8 +489,8 @@ impl CompareView {
     fn render_sides(&self, cx: &Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let (ours, theirs) = match self.into_this {
-            true => ("Target", "Source"),
-            false => ("Source", "Target"),
+            true => (t("Target"), t("Source")),
+            false => (t("Source"), t("Target")),
         };
         let about =
             move |about: &'static str| div().w(px(56.)).flex_none().text_color(muted).child(about);
@@ -504,7 +512,7 @@ impl CompareView {
             .child(div().mr(px(4.)).child(about(theirs)))
             .child(self.picker(
                 "compare-connection",
-                "Connection",
+                t("Connection"),
                 self.targets.get(self.target).map(|one| one.name.clone()),
                 self.targets.iter().map(|one| one.name.clone()).collect(),
                 |this, ix, cx| {
@@ -515,7 +523,7 @@ impl CompareView {
             ))
             .child(self.picker(
                 "compare-database",
-                "Database",
+                t("Database"),
                 self.database.as_ref().map(Into::into),
                 shared(&self.databases),
                 |this, ix, cx| {
@@ -526,7 +534,7 @@ impl CompareView {
             ))
             .child(self.picker(
                 "compare-collection",
-                "Collection",
+                t("Collection"),
                 self.collection.as_ref().map(Into::into),
                 shared(&self.collections),
                 |this, ix, cx| {
@@ -544,8 +552,8 @@ impl CompareView {
             Button::new("compare-swap")
                 .ghost()
                 .icon(IconName::ArrowUpDown)
-                .accessibility_label("Swap source and target")
-                .tooltip("Swap source and target")
+                .accessibility_label(t("Swap source and target"))
+                .tooltip(t("Swap source and target"))
                 .disabled(self.is_syncing(cx))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.into_this = !this.into_this;
@@ -570,11 +578,11 @@ impl CompareView {
         };
         h_flex()
             .gap(px(12.))
-            .child(field("compare-key", "Match by", &self.key))
-            .child(field("compare-ignore", "Ignore fields", &self.ignore))
+            .child(field("compare-key", t("Match by"), &self.key))
+            .child(field("compare-ignore", t("Ignore fields"), &self.ignore))
             .child(field(
                 "compare-filter",
-                "Only documents matching",
+                t("Only documents matching"),
                 &self.filter,
             ))
     }
@@ -592,14 +600,16 @@ impl CompareView {
             return match state {
                 State::Failed(error) => Err(error.clone()),
                 State::Running(_) => Ok(status),
-                _ => Ok(format!("{status}. Compare again to see what is left.").into()),
+                _ => Ok(format!("{status}. {}", t("Compare again to see what is left.")).into()),
             };
         }
         Ok(match (&self.comparing, &self.comparison) {
-            (Some((read, _)), _) => format!("{} read", documents(*read)).into(),
+            (Some((read, _)), _) => {
+                tf("{documents} read", &[("documents", &documents(*read))]).into()
+            }
             (None, Some(comparison)) => differences(&comparison.counts).into(),
-            _ if request.is_none() => "Choose the collection to compare with.".into(),
-            _ => "Nothing is written until you sync.".into(),
+            _ if request.is_none() => t("Choose the collection to compare with.").into(),
+            _ => t("Nothing is written until you sync.").into(),
         })
     }
 
@@ -618,15 +628,15 @@ impl CompareView {
         let button = match (&self.comparing, &self.comparison) {
             (Some(_), _) => Button::new("stop-compare")
                 .outline()
-                .label("Stop")
+                .label(t("Stop"))
                 .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
             (None, compared) => Button::new("start-compare")
                 .when(compared.is_none(), |button| button.primary())
                 .when(compared.is_some(), |button| button.outline())
                 .label(if compared.is_some() {
-                    "Compare again"
+                    t("Compare again")
                 } else {
-                    "Compare"
+                    t("Compare")
                 })
                 .disabled(!matches!(self.request(cx), Some(Ok(_))) || self.is_syncing(cx))
                 .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx))),
@@ -638,8 +648,8 @@ impl CompareView {
                 Button::new("compare-options")
                     .ghost()
                     .icon(IconName::Settings2)
-                    .accessibility_label("Options")
-                    .tooltip("Options")
+                    .accessibility_label(t("Options"))
+                    .tooltip(t("Options"))
                     .selected(self.options)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.options = !this.options;
@@ -657,17 +667,17 @@ impl CompareView {
             None => (String::new(), Kind::Changed, String::new()),
         };
         let (what, tag) = match kind {
-            Kind::Added => ("Only in source", Tag::success().outline()),
-            Kind::Changed => ("Changed", Tag::warning().outline()),
-            Kind::Removed => ("Only in target", Tag::danger().outline()),
+            Kind::Added => (t("Only in source"), Tag::success().outline()),
+            Kind::Changed => (t("Changed"), Tag::warning().outline()),
+            Kind::Removed => (t("Only in target"), Tag::danger().outline()),
         };
         let fields = match kind {
             Kind::Changed => fields,
-            _ => "Whole document".into(),
+            _ => t("Whole document").into(),
         };
         let chosen = self.is_chosen(kind);
         let ticked = Checkbox::new(("difference-chosen", row))
-            .accessibility_label(format!("Sync {name}"))
+            .accessibility_label(tf("Sync {name}", &[("name", &name)]))
             .checked(chosen && !self.choice.left_out.contains(&ix))
             .disabled(!chosen || self.task.is_some())
             .on_click(cx.listener(move |this, ticked: &bool, _, cx| {
@@ -741,7 +751,7 @@ impl CompareView {
             Button::new(("compare-tab", ix))
                 .ghost()
                 .small()
-                .label(format!("{name}, {count}"))
+                .label(format!("{}, {count}", known(name)))
                 .selected(self.tab == ix)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.tab = ix;
@@ -769,7 +779,11 @@ impl CompareView {
                     .gap(px(4.))
                     .children(tabs)
                     .child(div().flex_1())
-                    .child(div().w(px(170.)).child(find.aria_label("Find a document"))),
+                    .child(
+                        div()
+                            .w(px(170.))
+                            .child(find.aria_label(t("Find a document"))),
+                    ),
             )
             .child(
                 div()
@@ -804,7 +818,7 @@ impl CompareView {
                         .border_t_1()
                         .border_color(cx.theme().border)
                         .children(state.map(|state| {
-                            diff::sides(state, ["Target".into(), "Source".into()], cx)
+                            diff::sides(state, [t("Target").into(), t("Source").into()], cx)
                         })),
                 )
             })
@@ -838,30 +852,49 @@ impl CompareView {
         } = self.choice;
         let choices = [
             (counts.added > 0).then(|| {
-                let text = format!("Insert {}", documents(counts.added));
+                let text = tf(
+                    "Insert {documents}",
+                    &[("documents", &documents(counts.added))],
+                );
                 change("sync-insert", text, insert, |choice, on| choice.insert = on)
             }),
             (counts.changed > 0).then(|| {
-                let text = format!("Update {}", documents(counts.changed));
+                let text = tf(
+                    "Update {documents}",
+                    &[("documents", &documents(counts.changed))],
+                );
                 change("sync-update", text, update, |choice, on| choice.update = on)
             }),
             (counts.removed > 0).then(|| {
-                let text = format!("Delete {}", documents(counts.removed));
+                let text = tf(
+                    "Delete {documents}",
+                    &[("documents", &documents(counts.removed))],
+                );
                 change("sync-delete", text, delete, |choice, on| choice.delete = on)
             }),
         ];
         let [inserts, updates, deletes] = self.chosen();
         let label = match (inserts + updates, deletes) {
-            (0, deletes) if deletes > 0 => format!("Delete {}", documents(deletes)),
-            (written, 0) => format!("Sync {}", documents(written)),
-            (written, deletes) => format!("Sync {written}, delete {deletes}"),
+            (0, deletes) if deletes > 0 => {
+                tf("Delete {documents}", &[("documents", &documents(deletes))])
+            }
+            (written, 0) => tf("Sync {documents}", &[("documents", &documents(written))]),
+            (written, deletes) => tf(
+                "Sync {count}, delete {deletes}",
+                &[
+                    ("count", &written.to_string()),
+                    ("deletes", &deletes.to_string()),
+                ],
+            ),
         };
         let ignored = self.ignore.read(cx).value();
-        let whole = (inserts > 0 && !ignored.trim().is_empty())
-            .then_some("New documents are inserted whole, with the ignored fields.");
+        let whole = (inserts > 0 && !ignored.trim().is_empty()).then_some(t(
+            "New documents are inserted whole, with the ignored fields.",
+        ));
         let note = match fixed {
-            true => Some(format!(
-                "{into} is read-only, so nothing can be written to it."
+            true => Some(tf(
+                "{name} is read-only, so nothing can be written to it.",
+                &[("name", &into)],
             )),
             false => whole.map(Into::into),
         };
@@ -880,12 +913,12 @@ impl CompareView {
                 true => v_flex(),
                 false => h_flex(),
             };
-            let name = format!("Type {name} to confirm.");
+            let name = tf("Type {name} to confirm.", &[("name", name)]);
             parts.gap(px(8.)).child(name).child(
                 div().w(px(if beside { 238. } else { 160. })).child(
                     Input::new(&self.confirm)
                         .id("sync-confirm")
-                        .aria_label("Collection name")
+                        .aria_label(t("Collection name"))
                         .font_family(mono),
                 ),
             )
@@ -903,7 +936,7 @@ impl CompareView {
                 .p(px(16.))
                 .gap(px(14.))
                 .border_l_1()
-                .child(title(format!("Sync into {into}")))
+                .child(title(tf("Sync into {name}", &[("name", &into)])))
                 .children((!fixed).then(|| v_flex().gap(px(14.)).children(choices))),
             false => h_flex()
                 .flex_wrap()
@@ -925,19 +958,31 @@ impl CompareView {
 /// What a comparison found, in words.
 fn differences(counts: &Counts) -> String {
     let same = match counts.same {
-        1 => "1 document is the same".into(),
-        count => format!("{count} documents are the same"),
+        1 => t("1 document is the same").into(),
+        count => tf(
+            "{count} documents are the same",
+            &[("count", &count.to_string())],
+        ),
     };
     let told = match counts.added + counts.changed + counts.removed {
-        0 if counts.same == 0 => return "There are no documents to compare.".into(),
-        0 if counts.same == 1 => return "The only document is the same.".into(),
-        0 => return format!("All {} documents are the same.", counts.same),
-        1 => format!("1 difference, {same}"),
-        count => format!("{count} differences, {same}"),
+        0 if counts.same == 0 => return t("There are no documents to compare.").into(),
+        0 if counts.same == 1 => return t("The only document is the same.").into(),
+        0 => {
+            let same = counts.same.to_string();
+            return tf("All {count} documents are the same.", &[("count", &same)]);
+        }
+        1 => format!("{}, {same}", t("1 difference")),
+        count => {
+            let found = tf("{count} differences", &[("count", &count.to_string())]);
+            format!("{found}, {same}")
+        }
     };
     match counts.cut {
         true => format!(
-            "{told}. Only the first 100,000 are listed. Sync them and compare again, or narrow the filter."
+            "{told}. {}",
+            t(
+                "Only the first 100,000 are listed. Sync them and compare again, or narrow the filter."
+            )
         ),
         false => told,
     }
@@ -946,38 +991,57 @@ fn differences(counts: &Counts) -> String {
 /// What became of the differences, in words. An error if some were not written.
 fn outcome(synced: Synced) -> Result<String, String> {
     let mut parts = Vec::new();
-    let done = [
-        (synced.inserted, "inserted"),
-        (synced.updated, "updated"),
-        (synced.deleted, "deleted"),
-    ];
-    for (count, what) in done {
-        match count {
-            0 => {}
-            count if parts.is_empty() => parts.push(format!("{} {what}", documents(count))),
-            count => parts.push(format!("{count} {what}")),
+    for (count, what) in [
+        (synced.inserted, Kind::Added),
+        (synced.updated, Kind::Changed),
+        (synced.deleted, Kind::Removed),
+    ] {
+        if count == 0 {
+            continue;
         }
+        // The first one tells what is counted.
+        let count = match parts.is_empty() {
+            true => documents(count),
+            false => count.to_string(),
+        };
+        let count = [("count", &*count)];
+        parts.push(match what {
+            Kind::Added => tf("{count} inserted", &count),
+            Kind::Changed => tf("{count} updated", &count),
+            Kind::Removed => tf("{count} deleted", &count),
+        });
     }
     if parts.is_empty() {
-        parts.push("Nothing was written".into());
+        parts.push(t("Nothing was written").into());
     }
     if synced.skipped > 0 {
-        let why = match synced.held {
-            true => "left alone",
-            false => "left alone, as they changed since",
-        };
-        parts.push(format!("{} {why}", synced.skipped));
+        let count = synced.skipped.to_string();
+        parts.push(match synced.held {
+            true => tf("{count} left alone", &[("count", &count)]),
+            false => tf(
+                "{count} left alone, as they changed since",
+                &[("count", &count)],
+            ),
+        });
     }
     let mut told = parts.join(", ");
     if synced.held {
-        told += ". Nothing was deleted, because not every other document was written";
+        let kept = t("Nothing was deleted, because not every other document was written");
+        told = format!("{told}. {kept}");
     }
     let Some((name, why)) = synced.failures.first() else {
         return Ok(told);
     };
     let failed = match synced.failed {
-        1 => format!("{name} was not written: {why}"),
-        count => format!("{} were not written. {name}: {why}", documents(count)),
+        1 => tf(
+            "{name} was not written: {why}",
+            &[("name", name), ("why", &known(why))],
+        ),
+        count => {
+            let count = documents(count);
+            let failed = tf("{documents} were not written.", &[("documents", &count)]);
+            format!("{failed} {name}: {}", known(why))
+        }
     };
     Err(format!("{told}. {failed}"))
 }
@@ -992,11 +1056,14 @@ impl Render for CompareView {
                         .ghost()
                         .small()
                         .icon(IconName::ArrowLeft)
-                        .accessibility_label("Back")
-                        .tooltip("Back")
+                        .accessibility_label(t("Back"))
+                        .tooltip(t("Back"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
                 )
-                .child(title(format!("Compare {}", self.this))),
+                .child(title(tf(
+                    "Compare {name}",
+                    &[("name", &self.this.to_string())],
+                ))),
         );
         let top = v_flex()
             .flex_none()

@@ -2,6 +2,7 @@
 
 use crate::document::Place;
 use crate::export::ask_to_replace;
+use crate::language::{t, tf};
 use crate::tasks::{State, Tasks, documents};
 use crate::tools::Tool;
 use crate::workspace::{alert, bar, panel, title};
@@ -70,7 +71,7 @@ impl DumpView {
         let path = cx.new(|cx| {
             InputState::new(window, cx).default_value(path.to_string_lossy().into_owned())
         });
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("All documents"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(t("All documents")));
         let tool = cx.new(|cx| Tool::of("mongodump", &place.connection, cx));
         let tasks = Tasks::all(cx);
         let mut changes = vec![
@@ -169,7 +170,7 @@ impl DumpView {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = PathBuf::from(self.path.read(cx).value().to_string());
         if !path.is_absolute() || (self.archive && path.is_dir()) {
-            self.error = Some("Type the whole path of what to write, or choose it.".into());
+            self.error = Some(t("Type the whole path of what to write, or choose it.").into());
             cx.notify();
             return;
         }
@@ -199,7 +200,7 @@ impl DumpView {
             scan: self.scan,
         };
         let connection = self.place.connection.clone();
-        let name = format!("Dump {}", self.name);
+        let name = tf("Dump {name}", &[("name", &self.name)]);
         let task = self.tasks.update(cx, |tasks, cx| {
             tasks.start(name, None, Some(path), cx, |tell| async move {
                 let tell = |done| {
@@ -207,8 +208,8 @@ impl DumpView {
                 };
                 let done = connection.dump(&tool, &what, &tell).await?;
                 Ok(match done {
-                    Some(done) => format!("{} dumped", documents(done)),
-                    None => "Dumped by the MQLens Server".into(),
+                    Some(done) => tf("{documents} dumped", &[("documents", &documents(done))]),
+                    None => t("Dumped by the MQLens Server").into(),
                 })
             })
         });
@@ -247,15 +248,15 @@ impl DumpView {
                     .max_w(px(680.))
                     .gap(px(22.))
                     .child(
-                        part("Save as")
+                        part(t("Save as"))
                             .child(
                                 RadioGroup::vertical("dump-as-group")
                                     .selected_index(Some(usize::from(!self.archive)))
                                     .children([
                                         Radio::new(("dump-as", 0usize))
-                                            .label("One archive file, easier to move and store"),
+                                            .label(t("One archive file, easier to move and store")),
                                         Radio::new(("dump-as", 1usize))
-                                            .label("A folder with a file for each collection"),
+                                            .label(t("A folder with a file for each collection")),
                                     ])
                                     .on_click(cx.listener(|this, ix: &usize, window, cx| {
                                         let archive = *ix == 0;
@@ -269,14 +270,14 @@ impl DumpView {
                                         div().flex_1().min_w_0().child(
                                             Input::new(&self.path)
                                                 .id("dump-path")
-                                                .aria_label("Where to")
+                                                .aria_label(t("Where to"))
                                                 .font_family(mono.clone()),
                                         ),
                                     )
                                     .child(
                                         Button::new("dump-browse")
                                             .outline()
-                                            .label("Browse")
+                                            .label(t("Browse"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.browse(window, cx)
                                             })),
@@ -285,33 +286,33 @@ impl DumpView {
                     )
                     .when(!collection.is_empty(), |form| {
                         form.child(
-                            part("Only documents matching").child(
+                            part(t("Only documents matching")).child(
                                 Input::new(&self.query)
                                     .id("dump-query")
-                                    .aria_label("Only documents matching")
+                                    .aria_label(t("Only documents matching"))
                                     .font_family(mono),
                             ),
                         )
                     })
                     .child(
-                        part("Options")
+                        part(t("Options"))
                             .child(check(
                                 "dump-gzip",
-                                "Compress with gzip",
+                                t("Compress with gzip"),
                                 self.gzip,
                                 |this, on| this.gzip = on,
                             ))
                             .when(accounts, |part| {
                                 part.child(check(
                                     "dump-users",
-                                    "Include the database's users and roles",
+                                    t("Include the database's users and roles"),
                                     self.users,
                                     |this, on| this.users = on,
                                 ))
                             })
                             .child(check(
                                 "dump-scan",
-                                "Read without indexes, slower but works when one is damaged",
+                                t("Read without indexes, slower but works when one is damaged"),
                                 self.scan,
                                 |this, on| this.scan = on,
                             )),
@@ -332,10 +333,13 @@ impl DumpView {
         }
         let text: SharedString = match state {
             Some((_, status)) => status,
-            None if self.place.database.is_empty() => {
-                "Users and roles of the server are included. It goes on in the background.".into()
-            }
-            None => "It goes on in the background.".into(),
+            None if self.place.database.is_empty() => format!(
+                "{} {}",
+                t("Users and roles of the server are included."),
+                t("It goes on in the background.")
+            )
+            .into(),
+            None => t("It goes on in the background.").into(),
         };
         div()
             .id("dump-status")
@@ -361,8 +365,8 @@ pub fn head(
                 .ghost()
                 .small()
                 .icon(IconName::ArrowLeft)
-                .accessibility_label("Back")
-                .tooltip("Back"),
+                .accessibility_label(t("Back"))
+                .tooltip(t("Back")),
         )
         .child(title(name))
         .children(tool.read(cx).version().map(|version| {
@@ -379,7 +383,12 @@ impl Render for DumpView {
         let close = Button::new("close-dump").on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)));
         panel(cx)
             .size_full()
-            .child(head(close, format!("Dump {}", self.name), &self.tool, cx))
+            .child(head(
+                close,
+                tf("Dump {name}", &[("name", &self.name)]),
+                &self.tool,
+                cx,
+            ))
             .when(!ready, |page| page.child(self.tool.clone()))
             .when(ready, |page| {
                 page.child(self.render_form(cx)).child(
@@ -395,7 +404,7 @@ impl Render for DumpView {
                         .child(
                             Button::new("start-dump")
                                 .primary()
-                                .label("Start dump")
+                                .label(t("Start dump"))
                                 .disabled(!self.is_ready(cx))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.start(window, cx)),

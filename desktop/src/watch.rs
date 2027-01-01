@@ -2,6 +2,7 @@
 
 use crate::engine;
 use crate::highlight;
+use crate::language::{known, t, tf};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -123,7 +124,7 @@ impl TableDelegate for Changes {
 
     fn column(&self, ix: usize, _: &App) -> Column {
         let (name, width) = COLUMNS[ix];
-        Column::new(name, name).width(width)
+        Column::new(name, known(name)).width(width)
     }
 
     /// What is selected stays so when rows come in above it.
@@ -145,7 +146,7 @@ impl TableDelegate for Changes {
         let (_, change) = self.rows.get(row)?;
         let label = match column {
             0 => change.at.clone(),
-            1 => change.label.clone(),
+            1 => known(&change.label),
             2 if change.collection.is_empty() => change.database.clone(),
             2 => format!("{}.{}", change.database, change.collection),
             3 => change.document.clone(),
@@ -224,7 +225,7 @@ impl WatchView {
                 match over {
                     Ok(position) => {
                         this.position = position;
-                        this.error = Some("What was watched was dropped or renamed.".into());
+                        this.error = Some(t("What was watched was dropped or renamed.").into());
                     }
                     Err(error) => this.error = Some(error.into()),
                 }
@@ -335,7 +336,7 @@ impl WatchView {
                 this.update_in(cx, |this, window, cx| {
                     let now = match read {
                         Ok(Some(text)) => Now::Read(Self::editor(&text, window, cx)),
-                        Ok(None) => Now::Failed("The document has been deleted since.".into()),
+                        Ok(None) => Now::Failed(t("The document has been deleted since.").into()),
                         Err(error) => Now::Failed(error.into()),
                     };
                     if let Some(beside) = &mut this.beside {
@@ -353,17 +354,23 @@ impl WatchView {
 
     fn summary(&self, cx: &App) -> SharedString {
         let state = match self.state {
-            State::Opening(_) => "Starting",
-            State::Watching(_) => "Watching",
-            State::Paused => "Paused",
-            State::Stopped => "Stopped",
+            State::Opening(_) => t("Starting"),
+            State::Watching(_) => t("Watching"),
+            State::Paused => t("Paused"),
+            State::Stopped => t("Stopped"),
         };
         let changes = self.table.read(cx).delegate();
         match changes.rows.len() {
-            0 => format!("{state}. No changes yet"),
-            1 => format!("{state}. 1 change"),
-            count if changes.more => format!("{state}. The latest {count} changes"),
-            count => format!("{state}. {count} changes"),
+            0 => format!("{state}. {}", t("No changes yet")),
+            1 => format!("{state}. {}", t("1 change")),
+            count => {
+                let count = [("count", &*count.to_string())];
+                let changes = match changes.more {
+                    true => tf("The latest {count} changes", &count),
+                    false => tf("{count} changes", &count),
+                };
+                format!("{state}. {changes}")
+            }
         }
         .into()
     }
@@ -384,15 +391,15 @@ impl WatchView {
         let heading = |name: &'static str| div().flex_none().px(px(16.)).py(px(10.)).child(name);
         let change = &beside.change;
         let name = match change.document.as_str() {
-            "" => change.label.clone(),
-            document => format!("{}, {document}", change.label),
+            "" => known(&change.label),
+            document => format!("{}, {document}", known(&change.label)),
         };
         let close = Button::new("close-change")
             .ghost()
             .small()
             .icon(IconName::X)
-            .accessibility_label("Close")
-            .tooltip("Close")
+            .accessibility_label(t("Close"))
+            .tooltip(t("Close"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.beside = None;
                 cx.notify();
@@ -400,13 +407,13 @@ impl WatchView {
         let shown = panel(cx)
             .size_full()
             .child(bar(cx).justify_between().child(title(name)).child(close))
-            .child(heading("What changed"))
-            .child(text("change-text", "What changed", &beside.text))
+            .child(heading(t("What changed")))
+            .child(text("change-text", t("What changed"), &beside.text))
             .when_some(beside.now.as_ref(), |this, now| {
-                let this = this.child(heading("Document now"));
+                let this = this.child(heading(t("Document now")));
                 match now {
                     Now::Reading(_) => this,
-                    Now::Read(editor) => this.child(text("change-now", "Document now", editor)),
+                    Now::Read(editor) => this.child(text("change-now", t("Document now"), editor)),
                     Now::Failed(error) => this.child(
                         div()
                             .flex_1()
@@ -423,14 +430,14 @@ impl WatchView {
             Button::new(("kind", ix))
                 .outline()
                 .small()
-                .label(*label)
+                .label(known(label))
                 .selected(self.kinds.contains(kind))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(kind, cx)))
         });
         let view = cx.weak_entity();
         let names = self.collections.clone();
         let chosen = self.collection.clone();
-        let label = chosen.unwrap_or_else(|| "All collections".into());
+        let label = chosen.unwrap_or_else(|| t("All collections").into());
         let collections = Button::new("collection")
             .outline()
             .small()
@@ -441,7 +448,7 @@ impl WatchView {
                 let menu = menu.scrollable(true).max_h(px(320.));
                 std::iter::once(None).chain(names).fold(menu, |menu, name| {
                     let view = view.clone();
-                    let label = name.clone().unwrap_or_else(|| "All collections".into());
+                    let label = name.clone().unwrap_or_else(|| t("All collections").into());
                     menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
                         let name = name.clone();
                         view.update(cx, |this, cx| this.choose(name, cx)).ok();
@@ -470,7 +477,10 @@ impl Render for WatchView {
             .child(
                 bar(cx)
                     .justify_between()
-                    .child(title(format!("Live changes in {}", self.title)))
+                    .child(title(tf(
+                        "Live changes in {name}",
+                        &[("name", &self.title)],
+                    )))
                     .child(
                         h_flex()
                             .flex_none()
@@ -479,7 +489,7 @@ impl Render for WatchView {
                                 Button::new("clear")
                                     .ghost()
                                     .small()
-                                    .label("Clear")
+                                    .label(t("Clear"))
                                     .disabled(empty)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.edit(cx, |changes| {
@@ -493,7 +503,7 @@ impl Render for WatchView {
                                     Button::new("from-now")
                                         .outline()
                                         .small()
-                                        .label("Start from now")
+                                        .label(t("Start from now"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.position = None;
                                             this.start(cx);
@@ -504,13 +514,13 @@ impl Render for WatchView {
                                 Button::new("pause")
                                     .outline()
                                     .small()
-                                    .label("Pause")
+                                    .label(t("Pause"))
                                     .on_click(cx.listener(|this, _, _, cx| this.pause(cx)))
                             } else {
                                 Button::new("resume")
                                     .primary()
                                     .small()
-                                    .label("Resume")
+                                    .label(t("Resume"))
                                     .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
                             }),
                     ),

@@ -4,6 +4,7 @@ use crate::completion::Known;
 use crate::document::Place;
 use crate::engine;
 use crate::highlight;
+use crate::language::{t, tf};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -91,7 +92,7 @@ impl AssistantView {
                 .indent_guides(false)
                 .soft_wrap(true)
                 .submit_on_enter(true)
-                .placeholder("Describe the query you need")
+                .placeholder(t("Describe the query you need"))
         });
         let typing = cx.subscribe_in(&question, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
@@ -209,7 +210,7 @@ impl AssistantView {
         Button::new("choose-provider")
             .ghost()
             .small()
-            .label(name.unwrap_or("Choose a provider".into()))
+            .label(name.unwrap_or(t("Choose a provider").into()))
             .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
                 offered.iter().fold(menu, |menu, provider| {
@@ -261,9 +262,9 @@ impl AssistantView {
                             .ghost()
                             .xsmall()
                             .label(if turn.open {
-                                "Hide its notes"
+                                t("Hide its notes")
                             } else {
-                                "Show its notes"
+                                t("Show its notes")
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.turns[ix].open ^= true;
@@ -293,7 +294,7 @@ impl AssistantView {
             .child(
                 Editor::new(&turn.query)
                     .readonly(true)
-                    .aria_label("Query")
+                    .aria_label(t("Query"))
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_size(px(12.5))
                     // A long line wraps, so there is room for some more.
@@ -306,16 +307,16 @@ impl AssistantView {
                         button("run-answer", true)
                             .primary()
                             .icon(IconName::Play)
-                            .label("Insert and run"),
+                            .label(t("Insert and run")),
                     )
-                    .child(button("use-answer", false).outline().label("Insert"))
+                    .child(button("use-answer", false).outline().label(t("Insert")))
                     .child(
                         Button::new(("copy-answer", ix))
                             .ghost()
                             .small()
                             .icon(IconName::Copy)
-                            .accessibility_label("Copy")
-                            .tooltip("Copy")
+                            .accessibility_label(t("Copy"))
+                            .tooltip(t("Copy"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let text = text_of(&this.turns[ix].answer.query);
                                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -327,12 +328,15 @@ impl AssistantView {
     /// Who is told what, before anyone is.
     fn note(&self, cx: &App) -> SharedString {
         match (saved(cx), &self.provider) {
-            (Err(error), _) => format!("MQLens could not read the AI settings. {error}").into(),
-            (_, Some((_, name))) => {
-                format!("Your question and the names of the fields go to {name}, but no documents.")
-                    .into()
+            (Err(error), _) => {
+                format!("{} {error}", t("MQLens could not read the AI settings.")).into()
             }
-            _ => "Choose who is to answer. More providers can be set up in the current MQLens."
+            (_, Some((_, name))) => tf(
+                "Your question and the names of the fields go to {name}, but no documents.",
+                &[("name", name)],
+            )
+            .into(),
+            _ => t("Choose who is to answer. More providers can be set up in the current MQLens.")
                 .into(),
         }
     }
@@ -353,7 +357,7 @@ impl Render for AssistantView {
             Button::new("stop-asking")
                 .danger()
                 .small()
-                .label("Stop")
+                .label(t("Stop"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.asking = None;
                     cx.notify();
@@ -363,31 +367,30 @@ impl Render for AssistantView {
                 .primary()
                 .small()
                 .icon(IconName::ArrowUp)
-                .label("Send")
+                .label(t("Send"))
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         };
         panel(cx)
             .size_full()
             .child(
-                bar(cx).justify_between().child(title("Assistant")).child(
-                    h_flex()
-                        .flex_none()
-                        .child(
-                            icon("new-chat", "New chat", IconName::Plus).on_click(cx.listener(
-                                |this, _, window, cx| {
+                bar(cx)
+                    .justify_between()
+                    .child(title(t("Assistant")))
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .child(icon("new-chat", t("New chat"), IconName::Plus).on_click(
+                                cx.listener(|this, _, window, cx| {
                                     this.turns.clear();
                                     (this.asking, this.error) = (None, None);
                                     this.focus(window, cx);
                                     cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            icon("close-assistant", "Close", IconName::X).on_click(
+                                }),
+                            ))
+                            .child(icon("close-assistant", t("Close"), IconName::X).on_click(
                                 cx.listener(|_, _, _, cx| cx.emit(AssistantEvent::Closed)),
-                            ),
-                        ),
-                ),
+                            )),
+                    ),
             )
             .child(
                 v_flex()
@@ -407,7 +410,7 @@ impl Render for AssistantView {
                     .children(self.asking.as_ref().map(|_| {
                         div()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Waiting for the answer")
+                            .child(t("Waiting for the answer"))
                     }))
                     .children(
                         self.error
@@ -425,7 +428,7 @@ impl Render for AssistantView {
                     .child(
                         div().id("question").test_support().child(
                             Editor::new(&self.question)
-                                .aria_label("Question")
+                                .aria_label(t("Question"))
                                 .h(px(76.)),
                         ),
                     )

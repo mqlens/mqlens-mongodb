@@ -1,6 +1,7 @@
 //! Finding MongoDB's own programs, which dump and restore need.
 
 use crate::engine;
+use crate::language::{t, tf};
 use crate::workspace::alert;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
@@ -87,7 +88,7 @@ impl Tool {
     pub fn version(&self) -> Option<String> {
         match &self.state {
             State::Ready(tool) => Some(tool.version.replace(" version:", "")),
-            State::Theirs => Some("Runs on the MQLens Server".into()),
+            State::Theirs => Some(t("Runs on the MQLens Server").into()),
             _ => None,
         }
     }
@@ -132,8 +133,11 @@ impl Tool {
                         State::Ready(tool)
                     }
                     (None, Some(folder)) => {
-                        let folder = folder.display();
-                        let error = format!("There is no working {} in {folder}.", this.name);
+                        let folder = folder.display().to_string();
+                        let error = tf(
+                            "There is no working {name} in {folder}.",
+                            &[("name", this.name), ("folder", &folder)],
+                        );
                         this.error = Some(error.into());
                         State::Missing
                     }
@@ -178,15 +182,15 @@ impl Render for Tool {
             return pane.child(
                 div()
                     .text_color(muted)
-                    .child(format!("Looking for {}", self.name)),
+                    .child(tf("Looking for {name}", &[("name", self.name)])),
             );
         }
         let (package, download) = self.package();
         let needs: SharedString = match package {
-            "mongosh" => "This needs mongosh, MongoDB's own shell.".into(),
-            _ => format!(
-                "This needs {}, which comes with MongoDB's Database Tools.",
-                self.name
+            "mongosh" => t("This needs mongosh, MongoDB's own shell.").into(),
+            _ => tf(
+                "This needs {name}, which comes with MongoDB's Database Tools.",
+                &[("name", self.name)],
             )
             .into(),
         };
@@ -200,8 +204,8 @@ impl Render for Tool {
                 .child(needs),
         )
         .child(div().text_color(muted).child(match package {
-            "mongosh" => "If it is on this computer already, choose the folder it is in.",
-            _ => "If they are on this computer already, choose the folder they are in.",
+            "mongosh" => t("If it is on this computer already, choose the folder it is in."),
+            _ => t("If they are on this computer already, choose the folder they are in."),
         }))
         .children(self.error.as_ref().map(|error| alert("tools-error", error)))
         .child(
@@ -210,22 +214,22 @@ impl Render for Tool {
                 .child(
                     Button::new("choose-tools")
                         .primary()
-                        .label("Choose the folder")
+                        .label(t("Choose the folder"))
                         .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
                 )
                 .child(
                     Button::new("download-tools")
                         .outline()
                         .label(match package {
-                            "mongosh" => "Get it from mongodb.com",
-                            _ => "Get them from mongodb.com",
+                            "mongosh" => t("Get it from mongodb.com"),
+                            _ => t("Get them from mongodb.com"),
                         })
                         .on_click(move |_, _, cx| cx.open_url(download)),
                 )
                 .child(
                     Button::new("look-for-tools")
                         .ghost()
-                        .label("Look again")
+                        .label(t("Look again"))
                         .on_click(cx.listener(|this, _, _, cx| this.look(None, cx))),
                 ),
         )

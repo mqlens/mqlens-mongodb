@@ -106,8 +106,14 @@ pub fn known(text: &str) -> String {
     if let Some(found) = catalog.get(text) {
         return found.clone();
     }
+    let counted = |english: &&'static str| {
+        let values = values_in(text, english)?;
+        let all = values.iter().all(|(_, value)| known(value) != *value);
+        all.then_some((*english, values))
+    };
     let fits = |english: &&'static str| Some((*english, values_in(text, english)?));
-    let Some((english, values)) = ELSEWHERE.iter().find_map(fits) else {
+    let joined = JOINED.iter().find_map(counted);
+    let Some((english, values)) = joined.or_else(|| ELSEWHERE.iter().find_map(fits)) else {
         return text.into();
     };
     let values: Vec<_> = values
@@ -138,6 +144,9 @@ fn values_in<'a>(text: &'a str, english: &'static str) -> Option<Vec<(&'static s
     rest.is_empty().then_some(values)
 }
 
+/// These fit only what can itself be translated: they join counts.
+const JOINED: &[&str] = &["{first} and {last}", "{collections} with {documents}"];
+
 /// What `known` can translate. The first that fits counts.
 const ELSEWHERE: &[&str] = &[
     // How a connection is made, from the engine's summary.
@@ -158,8 +167,6 @@ const ELSEWHERE: &[&str] = &[
     "Minutes",
     "Hours",
     // What goes with a drop.
-    "{first} and {last}",
-    "{collections} with {documents}",
     "1 document",
     "{count} documents",
     "1 index",
@@ -189,6 +196,99 @@ const ELSEWHERE: &[&str] = &[
     "Index scan",
     "By _id",
     "Not reachable",
+    // Counts of what a server holds, and what agents got.
+    "1 connection",
+    "{count} connections",
+    "1 identity provider",
+    "{count} identity providers",
+    "1 event",
+    "{count} events",
+    "1 server",
+    "{count} servers",
+    "1 account",
+    "{count} accounts",
+    "1 operation",
+    "{count} operations",
+    "1 open connection",
+    "{count} open connections",
+    "1 database",
+    "{count} databases",
+    "1 field",
+    "{count} fields",
+    // The pages that manage a server, and its roles and states.
+    "Overview",
+    "Connections",
+    "People",
+    "Access",
+    "Sign-in",
+    "Audit log",
+    "Servers",
+    "License",
+    "Settings",
+    "Atlas",
+    "Viewer",
+    "Operator",
+    "Admin",
+    "Owner",
+    "viewer",
+    "operator",
+    "admin",
+    "owner",
+    "Viewers",
+    "Operators",
+    "Active",
+    "Inactive",
+    "Ready",
+    "Not ready",
+    "Unreachable",
+    "Leader",
+    "Voter",
+    "Stand-by",
+    "Spare",
+    "Trial",
+    "Free",
+    "Licensed",
+    "In grace",
+    "Lapsed",
+    "Server",
+    "Done",
+    "Failed",
+    "Always",
+    "Shared directly",
+    "Through their role",
+    "Browse, query and export",
+    "Also edit documents and files",
+    "Also structure, users, the shell and this console",
+    "Also owners, and the license",
+    "Groups of admins",
+    "Groups of operators",
+    "Groups of viewers",
+    // What needs a look on a server.
+    "The server",
+    "Someone unknown",
+    "The license has a problem. {why}",
+    "The server is read-only until it has a license: nobody can change data.",
+    "More people are active than the license has seats for, so some cannot sign in.",
+    "The license ended on {day}.",
+    "The license ends on {day}.",
+    "{name} is not taking new work.",
+    "{name} does not answer.",
+    "{name} is missing on the server. What needs it fails until it is installed there.",
+    "{name} failed {count} times in the last day.",
+    // Kinds of difference and change, and the columns of changes.
+    "Differences",
+    "Changed",
+    "Insert",
+    "Update",
+    "Replace",
+    "Delete",
+    "Drop",
+    "Rename",
+    "Time",
+    "Change",
+    "Collection",
+    "Document",
+    "Written",
     // Choices in lists that hold more than a name.
     "Comma",
     "Semicolon",
@@ -362,6 +462,8 @@ mod tests {
             "2 Collections, 4 Dokumente"
         );
         assert_eq!(known("Something else"), "Something else");
+        let error = "It stopped and cannot be reached";
+        assert_eq!(known(error), error, "only counts are joined");
     }
 
     #[test]
@@ -371,7 +473,7 @@ mod tests {
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
             &mut english,
         );
-        english.extend(ELSEWHERE.iter().map(|text| text.to_string()));
+        english.extend(JOINED.iter().chain(ELSEWHERE).map(|text| text.to_string()));
         assert!(english.len() > 5, "the texts are found: {english:?}");
         for (language, catalog) in CATALOGS {
             let catalog: BTreeMap<String, String> = serde_json::from_str(catalog).unwrap();

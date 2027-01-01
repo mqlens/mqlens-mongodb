@@ -3,6 +3,7 @@
 use crate::copy::CopyEvent;
 use crate::dump::head;
 use crate::engine;
+use crate::language::{known, t, tf};
 use crate::tasks::{State, Tasks, documents};
 use crate::tools::Tool;
 use crate::workspace::{alert, panel};
@@ -71,7 +72,7 @@ impl RestoreView {
         cx: &mut Context<Self>,
     ) -> Self {
         let confirm = cx.new(|cx| InputState::new(window, cx));
-        let path = cx.new(|cx| InputState::new(window, cx).placeholder("The path of a dump"));
+        let path = cx.new(|cx| InputState::new(window, cx).placeholder(t("The path of a dump")));
         let tool = cx.new(|cx| Tool::of("mongorestore", &connection, cx));
         let tasks = Tasks::all(cx);
         let changes = vec![
@@ -315,7 +316,10 @@ impl RestoreView {
         };
         let connection = self.connection.clone();
         let file = found.path.file_name().unwrap_or_default();
-        let name = format!("Restore {} to {}", file.to_string_lossy(), self.server);
+        let name = tf(
+            "Restore {file} to {server}",
+            &[("file", &*file.to_string_lossy()), ("server", &self.server)],
+        );
         let task = self.tasks.update(cx, |tasks, cx| {
             tasks.start(name, None, None, cx, |tell| async move {
                 let tell = |done| {
@@ -325,23 +329,34 @@ impl RestoreView {
                     .restore(&tool, &found, &options, true, &tell)
                     .await?;
                 let Some(done) = done else {
-                    return Ok("Restored. The MQLens Server does not tell how many documents, or whether some were refused.".into());
+                    return Ok(t("Restored. The MQLens Server does not tell how many documents, or whether some were refused.").into());
                 };
                 if done.refused == 0 {
-                    return Ok(format!("{} restored", documents(done.documents)));
+                    return Ok(tf(
+                        "{documents} restored",
+                        &[("documents", &documents(done.documents))],
+                    ));
                 }
                 let restored = match done.documents {
-                    0 => "No documents were".into(),
-                    1 => "1 document was".into(),
-                    count => format!("{count} documents were"),
+                    0 => t("No documents were restored").into(),
+                    1 => t("1 document was restored").into(),
+                    count => tf(
+                        "{count} documents were restored",
+                        &[("count", &count.to_string())],
+                    ),
                 };
                 let refused = match done.refused {
-                    1 => "1 was".into(),
-                    count => format!("{count} were"),
+                    1 => t("1 was refused").into(),
+                    count => tf("{count} were refused", &[("count", &count.to_string())]),
                 };
-                let why = done.why.map(|why| format!(" The first: {why}"));
+                let why = done.why.map(|why| {
+                    format!(" {}", tf("The first: {why}", &[("why", &known(&why))]))
+                });
                 let why = why.unwrap_or_default();
-                Err(format!("{restored} restored and {refused} refused.{why}"))
+                Err(tf(
+                    "{restored} and {refused}.",
+                    &[("restored", &*restored), ("refused", &*refused)],
+                ) + &why)
             })
         });
         (self.task, self.running) = (Some(task), Some(task));
@@ -384,8 +399,8 @@ impl RestoreView {
         let item = line.item.map(|item| &database.items[item]);
         let name = item.map_or(&database.name, |item| &item.name);
         let label = match item.map(|item| item.kind) {
-            Some(Kind::View) => format!("{name} (view)"),
-            Some(Kind::TimeSeries) => format!("{name} (time series)"),
+            Some(Kind::View) => tf("{name} (view)", &[("name", name)]),
+            Some(Kind::TimeSeries) => tf("{name} (time series)", &[("name", name)]),
             _ => name.clone(),
         };
         let items = self.items_of(at);
@@ -420,7 +435,7 @@ impl RestoreView {
                     Input::new(&line.name)
                         .id(("restore-name", at))
                         .small()
-                        .aria_label(format!("Restore {name} as"))
+                        .aria_label(tf("Restore {name} as", &[("name", name)]))
                         .disabled(!some)
                         .font_family(cx.theme().mono_font_family.clone()),
                 ),
@@ -452,26 +467,39 @@ impl RestoreView {
         let accounts = found.and_then(|found| {
             let database = found.databases.iter().find(|one| one.users)?;
             Some(match database.name.as_str() {
-                "admin" => "Users and roles of the whole server".into(),
-                name => format!("Users and roles of {name}"),
+                "admin" => t("Users and roles of the whole server").to_string(),
+                name => tf("Users and roles of {name}", &[("name", name)]),
             })
         });
         let warning = self.clashes(picks).filter(|clashes| !clashes.is_empty());
         let warning = warning.map(|clashes| {
-            let are = match clashes.len() {
-                1 => "1 of them is there".into(),
-                count => format!("{count} of them are there"),
-            };
+            let count = clashes.len().to_string();
             let text: SharedString = if options.drop {
                 let shown = clashes.iter().take(5);
                 let mut names: Vec<_> = shown.map(|p| format!("{}.{}", p.to.0, p.to.1)).collect();
                 if clashes.len() > 5 {
-                    names.push(format!("and {} more", clashes.len() - 5));
+                    let more = (clashes.len() - 5).to_string();
+                    names.push(tf("and {count} more", &[("count", &more)]));
                 }
-                format!("{are} and will be dropped first: {}.", names.join(", "))
+                let names = names.join(", ");
+                match clashes.len() {
+                    1 => tf(
+                        "1 of them is there and will be dropped first: {names}.",
+                        &[("names", &names)],
+                    ),
+                    _ => tf(
+                        "{count} of them are there and will be dropped first: {names}.",
+                        &[("count", &count), ("names", &names)],
+                    ),
+                }
             } else {
-                let their = if clashes.len() == 1 { "Its" } else { "Their" };
-                format!("{are} already. {their} documents stay, and one with an _id that is there is refused.")
+                match clashes.len() {
+                    1 => t("1 of them is there already. Its documents stay, and one with an _id that is there is refused.").into(),
+                    _ => tf(
+                        "{count} of them are there already. Their documents stay, and one with an _id that is there is refused.",
+                        &[("count", &count)],
+                    ),
+                }
             }
             .into();
             div()
@@ -498,7 +526,7 @@ impl RestoreView {
             .child(
                 Input::new(&self.path)
                     .id("restore-path")
-                    .aria_label("Dump")
+                    .aria_label(t("Dump"))
                     .flex_none()
                     .font_family(cx.theme().mono_font_family.clone()),
             )
@@ -506,8 +534,8 @@ impl RestoreView {
                 h_flex()
                     .flex_none()
                     .gap(px(8.))
-                    .child(browse("restore-file", "Choose an archive", false))
-                    .child(browse("restore-folder", "Choose a folder", true)),
+                    .child(browse("restore-file", t("Choose an archive"), false))
+                    .child(browse("restore-folder", t("Choose a folder"), true)),
             )
             .children(self.found.as_ref().map(|found| {
                 let text = summary(found);
@@ -521,13 +549,13 @@ impl RestoreView {
             .when(self.found.is_some(), |form| {
                 form.child(check(
                     "restore-drop",
-                    "Drop what is there first".into(),
+                    t("Drop what is there first").into(),
                     options.drop,
                     |options, on| options.drop = on,
                 ))
                 .child(check(
                     "restore-indexes",
-                    "Restore indexes".into(),
+                    t("Restore indexes").into(),
                     options.indexes,
                     |options, on| options.indexes = on,
                 ))
@@ -541,30 +569,30 @@ impl RestoreView {
                 }))
                 .child(check(
                     "restore-order",
-                    "Keep the order of the documents".into(),
+                    t("Keep the order of the documents").into(),
                     options.in_order,
                     |options, on| options.in_order = on,
                 ))
                 .child(check(
                     "restore-stop",
-                    "Stop at the first error".into(),
+                    t("Stop at the first error").into(),
                     options.stop_on_error,
                     |options, on| options.stop_on_error = on,
                 ))
                 .child(check(
                     "restore-rules",
-                    "Do not check validation rules".into(),
+                    t("Do not check validation rules").into(),
                     options.skip_rules,
                     |options, on| options.skip_rules = on,
                 ))
             })
             .children(warning)
             .when(self.found.is_some() && self.asks_for_name(), |form| {
-                form.child(format!("Type {} to confirm.", self.server))
+                form.child(tf("Type {name} to confirm.", &[("name", &self.server)]))
                     .child(
                         Input::new(&self.confirm)
                             .id("restore-confirm")
-                            .aria_label("Connection name"),
+                            .aria_label(t("Connection name")),
                     )
             })
     }
@@ -577,7 +605,7 @@ impl RestoreView {
                 .min_w_0()
                 .p(px(16.))
                 .text_color(muted)
-                .child("Choose what mongodump wrote to see what is in it.")
+                .child(t("Choose what mongodump wrote to see what is in it."))
                 .into_any_element();
         }
         let list = uniform_list(
@@ -598,8 +626,8 @@ impl RestoreView {
                     .px(px(16.))
                     .gap(px(12.))
                     .text_color(muted)
-                    .child(div().flex_1().child("In the dump"))
-                    .child(div().flex_1().child("Restore as")),
+                    .child(div().flex_1().child(t("In the dump")))
+                    .child(div().flex_1().child(t("Restore as"))),
             )
             .child(list.flex_1())
             .into_any_element()
@@ -618,7 +646,12 @@ impl RestoreView {
         }
         let text: SharedString = match state {
             Some((_, status)) => status,
-            None => format!("Into {}. It goes on in the background.", self.server).into(),
+            None => format!(
+                "{} {}",
+                tf("Into {name}.", &[("name", &self.server)]),
+                t("It goes on in the background.")
+            )
+            .into(),
         };
         div()
             .id("restore-status")
@@ -633,20 +666,27 @@ impl RestoreView {
 
 /// Such as `all.archive.gz, 1 database with 2 collections and 1 view`.
 fn summary(found: &Found) -> SharedString {
-    let count = |count: usize, one: &str| match count {
-        1 => format!("1 {one}"),
-        _ => format!("{count} {one}s"),
-    };
     let items = found.databases.iter().flat_map(|one| &one.items);
     let views = items.clone().filter(|item| item.kind == Kind::View).count();
-    let collections = count(items.count() - views, "collection");
-    let views = match views {
-        0 => String::new(),
-        views => format!(" and {}", count(views, "view")),
+    let collections = match items.count() - views {
+        1 => t("1 collection").into(),
+        count => tf("{count} collections", &[("count", &count.to_string())]),
     };
     let file = found.path.file_name().unwrap_or_default().to_string_lossy();
-    let databases = count(found.databases.len(), "database");
-    format!("{file}, {databases} with {collections}{views}").into()
+    let databases = match found.databases.len() {
+        1 => t("1 database").into(),
+        count => tf("{count} databases", &[("count", &count.to_string())]),
+    };
+    let held = [("databases", &*databases), ("collections", &collections)];
+    let held = match views {
+        0 => tf("{databases} with {collections}", &held),
+        1 => tf("{databases} with {collections} and 1 view", &held),
+        views => tf(
+            "{databases} with {collections} and {count} views",
+            &[held[0], held[1], ("count", &views.to_string())],
+        ),
+    };
+    format!("{file}, {held}").into()
 }
 
 impl Render for RestoreView {
@@ -654,16 +694,22 @@ impl Render for RestoreView {
         let ready = self.tool.read(cx).path().is_some();
         let close = Button::new("close-restore")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(CopyEvent::Closed)));
-        let name = format!("Restore to {}", self.server);
+        let name = tf("Restore to {name}", &[("name", &self.server)]);
         let picks = self.picks(cx);
         let dropped = match self.options.drop {
             true => self.clashes(&picks).map_or(0, |clashes| clashes.len()),
             false => 0,
         };
         let label = match (dropped, picks.len()) {
-            (_, 0) => "Restore".into(),
-            (0, count) => format!("Restore {count}"),
-            (dropped, count) => format!("Drop {dropped} and restore {count}"),
+            (_, 0) => t("Restore").into(),
+            (0, count) => tf("Restore {count}", &[("count", &count.to_string())]),
+            (dropped, count) => tf(
+                "Drop {dropped} and restore {count}",
+                &[
+                    ("dropped", &dropped.to_string()),
+                    ("count", &count.to_string()),
+                ],
+            ),
         };
         panel(cx)
             .size_full()
