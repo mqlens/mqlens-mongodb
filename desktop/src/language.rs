@@ -175,6 +175,8 @@ const ELSEWHERE: &[&str] = &[
     "Partial",
     "Expires after {time}",
     "1 day",
+    "1 day {hours} h",
+    "{count} days {hours} h",
     "{count} days",
     "1 hour",
     "{count} hours",
@@ -182,6 +184,11 @@ const ELSEWHERE: &[&str] = &[
     "{count} minutes",
     "1 second",
     "{count} seconds",
+    // How an operation finds its documents, and how a member is.
+    "Collection scan",
+    "Index scan",
+    "By _id",
+    "Not reachable",
     // Choices in lists that hold more than a name.
     "Comma",
     "Semicolon",

@@ -4,6 +4,7 @@ use crate::documents::Documents;
 use crate::engine;
 use crate::highlight;
 use crate::indexes::bytes;
+use crate::language::{known, t, tf};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -105,7 +106,8 @@ impl MonitorView {
         cx: &mut Context<Self>,
     ) -> Self {
         let filter = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Part of a collection, type, client or command")
+            InputState::new(window, cx)
+                .placeholder(t("Part of a collection, type, client or command"))
         });
         let limit = cx.new(|cx| InputState::new(window, cx));
         let mut table = |columns: &[(&str, f32)]| {
@@ -120,29 +122,29 @@ impl MonitorView {
             cx.new(|cx| TableState::new(rows, window, cx).sortable(false))
         };
         let operations_table = table(&[
-            ("Running", 100.),
-            ("Type", 120.),
-            ("Collection", 210.),
-            ("Plan", 120.),
-            ("Client", 180.),
-            ("Operation", 120.),
+            (t("Running"), 100.),
+            (t("Type"), 120.),
+            (t("Collection"), 210.),
+            (t("Plan"), 120.),
+            (t("Client"), 180.),
+            (t("Operation"), 120.),
         ]);
         let members_table = table(&[
-            ("Member", 240.),
-            ("State", 110.),
-            ("Behind", 100.),
-            ("Ping", 80.),
-            ("Up", 130.),
-            ("Copies from", 220.),
+            (t("Member"), 240.),
+            (t("State"), 110.),
+            (t("Behind"), 100.),
+            (t("Ping"), 80.),
+            (t("Up"), 130.),
+            (t("Copies from"), 220.),
         ]);
         let shapes_table = table(&[
-            ("Type", 90.),
-            ("Collection", 130.),
-            ("Count", 70.),
-            ("Average", 80.),
-            ("Total time", 90.),
-            ("Shape", 280.),
-            ("Plan", 120.),
+            (t("Type"), 90.),
+            (t("Collection"), 130.),
+            (t("Count"), 70.),
+            (t("Average"), 80.),
+            (t("Total time"), 90.),
+            (t("Shape"), 280.),
+            (t("Plan"), 120.),
         ]);
         let subscriptions = [
             cx.subscribe(&filter, |this, _, event, cx| {
@@ -287,10 +289,10 @@ impl MonitorView {
                     let ping = member.ping.map(|millis| format!("{millis} ms"));
                     let row = vec![
                         member.name.clone(),
-                        member.state.clone(),
+                        known(&member.state),
                         behind.unwrap_or_default(),
                         ping.unwrap_or_default(),
-                        member.up.clone(),
+                        known(&member.up),
                         member.from.clone(),
                     ];
                     (key(&member.name), row)
@@ -313,7 +315,7 @@ impl MonitorView {
                         format!("{} ms", shape.total / shape.count),
                         format!("{} ms", shape.total),
                         shape.shape.clone(),
-                        shape.plan.clone(),
+                        known(&shape.plan),
                     ];
                     let same = (&shape.kind, &shape.collection, &shape.shape, &shape.plan);
                     (key(same), row)
@@ -356,10 +358,10 @@ impl MonitorView {
         self.listed = operations.into_iter().filter(fits).collect();
         let rows = self.listed.iter().map(|operation| {
             let row = vec![
-                operation.running.clone(),
+                known(&operation.running),
                 operation.kind.clone(),
                 operation.place.clone(),
-                operation.plan.clone(),
+                known(&operation.plan),
                 operation.client.clone(),
                 operation.id.clone(),
             ];
@@ -404,26 +406,33 @@ impl MonitorView {
     fn ask_to_stop(&self, operation: &Operation, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity();
         let operation = operation.clone();
-        let mut warning = format!(
-            "{}, running for {}, by {}. The client gets an error and may try again.",
-            [operation.kind.as_str(), operation.place.as_str()].join(" on "),
-            operation.running,
-            operation.client,
+        let mut warning = tf(
+            "{operation} on {place}, running for {time}, by {client}. The client gets an error and may try again.",
+            &[
+                ("operation", &operation.kind),
+                ("place", &operation.place),
+                ("time", &known(&operation.running)),
+                ("client", &operation.client),
+            ],
         );
         if ["Update", "Insert", "Delete"].contains(&operation.kind.as_str()) {
-            warning.push_str(" What it has written so far stays.");
+            warning = format!("{warning} {}", t("What it has written so far stays."));
         }
         if operation.place.starts_with("local.") {
-            warning.push_str(" The members of a replica set use this to copy changes.");
+            let copies = t("The members of a replica set use this to copy changes.");
+            warning = format!("{warning} {copies}");
         }
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let (this, operation) = (this.clone(), operation.clone());
             dialog
                 .confirm()
-                .title(format!("Stop operation {}?", operation.id))
+                .title(tf(
+                    "Stop operation {id}?",
+                    &[("id", &operation.id.to_string())],
+                ))
                 .description(warning.clone())
-                .cancel_text("Keep it running")
-                .ok_text("Stop operation")
+                .cancel_text(t("Keep it running"))
+                .ok_text(t("Stop operation"))
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, window, cx| {
                     let operation = operation.clone();
@@ -443,7 +452,7 @@ impl MonitorView {
         };
         let limit = self.limit.read(cx).value().trim().parse::<u32>();
         let Ok(limit) = limit else {
-            self.error = Some("Type a number of milliseconds.".into());
+            self.error = Some(t("Type a number of milliseconds.").into());
             return cx.notify();
         };
         let connection = self.connection.clone();
@@ -463,59 +472,78 @@ impl MonitorView {
     }
 
     fn summary(&self) -> SharedString {
-        let many = |count: usize, what: &str| match count {
-            0 => format!("No {what}s"),
-            1 => format!("1 {what}"),
-            _ => format!("{count} {what}s"),
-        };
         match self.page {
             Page::Overview => match self.looks.back() {
                 Some((status, _)) => {
                     let set = status.set.as_ref();
-                    let set = set.map(|set| format!(", replica set {set}"));
-                    let set = set.unwrap_or_default();
-                    format!("MongoDB {}{set}, up {}", status.version, status.up)
+                    let up = known(&status.up);
+                    let up = [("version", &*status.version), ("time", &up)];
+                    match set {
+                        Some(set) => tf(
+                            "MongoDB {version}, replica set {set}, up {time}",
+                            &[up[0], up[1], ("set", set)],
+                        ),
+                        None => tf("MongoDB {version}, up {time}", &up),
+                    }
                 }
                 None if self.status_error.is_some() => String::new(),
-                None => "Reading".into(),
+                None => t("Reading").into(),
             },
             Page::Operations => match &self.operations {
                 Some((_, all)) => {
-                    let mine = if *all {
-                        ""
-                    } else {
-                        ". Only your own can be seen without the clusterMonitor role"
+                    let found = match self.listed.len() {
+                        0 => t("No operations").into(),
+                        1 => t("1 operation").into(),
+                        count => tf("{count} operations", &[("count", &count.to_string())]),
                     };
-                    format!("{}{mine}", many(self.listed.len(), "operation"))
+                    match all {
+                        true => found,
+                        false => format!(
+                            "{found}. {}",
+                            t("Only your own can be seen without the clusterMonitor role")
+                        ),
+                    }
                 }
                 None if self.error.is_some() => String::new(),
-                None => "Reading".into(),
+                None => t("Reading").into(),
             },
             Page::Cluster => match &self.cluster {
                 Some(Cluster::Alone) => {
-                    "This server stands alone. It is not in a replica set.".into()
+                    t("This server stands alone. It is not in a replica set.").into()
                 }
                 Some(Cluster::Sharded) => {
-                    "This is a sharded cluster. Connect to a shard to see its members.".into()
+                    t("This is a sharded cluster. Connect to a shard to see its members.").into()
                 }
                 Some(Cluster::Set { name, members }) => {
-                    format!("{name}, {}", many(members.len(), "member"))
+                    let members = match members.len() {
+                        1 => t("1 member").into(),
+                        count => tf("{count} members", &[("count", &count.to_string())]),
+                    };
+                    format!("{name}, {members}")
                 }
                 None if self.error.is_some() => String::new(),
-                None => "Reading".into(),
+                None => t("Reading").into(),
             },
             Page::Profiler => match (&self.database, &self.profiled) {
-                (None, _) => "Choose a database.".into(),
+                (None, _) => t("Choose a database.").into(),
                 (_, Some((profiling, shapes))) => {
                     let state = match profiling.level {
-                        0 => "is off".into(),
-                        1 => format!("keeps what takes over {} ms", profiling.slow),
-                        _ => "keeps everything".to_string(),
+                        0 => t("The profiler is off.").into(),
+                        1 => tf(
+                            "The profiler keeps what takes over {count} ms.",
+                            &[("count", &profiling.slow.to_string())],
+                        ),
+                        _ => t("The profiler keeps everything.").to_string(),
                     };
-                    format!("The profiler {state}. {}", many(shapes.len(), "shape"))
+                    let shapes = match shapes.len() {
+                        0 => t("No shapes").into(),
+                        1 => t("1 shape").into(),
+                        count => tf("{count} shapes", &[("count", &count.to_string())]),
+                    };
+                    format!("{state} {shapes}")
                 }
                 _ if self.error.is_some() => String::new(),
-                _ => "Reading".into(),
+                _ => t("Reading").into(),
             },
         }
         .into()
@@ -537,13 +565,16 @@ impl MonitorView {
         let top = points.iter().copied().fold(1., f64::max) * 1.1;
         let points: Vec<_> = points.into_iter().enumerate().collect();
         let ago = move |ix: usize| match (last - 1 - ix) as u64 * EVERY.as_secs() {
-            0 => "now".to_string(),
-            seconds if seconds < 60 => format!("{seconds} s ago"),
-            seconds => format!("{} min {} s ago", seconds / 60, seconds % 60),
+            0 => t("now").to_string(),
+            seconds if seconds < 60 => tf("{time} ago", &[("time", &format!("{seconds} s"))]),
+            seconds => {
+                let time = format!("{} min {} s", seconds / 60, seconds % 60);
+                tf("{time} ago", &[("time", &time)])
+            }
         };
         let chart = LineChart::new(points)
             .id((id, 1usize))
-            .accessibility_label(format!("{name} over the last five minutes"))
+            .accessibility_label(tf("{name} over the last five minutes", &[("name", name)]))
             .name(name)
             .x(move |(ix, _)| SharedString::from(ago(*ix)))
             .y(|(_, number)| *number)
@@ -595,7 +626,8 @@ impl MonitorView {
         let Some((status, rates)) = self.looks.back() else {
             return div().into_any_element();
         };
-        let unknown = || "Not known yet".to_string();
+        let unknown = || t("Not known yet").to_string();
+        let of = |part: &str, all: &str| tf("{done} of {total}", &[("done", part), ("total", all)]);
         let a_second = |number: f64| format!("{number:.0}");
         let size = |number: f64| bytes(number as u64);
         let all = |rates: &Rates| {
@@ -603,13 +635,21 @@ impl MonitorView {
         };
         let operations = rates.as_ref();
         let kinds = operations.map(|rates| {
-            format!(
-                "Read {:.0}, insert {:.0}, update {:.0}, delete {:.0}, other {:.0}",
-                rates.query, rates.insert, rates.update, rates.delete, rates.command
+            tf(
+                "Read {read}, insert {insert}, update {update}, delete {delete}, other {other}",
+                &[
+                    ("read", &a_second(rates.query)),
+                    ("insert", &a_second(rates.insert)),
+                    ("update", &a_second(rates.update)),
+                    ("delete", &a_second(rates.delete)),
+                    ("other", &a_second(rates.command)),
+                ],
             )
         });
-        let traffic = operations
-            .map(|rates| format!("In {}, out {}", size(rates.received), size(rates.sent)));
+        let traffic = operations.map(|rates| {
+            let values = [("in", &*size(rates.received)), ("out", &size(rates.sent))];
+            tf("In {in}, out {out}", &values)
+        });
         let cards = h_flex()
             .id("cards")
             .size_full()
@@ -621,36 +661,37 @@ impl MonitorView {
             .p(px(16.))
             .child(self.card(
                 "card-operations",
-                "Operations",
+                t("Operations"),
                 (
-                    operations.map_or_else(unknown, |rates| format!("{:.0} a second", all(rates))),
+                    operations.map_or_else(unknown, |rates| {
+                        tf("{count} a second", &[("count", &a_second(all(rates)))])
+                    }),
                     kinds.unwrap_or_default(),
                 ),
                 move |(_, rates)| rates.as_ref().map(all),
                 a_second,
                 cx,
             ))
-            .child(
-                self.card(
-                    "card-connections",
-                    "Connections",
-                    (
-                        format!("{} of {}", status.open, status.most),
-                        status
-                            .active
-                            .map_or_else(String::new, |active| format!("{active} active")),
-                    ),
-                    |(status, _)| Some(status.open as f64),
-                    a_second,
-                    cx,
+            .child(self.card(
+                "card-connections",
+                t("Connections"),
+                (
+                    of(&status.open.to_string(), &status.most.to_string()),
+                    status.active.map_or_else(String::new, |active| {
+                        tf("{count} active", &[("count", &active.to_string())])
+                    }),
                 ),
-            )
+                |(status, _)| Some(status.open as f64),
+                a_second,
+                cx,
+            ))
             .child(self.card(
                 "card-network",
-                "Network",
+                t("Network"),
                 (
                     operations.map_or_else(unknown, |rates| {
-                        format!("{} a second", size(rates.received + rates.sent))
+                        let size = size(rates.received + rates.sent);
+                        tf("{count} a second", &[("count", &size)])
                     }),
                     traffic.unwrap_or_default(),
                 ),
@@ -661,8 +702,8 @@ impl MonitorView {
             .when_some(status.cache, |this, (used, most)| {
                 this.child(self.card(
                     "card-cache",
-                    "Cache",
-                    (format!("{} of {}", bytes(used), bytes(most)), String::new()),
+                    t("Cache"),
+                    (of(&bytes(used), &bytes(most)), String::new()),
                     |(status, _)| status.cache.map(|(used, _)| used as f64),
                     size,
                     cx,
@@ -681,11 +722,12 @@ impl MonitorView {
                 _ if !member.reachable => {
                     let said = Some(&member.said).filter(|said| !said.is_empty());
                     let said = said.map(|said| format!(" {said}")).unwrap_or_default();
-                    Some(format!("{} cannot be reached.{said}", member.name))
+                    let away = tf("{name} cannot be reached.", &[("name", &member.name)]);
+                    Some(away + &said)
                 }
-                Some(behind) if behind > BEHIND => Some(format!(
-                    "{} is {behind:.0} seconds behind. Reads from it can miss recent writes.",
-                    member.name
+                Some(behind) if behind > BEHIND => Some(tf(
+                    "{name} is {count} seconds behind. Reads from it can miss recent writes.",
+                    &[("name", &member.name), ("count", &format!("{behind:.0}"))],
                 )),
                 _ => None,
             })
@@ -710,7 +752,7 @@ impl MonitorView {
         let database = Button::new("profiled-database")
             .outline()
             .small()
-            .label(label.unwrap_or_else(|| "Database".into()))
+            .label(label.unwrap_or_else(|| t("Database").into()))
             .dropdown_caret(true)
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu.scrollable(true).max_h(px(320.));
@@ -725,7 +767,9 @@ impl MonitorView {
                 })
             });
         let level = self.profiled.as_ref().map(|(profiling, _)| profiling.level);
-        let levels = ["Off", "Slow only", "Everything"].into_iter().enumerate();
+        let levels = [t("Off"), t("Slow only"), t("Everything")]
+            .into_iter()
+            .enumerate();
         let levels = levels.map(|(ix, name)| {
             Button::new(("level", ix))
                 .outline()
@@ -750,11 +794,11 @@ impl MonitorView {
                     .child(database)
                     .when(writable, |this| {
                         this.children(levels)
-                            .child("Slow is over")
+                            .child(t("Slow is over"))
                             .child(
                                 Input::new(&self.limit)
                                     .id("slow-limit")
-                                    .aria_label("Slow, in milliseconds")
+                                    .aria_label(t("Slow, in milliseconds"))
                                     .small()
                                     .w(px(80.)),
                             )
@@ -763,7 +807,7 @@ impl MonitorView {
             )
             .when(writable, |this| {
                 this.child(div().text_size(px(12.)).text_color(muted).child(
-                    "Keeping everything makes a busy server slower. All databases of the server share the limit.",
+                    t("Keeping everything makes a busy server slower. All databases of the server share the limit."),
                 ))
             })
     }
@@ -788,15 +832,15 @@ impl MonitorView {
                     client => format!("{client}, {}", shown.address),
                 };
                 let facts = [
-                    ("Collection", shown.place.clone()),
-                    ("Running", shown.running.clone()),
-                    ("Plan", shown.plan.clone()),
-                    ("Client", client),
-                    ("User", shown.user.clone()),
-                    ("Progress", shown.progress.clone()),
+                    (t("Collection"), shown.place.clone()),
+                    (t("Running"), known(&shown.running)),
+                    (t("Plan"), known(&shown.plan)),
+                    (t("Client"), client),
+                    (t("User"), shown.user.clone()),
+                    (t("Progress"), shown.progress.clone()),
                     (
-                        "Waiting",
-                        if shown.waiting { "For a lock" } else { "" }.into(),
+                        t("Waiting"),
+                        if shown.waiting { t("For a lock") } else { "" }.into(),
                     ),
                 ];
                 let stop = match now {
@@ -805,14 +849,14 @@ impl MonitorView {
                         let operation = operation.clone();
                         let button = Button::new("stop-operation")
                             .danger()
-                            .label("Stop operation")
+                            .label(t("Stop operation"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.ask_to_stop(&operation, window, cx)
                             }));
                         Some(button.into_any_element())
                     }
                     None => {
-                        let over = "This operation is over.";
+                        let over = t("This operation is over.");
                         let over = div()
                             .id("operation-over")
                             .role(Role::Status)
@@ -824,21 +868,21 @@ impl MonitorView {
                     }
                 };
                 let heading = format!("{} {}", shown.kind, shown.id);
-                (heading, facts.to_vec(), "Command", text, stop)
+                (heading, facts.to_vec(), t("Command"), text, stop)
             }
             Beside::Shape { shape, text } => {
                 let facts = [
-                    ("Collection", shape.collection.clone()),
-                    ("Shape", shape.shape.clone()),
-                    ("Plan", shape.plan.clone()),
-                    ("Count", shape.count.to_string()),
-                    ("Longest", format!("{} ms", shape.longest)),
-                    ("Last", shape.last.clone()),
+                    (t("Collection"), shape.collection.clone()),
+                    (t("Shape"), shape.shape.clone()),
+                    (t("Plan"), known(&shape.plan)),
+                    (t("Count"), shape.count.to_string()),
+                    (t("Longest"), format!("{} ms", shape.longest)),
+                    (t("Last"), shape.last.clone()),
                 ];
                 (
                     shape.kind.clone(),
                     facts.to_vec(),
-                    "The slowest one",
+                    t("The slowest one"),
                     text,
                     None,
                 )
@@ -849,8 +893,8 @@ impl MonitorView {
             .ghost()
             .small()
             .icon(IconName::X)
-            .accessibility_label("Close")
-            .tooltip("Close")
+            .accessibility_label(t("Close"))
+            .tooltip(t("Close"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.beside = None;
                 cx.notify();
@@ -913,12 +957,12 @@ impl Render for MonitorView {
             .px(px(16.))
             .py(px(10.))
             .gap(px(4.))
-            .child(tab("show-overview", "Overview", Page::Overview))
+            .child(tab("show-overview", t("Overview"), Page::Overview))
             .when(self.connection.may_look_into(), |this| {
-                this.child(tab("show-operations", "Operations", Page::Operations))
-                    .child(tab("show-profiler", "Profiler", Page::Profiler))
+                this.child(tab("show-operations", t("Operations"), Page::Operations))
+                    .child(tab("show-profiler", t("Profiler"), Page::Profiler))
             })
-            .child(tab("show-cluster", "Cluster", Page::Cluster));
+            .child(tab("show-cluster", t("Cluster"), Page::Cluster));
         let error = match self.page {
             Page::Overview => &self.status_error,
             _ => &self.error,
@@ -938,16 +982,16 @@ impl Render for MonitorView {
                     .ghost()
                     .small()
                     .icon(IconName::RefreshCw)
-                    .accessibility_label("Read again")
-                    .tooltip("Read again")
+                    .accessibility_label(t("Read again"))
+                    .tooltip(t("Read again"))
                     .on_click(cx.listener(|this, _, window, cx| this.read(window, cx))),
             )
             .child(
                 Button::new("live")
                     .outline()
                     .small()
-                    .label(if self.live { "Pause" } else { "Resume" })
-                    .tooltip("Reads every 5 seconds")
+                    .label(if self.live { t("Pause") } else { t("Resume") })
+                    .tooltip(t("Reads every 5 seconds"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.live = !this.live;
                         if this.live {
@@ -964,7 +1008,7 @@ impl Render for MonitorView {
             .child(
                 bar(cx)
                     .justify_between()
-                    .child(title(format!("Monitor {}", self.name)))
+                    .child(title(tf("Monitor {name}", &[("name", &self.name)])))
                     .child(actions),
             )
             .child(tabs)
@@ -973,7 +1017,7 @@ impl Render for MonitorView {
                     div().flex_none().px(px(16.)).pb(px(10.)).child(
                         Input::new(&self.filter)
                             .id("operations-filter")
-                            .aria_label("Filter operations"),
+                            .aria_label(t("Filter operations")),
                     ),
                 )
             })

@@ -4,6 +4,7 @@ use crate::document::unless_unsaved;
 use crate::documents::Documents;
 use crate::engine;
 use crate::highlight;
+use crate::language::{t, tf};
 use crate::workspace::{alert, bar, panel, title};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -77,10 +78,17 @@ fn names(roles: &[RoleName]) -> String {
     names.join(", ")
 }
 
-fn count(count: usize, of: &str) -> String {
+fn users(count: usize) -> String {
     match count {
-        1 => format!("1 {of}"),
-        _ => format!("{count} {of}s"),
+        1 => t("1 user").into(),
+        _ => tf("{count} users", &[("count", &count.to_string())]),
+    }
+}
+
+fn roles(count: usize) -> String {
+    match count {
+        1 => t("1 role").into(),
+        _ => tf("{count} roles", &[("count", &count.to_string())]),
     }
 }
 
@@ -91,7 +99,8 @@ impl UsersView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Name, database or role"));
+        let filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("Name, database or role")));
         let filtering = cx.subscribe_in(&filter, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::Change) {
                 this.show(window, cx);
@@ -150,13 +159,13 @@ impl UsersView {
                     role.name.name.clone(),
                     role.name.database.clone(),
                     match self.connection.is_shared() {
-                        true => "Not told".into(),
+                        true => t("Not told").into(),
                         false => names(&role.roles),
                     },
-                    count(access.users.iter().filter(held).count(), "user"),
+                    users(access.users.iter().filter(held).count()),
                 ]
             };
-            let columns = ["Role", "Database", "Inherits", "Held by"];
+            let columns = [t("Role"), t("Database"), t("Inherits"), t("Held by")];
             (columns, access.roles.iter().map(row).collect::<Vec<_>>())
         } else {
             let row = |user: &User| {
@@ -167,7 +176,7 @@ impl UsersView {
                     user.methods.join(", "),
                 ]
             };
-            let columns = ["User", "Signs in at", "Roles", "Method"];
+            let columns = [t("User"), t("Signs in at"), t("Roles"), t("Method")];
             (columns, access.users.iter().map(row).collect())
         };
         let filter = self.filter.read(cx).value().trim().to_lowercase();
@@ -341,7 +350,7 @@ impl UsersView {
         let connection = self.connection.clone();
         let name = beside.name.read(cx).value().to_string();
         let database = beside.database.read(cx).value().trim().to_string();
-        let did = format!("Saved {name}. ");
+        let did = tf("Saved {name}.", &[("name", &name)]) + " ";
         match &beside.what {
             What::User {
                 before,
@@ -396,7 +405,7 @@ impl UsersView {
                 before: Some(user), ..
             }) => {
                 let user = user.clone();
-                let did = format!("Dropped {}. ", user.name);
+                let did = tf("Dropped {name}.", &[("name", &user.name)]) + " ";
                 let work = async move { connection.drop_user(&user).await };
                 self.write(did, work, window, cx);
             }
@@ -404,7 +413,7 @@ impl UsersView {
                 before: Some(role), ..
             }) => {
                 let role = role.name.clone();
-                let did = format!("Dropped {}. ", role.name);
+                let did = tf("Dropped {name}.", &[("name", &role.name)]) + " ";
                 let work = async move { connection.drop_role(&role).await };
                 self.write(did, work, window, cx);
             }
@@ -416,20 +425,22 @@ impl UsersView {
         let Some(access) = &self.access else {
             return match self.error {
                 Some(_) => "".into(),
-                None => "Reading users and roles".into(),
+                None => t("Reading users and roles").into(),
             };
         };
         let (all, of) = match self.on_roles {
-            true => (access.roles.len(), "role"),
-            false => (access.users.len(), "user"),
+            true => (access.roles.len(), roles(access.roles.len())),
+            false => (access.users.len(), users(access.users.len())),
         };
-        let done = &self.done;
-        match self.found.len() {
-            _ if all == 0 && self.on_roles => format!("{done}No roles made here"),
-            found if found < all => format!("{done}{found} of {}", count(all, of)),
-            _ => format!("{done}{}", count(all, of)),
-        }
-        .into()
+        let found = match self.found.len() {
+            _ if all == 0 && self.on_roles => t("No roles made here").into(),
+            found if found < all => tf(
+                "{done} of {total}",
+                &[("done", &found.to_string()), ("total", &of)],
+            ),
+            _ => of,
+        };
+        format!("{}{found}", self.done).into()
     }
 
     /// A server does not tell what a role may do, nor changes one.
@@ -460,14 +471,14 @@ impl UsersView {
             .aria_label(names(roles))
             .test_support()
             .gap(px(6.))
-            .child("Roles")
+            .child(t("Roles"))
             .children(roles.iter().enumerate().map(|(ix, role)| {
                 let remove = Button::new(("remove-role", ix))
                     .ghost()
                     .small()
                     .icon(IconName::X)
-                    .accessibility_label(format!("Remove {role}"))
-                    .tooltip("Remove")
+                    .accessibility_label(tf("Remove {name}", &[("name", &role.to_string())]))
+                    .tooltip(t("Remove"))
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(Beside {
@@ -488,7 +499,7 @@ impl UsersView {
                 this.child(
                     div()
                         .text_color(cx.theme().muted_foreground)
-                        .child("None yet"),
+                        .child(t("None yet")),
                 )
             })
             .when(can_change, |this| {
@@ -498,14 +509,14 @@ impl UsersView {
                         .child(
                             Input::new(role_database)
                                 .id("role-database")
-                                .aria_label("Database of the role")
+                                .aria_label(t("Database of the role"))
                                 .disabled(busy)
                                 .flex_1(),
                         )
                         .child(
                             Button::new("add-role")
                                 .outline()
-                                .label("Add role")
+                                .label(t("Add role"))
                                 .dropdown_caret(true)
                                 .disabled(busy || offered.is_empty() || database.is_empty())
                                 .dropdown_menu(move |menu, _, _| {
@@ -543,9 +554,10 @@ impl UsersView {
         let can_change = self.can_change();
         let writing = self.writing.is_some();
         let fixed = !beside.is_new || writing;
-        let kind = if self.on_roles { "role" } else { "user" };
+        let on_roles = self.on_roles;
         let head = match beside.is_new {
-            true => format!("New {kind}"),
+            true if on_roles => t("New role").into(),
+            true => t("New user").into(),
             false => beside.name.read(cx).value().to_string(),
         };
         let field = |name: &'static str, input: Input| {
@@ -555,16 +567,16 @@ impl UsersView {
                 .child(input.aria_label(name))
         };
         let place = if self.on_roles {
-            "Database"
+            t("Database")
         } else {
-            "Signs in at"
+            t("Signs in at")
         };
         let outside = beside.database.read(cx).value().trim() == OUTSIDE;
         let fields = v_flex()
             .p(px(16.))
             .gap(px(14.))
             .child(field(
-                "Name",
+                t("Name"),
                 Input::new(&beside.name).id("access-name").disabled(fixed),
             ))
             .child(field(
@@ -581,9 +593,9 @@ impl UsersView {
                 ..
             } => {
                 let label = if beside.is_new {
-                    "Password"
+                    t("Password")
                 } else {
-                    "New password"
+                    t("New password")
                 };
                 fields
                     .id("user-details")
@@ -604,7 +616,7 @@ impl UsersView {
                     .into_any_element()
             }
             What::Role { .. } if self.connection.is_shared() => {
-                let text = "An MQLens Server does not tell what a role may do.";
+                let text = t("An MQLens Server does not tell what a role may do.");
                 let told = div()
                     .id("role-untold")
                     .role(Aria::Status)
@@ -628,7 +640,7 @@ impl UsersView {
                             Editor::new(text)
                                 .readonly(!can_change || writing)
                                 .bordered(false)
-                                .aria_label("What the role may do")
+                                .aria_label(t("What the role may do"))
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .h(relative(1.)),
                         ),
@@ -645,8 +657,8 @@ impl UsersView {
                             .ghost()
                             .small()
                             .icon(IconName::X)
-                            .accessibility_label("Close")
-                            .tooltip("Close")
+                            .accessibility_label(t("Close"))
+                            .tooltip(t("Close"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.change(window, cx, |this, _, _| this.beside = None)
                             })),
@@ -661,11 +673,14 @@ impl UsersView {
                             .flex_none()
                             .p(px(16.))
                             .gap(px(6.))
-                            .child(format!("To drop this {kind}, type {name}."))
+                            .child(match on_roles {
+                                true => tf("To drop this role, type {name}.", &[("name", &name)]),
+                                false => tf("To drop this user, type {name}.", &[("name", &name)]),
+                            })
                             .child(
                                 Input::new(&beside.typed)
                                     .id("confirm-access")
-                                    .aria_label("Name to drop")
+                                    .aria_label(t("Name to drop"))
                                     .disabled(writing),
                             ),
                     )
@@ -684,7 +699,11 @@ impl UsersView {
                                 this.child(
                                     Button::new("drop-access")
                                         .danger()
-                                        .label(format!("Drop {kind}"))
+                                        .label(if on_roles {
+                                            t("Drop role")
+                                        } else {
+                                            t("Drop user")
+                                        })
                                         .disabled(!self.can_drop(cx))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.drop_it(window, cx)
@@ -695,8 +714,9 @@ impl UsersView {
                                 Button::new("save-access")
                                     .primary()
                                     .label(match beside.is_new {
-                                        true => format!("Create {kind}"),
-                                        false => "Save changes".into(),
+                                        true if on_roles => t("Create role"),
+                                        true => t("Create user"),
+                                        false => t("Save changes"),
                                     })
                                     .loading(writing)
                                     .disabled(writing || !self.is_edited(cx))
@@ -736,12 +756,12 @@ impl Render for UsersView {
         };
         let tabs = h_flex()
             .gap(px(4.))
-            .child(tab("show-users", "Users", false))
-            .child(tab("show-roles", "Roles", true));
+            .child(tab("show-users", t("Users"), false))
+            .child(tab("show-roles", t("Roles"), true));
         let new = if self.on_roles {
-            "New role"
+            t("New role")
         } else {
-            "New user"
+            t("New user")
         };
         let can_add = self.access.is_some() && self.can_change();
         let list =
@@ -751,7 +771,10 @@ impl Render for UsersView {
                 .child(
                     bar(cx)
                         .justify_between()
-                        .child(title(format!("Users and roles on {}", self.server)))
+                        .child(title(tf(
+                            "Users and roles on {name}",
+                            &[("name", &self.server)],
+                        )))
                         .child(h_flex().flex_none().gap(px(12.)).child(tabs).when(
                             can_add,
                             |this| {
@@ -772,7 +795,7 @@ impl Render for UsersView {
                 )
                 .children(failed.map(|error| div().p(px(16.)).child(alert("access-failed", error))))
                 .children(unread.map(|why| {
-                    let why = format!("You may not see all of them. {why}");
+                    let why = format!("{} {why}", t("You may not see all of them."));
                     div().p(px(16.)).child(alert("access-unread", &why.into()))
                 }))
                 .when(self.access.is_some(), |this| {
@@ -780,7 +803,7 @@ impl Render for UsersView {
                         div().flex_none().px(px(16.)).py(px(10.)).child(
                             Input::new(&self.filter)
                                 .id("access-filter")
-                                .aria_label("Filter"),
+                                .aria_label(t("Filter")),
                         ),
                     )
                 })
