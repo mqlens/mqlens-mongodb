@@ -31,6 +31,8 @@ export async function confirmByTypedName(
     /** Overrides the default message; still validated against `expectedName`. */
     message?: string;
     destructive?: boolean;
+    /** The final action's own word, where it does not drop anything. */
+    confirmLabel?: string;
   },
   t: TFunction
 ): Promise<boolean> {
@@ -43,7 +45,7 @@ export async function confirmByTypedName(
     title: opts.title,
     message: opts.message ?? t(defaultMessageKey),
     placeholder: opts.expectedName,
-    confirmLabel: opts.destructive ? t('common:typedNameConfirm.confirmLabel') : undefined,
+    confirmLabel: opts.confirmLabel ?? (opts.destructive ? t('common:typedNameConfirm.confirmLabel') : undefined),
     confirmEnabled: (v) => v === opts.expectedName,
     destructive: opts.destructive,
     validate: (v) => (v === opts.expectedName ? null : t('common:typedNameConfirm.validationError')),

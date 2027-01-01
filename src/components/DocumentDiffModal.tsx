@@ -7,13 +7,15 @@ import { DraggableDialogContent } from '@/components/ui/draggable-dialog-content
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
-import { diffDocuments, type DiffLine, type DiffStatus, type DocDiff } from '../lib/docDiff';
+import { diffDocuments, sameBytes, type DiffLine, type DiffStatus, type DocDiff } from '../lib/docDiff';
 import { useEscapeClose } from '../lib/useEscapeClose';
 
 interface DocumentDiffModalProps {
   isOpen: boolean;
   left: Record<string, unknown>;
   right: Record<string, unknown>;
+  /** The documents hold BSON values already, not Extended JSON, and number types count as a difference. */
+  bson?: boolean;
   onClose: () => void;
 }
 
@@ -161,9 +163,9 @@ export const DocumentDiffView: React.FC<{
   );
 };
 
-export const DocumentDiffModal: React.FC<DocumentDiffModalProps> = ({ isOpen, left, right, onClose }) => {
+export const DocumentDiffModal: React.FC<DocumentDiffModalProps> = ({ isOpen, left, right, bson, onClose }) => {
   const { t } = useTranslation('documents');
-  const diff = useMemo(() => diffDocuments(toBson(left), toBson(right)), [left, right]);
+  const diff = useMemo(() => (bson ? diffDocuments(left, right, sameBytes) : diffDocuments(toBson(left), toBson(right))), [left, right, bson]);
 
   useEscapeClose(isOpen, onClose);
 

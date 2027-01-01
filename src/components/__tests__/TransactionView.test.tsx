@@ -96,6 +96,7 @@ describe('TransactionView (#213)', () => {
     const typed = await screen.findByTestId('dialog-input');
     expect(runs()).toEqual([]);
     fireEvent.change(typed, { target: { value: 'shop' } });
+    expect(screen.getByTestId('dialog-confirm')).toHaveTextContent('Commit');
     fireEvent.click(screen.getByTestId('dialog-confirm'));
     await waitFor(() => expect(runs()).toEqual([expect.objectContaining({ commit: true, confirmed: true, ops: [QUEUED[0], { ...QUEUED[1], many: true }] })]));
   });

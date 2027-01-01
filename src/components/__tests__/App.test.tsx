@@ -128,7 +128,7 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
 
 // Mock Sidebar component
 vi.mock('../Sidebar', () => ({
-  Sidebar: ({ onSelectCollection, onSelectIndex, onOpenIndexes, onCreateIndex, onDeleteIndex, onOpenSettings, onOpenDump, onOpenRestore, onEditValidation, onOpenGenerate, onDatabaseRenamed, onDatabaseDropped, onWatchCollection, activeConnections, onConnectProfile, isCommandBlocked, onOpenShell, onOpenUsers, onAnalyzeSchema, onOpenGridfs, onCreateView, onNewTransaction }: any) => (
+  Sidebar: ({ onSelectCollection, onSelectIndex, onOpenIndexes, onCreateIndex, onDeleteIndex, onOpenSettings, onOpenDump, onOpenRestore, onEditValidation, onOpenGenerate, onDatabaseRenamed, onDatabaseDropped, onWatchCollection, activeConnections, onConnectProfile, isCommandBlocked, onOpenShell, onOpenUsers, onAnalyzeSchema, onOpenGridfs, onCreateView, onNewTransaction, onCompare, onCollectionRenamed }: any) => (
     <div data-testid="mock-sidebar">
       {(activeConnections ?? []).map((c: any) => (
         <button key={c.id} data-testid={`mock-open-shell-${c.id}`} onClick={() => onOpenShell?.(c.id, 'sales_db')} />
@@ -141,6 +141,8 @@ vi.mock('../Sidebar', () => ({
           <button data-testid={`mock-open-schema-${c.id}`} onClick={() => onAnalyzeSchema?.(c.id, 'sales_db', 'customers')} />
           <button data-testid={`mock-open-gridfs-${c.id}`} onClick={() => onOpenGridfs?.(c.id, 'sales_db', 'fs')} />
           <button data-testid={`mock-open-create-view-${c.id}`} onClick={() => onCreateView?.(c.id, 'sales_db')} />
+          <button data-testid={`mock-compare-${c.id}`} onClick={() => onCompare?.(c.id, 'sales_db', 'customers')} />
+          <button data-testid={`mock-rename-collection-${c.id}`} onClick={() => onCollectionRenamed?.(c.id, 'sales_db', 'customers', 'clients')} />
           <button data-testid={`mock-new-transaction-${c.id}`} onClick={() => onNewTransaction?.(c.id, 'sales_db')} />
         </span>
       ))}
@@ -4538,6 +4540,88 @@ describe('App Component', () => {
             c.args?.streamId === 'watch.c.conn-1.sales_db.customers'
         )
       ).toHaveLength(1);
+    });
+
+    it('counts a sync as a write to its target: no Undo over it, and the open rows are read again', async () => {
+      let tasks: any[] = [];
+      let n = 1;
+      const task = (id: string, status: string) => ({ id, kind: id, label: '', status, processed: 0, total: 0, message: '', createdAtMs: 0 });
+      mockInvoke.mockImplementation((cmd: string) => {
+        if (cmd === 'connection_list') return Promise.resolve([
+          { id: 'conn-1', profileId: 'p1', name: 'Orders', viaMcp: false },
+          { id: 'conn-2', profileId: 'p2', name: 'Backup', viaMcp: false },
+        ]);
+        if (cmd === 'execute_mql_query') return Promise.resolve([JSON.stringify({ _id: '1', name: `v${n}` })]);
+        if (cmd === 'update_document') return Promise.resolve(1);
+        if (cmd === 'list_export_tasks') return Promise.resolve(tasks);
+        if (cmd === 'start_compare') return Promise.resolve((tasks = [task('compare', 'completed')])[0]);
+        if (cmd === 'start_sync') return Promise.resolve((tasks = [task('sync', 'running')])[0]);
+        if (cmd === 'get_comparison') return Promise.resolve({ counts: { added: 0, changed: 1, removed: 0, identical: 0, truncated: false }, rows: [] });
+        return Promise.resolve([]);
+      });
+      const { act, fireEvent, waitFor } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      // Compared from the backup, so the open collection is what a sync writes to.
+      fireEvent.click(await screen.findByTestId('mock-compare-conn-2'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Compare' }));
+      const sync = await screen.findByRole('button', { name: 'Sync…' });
+      fireEvent.click(screen.getByTestId('select-collection-btn'));
+      expect(await screen.findByText(/"v1"/)).toBeInTheDocument();
+      fireEvent.click(sync);
+      fireEvent.click(await screen.findByTestId('dialog-confirm'));
+      await waitFor(() => expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === 'start_sync')).toHaveLength(1));
+      await act(async () => {});
+
+      const save = async (name: string) => {
+        fireEvent.click(screen.getAllByTestId('edit-doc-btn')[0]);
+        fireEvent.change(await screen.findByTestId('document-json-input'), { target: { value: JSON.stringify({ _id: '1', name }) } });
+        fireEvent.click(screen.getByTestId('document-save-btn'));
+        await waitFor(() => expect(screen.queryByTestId('document-json-input')).toBeNull());
+      };
+      await save('mine');
+      expect(await screen.findByText(/Document saved in customers/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+
+      n = 2;
+      tasks = [task('sync', 'completed')];
+      expect(await screen.findByText(/"v2"/, undefined, { timeout: 3000 })).toBeInTheDocument();
+      await save('later');
+      expect(await screen.findByRole('button', { name: 'Undo' })).toBeInTheDocument();
+    });
+
+    it('offers no sample connection to compare with', async () => {
+      mockInvoke.mockImplementation((cmd: string) =>
+        Promise.resolve(cmd === 'connection_list' ? [
+          { id: 'conn-1', profileId: 'p1', name: 'Orders', viaMcp: false },
+          { id: 'conn-2', profileId: 'p2', name: 'Backup', viaMcp: false },
+          { id: 'mock-1', profileId: 'p3', name: 'Sample', viaMcp: false },
+        ] : []));
+      const { fireEvent } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      fireEvent.click(await screen.findByTestId('mock-compare-conn-1'));
+      const options = [...(await screen.findByTestId('compare-view')).querySelectorAll('select option')].map((o) => o.textContent);
+      expect(options).toEqual(['Orders', 'Backup']);
+    });
+
+    it.each([
+      ['collection', 'mock-rename-collection-conn-1', 'sales_db.clients'],
+      ['database', 'rename-db-btn', 'sales_db2.customers'],
+    ])('keeps a collection\'s tabs apart when its %s is renamed', async (_, button, renamed) => {
+      const calls: any[] = [];
+      mockInvoke.mockImplementation((cmd: string, args: any) => {
+        calls.push({ cmd, args });
+        return Promise.resolve(cmd === 'connection_list' ? [{ id: 'conn-1', profileId: 'p1', name: 'Orders', viaMcp: false }] : []);
+      });
+      const { fireEvent } = await import('@testing-library/react');
+      renderWithProviders(<App />);
+      fireEvent.click(await screen.findByTestId('mock-compare-conn-1'));
+      await screen.findByTestId('compare-view');
+      fireEvent.click(screen.getByTestId('select-collection-btn'));
+      await screen.findByTestId('mode-aggregate-tab');
+      calls.length = 0;
+      fireEvent.click(screen.getByTestId(button));
+      const ids = calls.filter((c) => c.cmd === 'workspace_apply' && c.args?.op?.type === 'rename_tab').map((c) => c.args.op.new_id);
+      expect(ids.sort()).toEqual([`compare.profile:p1.${renamed}`, `profile:p1.${renamed}`]);
     });
 
     it('keeps a database\'s tabs apart, and a transaction\'s queue, when the database is renamed', async () => {

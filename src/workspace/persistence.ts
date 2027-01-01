@@ -53,6 +53,7 @@ export type QueryTabType =
   | 'dump'
   | 'restore'
   | 'validation'
+  | 'compare'
   | 'watch'
   | 'generate';
 

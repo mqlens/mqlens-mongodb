@@ -20,6 +20,7 @@
   "save": "保存",
   "tabs": {
     "activity": "活动",
+    "compare": "比较：{{collection}}",
     "createView": "新建 View：{{db}}",
     "dump": "导出备份：{{name}}",
     "export": "导出：{{collection}}",

@@ -2,6 +2,7 @@
 
 pub mod aggregate;
 pub(crate) mod collation;
+pub mod compare;
 pub mod copy;
 pub mod ddl;
 pub mod documents;

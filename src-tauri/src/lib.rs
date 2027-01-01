@@ -2983,8 +2983,9 @@ async fn read_document(
     database: String,
     collection: String,
     filter: String,
+    as_bson: Option<bool>,
 ) -> Result<Option<String>, String> {
-    crate::db::query::read_document_impl(&state, &id, &database, &collection, &filter).await
+    crate::db::query::read_document_impl(&state, &id, &database, &collection, &filter, as_bson.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -3135,6 +3136,35 @@ async fn preflight_copy(
     targets: Vec<CopyTargetRef>,
 ) -> Result<db::copy::PreflightResult, String> {
     preflight_copy_impl(&state, &source_id, &source_db, source_collections, targets).await
+}
+
+#[tauri::command]
+async fn start_compare(
+    state: tauri::State<'_, AppState>,
+    request: db::compare::CompareRequest,
+) -> Result<TaskInfo, String> {
+    db::compare::start_compare_impl(&state, request).await
+}
+
+#[tauri::command]
+async fn get_comparison(
+    state: tauri::State<'_, AppState>,
+    task_id: String,
+    kind: db::compare::DiffKind,
+    skip: usize,
+    limit: usize,
+) -> Result<db::compare::ComparisonPage, String> {
+    db::compare::get_comparison_impl(&state, &task_id, kind, skip, limit)
+}
+
+#[tauri::command]
+async fn start_sync(
+    state: tauri::State<'_, AppState>,
+    task_id: String,
+    choice: db::compare::SyncChoice,
+    confirmed: Option<bool>,
+) -> Result<TaskInfo, String> {
+    db::compare::start_sync_impl(&state, &task_id, choice, confirmed.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -4885,6 +4915,9 @@ pub fn run() {
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
             log_frontend_error,
+            start_compare,
+            get_comparison,
+            start_sync,
             run_transaction,
             connect_db,
             cancel_oidc_login,

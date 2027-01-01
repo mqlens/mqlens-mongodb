@@ -106,6 +106,7 @@ import {
   Terminal,
   ListOrdered,
   Eye,
+  GitCompareArrows,
   Archive,
   Cog,
   Pencil,
@@ -227,6 +228,7 @@ interface SidebarProps {
   onOpenUsers?: (connectionId: string, db?: string) => void;
   onAnalyzeSchema?: (connectionId: string, dbName: string, collName: string) => void;
   onEditValidation?: (connectionId: string, dbName: string, collName: string) => void;
+  onCompare?: (connectionId: string, dbName: string, collName: string) => void;
   onCreateView?: (connectionId: string, dbName: string) => void;
   onNewTransaction?: (connectionId: string, dbName: string) => void;
   onOpenGridfs?: (connectionId: string, dbName: string, bucket: string) => void;
@@ -371,6 +373,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenUsers,
   onAnalyzeSchema,
   onEditValidation,
+  onCompare,
   onCreateView,
   onNewTransaction,
   onOpenGridfs,
@@ -1809,6 +1812,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <ContextMenuItem className={ctxItemClass} onClick={() => onEditValidation?.(connId, dbName, collName)} {...gate(connId, 'set_validator')}>
                 <ShieldCheck />
                 <span>{t('ctx.validationRules')}</span>
+              </ContextMenuItem>
+            )}
+            {collType !== 'view' && !isMockConnection(connId) && (
+              <ContextMenuItem className={ctxItemClass} onClick={() => onCompare?.(connId, dbName, collName)} {...gate(connId, 'start_compare')}>
+                <GitCompareArrows />
+                <span>{t('ctx.compareWith')}</span>
               </ContextMenuItem>
             )}
             {/* #91: same shape gate as Validation Rules above (not

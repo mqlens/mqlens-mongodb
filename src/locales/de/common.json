@@ -20,6 +20,7 @@
   "save": "Speichern",
   "tabs": {
     "activity": "Aktivität",
+    "compare": "Vergleich: {{collection}}",
     "createView": "Neue View: {{db}}",
     "dump": "Dump: {{name}}",
     "export": "Export: {{collection}}",

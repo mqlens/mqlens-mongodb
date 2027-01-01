@@ -6,7 +6,7 @@
 // in the backend.
 import type { Backend, Handler } from '../backend';
 import { fromBsonBase64, toBsonBase64 } from '../bson';
-import { collectionForWrite, collectionOf, databaseOf, guardWritable, isMock, serverOf } from '../lookup';
+import { collectionForWrite, collectionOf, CONFIRM_DESTRUCTIVE_ERROR, databaseOf, guardWritable, isMock, serverOf } from '../lookup';
 import { aggregate, bsonEqual, find, includePath, inferSchema, jsonEqual, matches, mockFind, newObjectId } from '../mongo';
 import type { Doc } from '../seed';
 import type { E2EState } from '../state';
@@ -14,6 +14,30 @@ import { recordTask } from '../tasks';
 import { duplicateIndexKey, duplicateKey, parallelArrays, parallelArraysOver } from '../unique';
 import { validationError } from '../validation';
 import { defineView } from '../views';
+
+interface CompareSide {
+  id: string;
+  database: string;
+  collection: string;
+}
+
+interface CompareRequest {
+  source: CompareSide;
+  target: CompareSide;
+  key: string;
+  filter: string | null;
+  ignore: string[];
+}
+
+interface CompareDifference {
+  kind: 'added' | 'changed' | 'removed';
+  key: unknown;
+  source?: Doc;
+  target?: Doc;
+}
+
+/** Finished comparisons by task, each used by one sync. */
+const comparisons = new Map<string, { target: CompareSide; counts: Record<string, number | boolean>; differences: CompareDifference[] }>();
 
 interface ExportOptions {
   fields?: string[];
@@ -621,6 +645,72 @@ export function registerTransferHandlers(backend: Backend, state: E2EState): voi
           (target) => target.connectionId === sourceId && target.db === sourceDb && sources.includes(target.collection),
         ),
       };
+    },
+    // The backend's comparison, without its batches: paired by the key, then synced by id.
+    start_compare: ({ request }) => {
+      const { source, target, key, filter, ignore } = request as CompareRequest;
+      if (source.id === target.id && source.database === target.database && source.collection === target.collection) {
+        throw 'Source and target are the same collection';
+      }
+      if (isMock(state, source.id) || isMock(state, target.id)) throw 'Comparing is not supported on mock connections';
+      const where = jsonArg<Doc>(filter, {});
+      const [from, to] = [source, target].map((side) => collectionOf(state, side.id, side.database, side.collection).docs);
+      const bare = (doc: Doc) => Object.fromEntries(Object.entries(doc).filter(([field]) => !ignore.includes(field) && (key === '_id' || field !== '_id')).sort());
+      const differences: CompareDifference[] = [];
+      let identical = 0;
+      for (const doc of from) {
+        const twin = to.find((other) => jsonEqual(other[key], doc[key]));
+        if (!matches(doc, where) && !(twin && matches(twin, where))) continue;
+        if (twin && jsonEqual(bare(doc), bare(twin))) identical += 1;
+        else differences.push({ kind: twin ? 'changed' : 'added', key: doc[key], source: structuredClone(doc), target: structuredClone(twin) });
+      }
+      for (const doc of to) {
+        if (matches(doc, where) && !from.some((other) => jsonEqual(other[key], doc[key]))) {
+          differences.push({ kind: 'removed', key: doc[key], target: structuredClone(doc) });
+        }
+      }
+      const count = (kind: string) => differences.filter((one) => one.kind === kind).length;
+      const counts = { added: count('added'), changed: count('changed'), removed: count('removed'), identical, truncated: false };
+      const task = recordTask(state, { kind: 'compare', label: `Compare ${source.collection} → ${target.collection}`, startMessage: 'Queued', message: 'Compared', processed: from.length + to.length });
+      comparisons.set(String(task.id), { target, counts, differences });
+      return task;
+    },
+    get_comparison: ({ taskId, kind, skip, limit }) => {
+      const found = comparisons.get(String(taskId));
+      if (!found) throw 'Compare the collections again first';
+      const id = (doc?: Doc) => (doc ? JSON.stringify(doc._id) : null);
+      const rows = found.differences.filter((one) => one.kind === kind).slice(Number(skip), Number(skip) + Number(limit));
+      return { counts: found.counts, rows: rows.map((one) => ({ key: JSON.stringify(one.key), sourceId: id(one.source), targetId: id(one.target) })) };
+    },
+    start_sync: ({ taskId, choice, confirmed }) => {
+      const found = comparisons.get(String(taskId));
+      if (!found) throw 'Compare the collections again first';
+      const wanted = choice as { insert: boolean; update: boolean; delete: boolean };
+      guardWritable(state, found.target.id, { destructive: wanted.update || wanted.delete, confirmed });
+      if (wanted.delete && confirmed !== true) throw CONFIRM_DESTRUCTIVE_ERROR;
+      comparisons.delete(String(taskId));
+      const into = collectionForWrite(state, found.target.id, found.target.database, found.target.collection);
+      const done = { added: 0, changed: 0, removed: 0, skipped: 0 };
+      for (const { kind, source, target } of found.differences) {
+        if (!{ added: wanted.insert, changed: wanted.update, removed: wanted.delete }[kind]) continue;
+        const at = into.docs.findIndex((doc) => jsonEqual(doc._id, (target ?? source)!._id));
+        if (kind === 'added' ? at !== -1 : !jsonEqual(into.docs[at], target)) {
+          done.skipped += 1;
+          continue;
+        }
+        if (kind === 'added') into.docs.push(source!);
+        else if (kind === 'changed') into.docs[at] = { ...source!, _id: target!._id };
+        else into.docs.splice(at, 1);
+        done[kind] += 1;
+      }
+      return recordTask(state, {
+        kind: 'sync',
+        label: 'Sync',
+        startMessage: 'Queued',
+        message: `Inserted ${done.added}, updated ${done.changed}, deleted ${done.removed}, skipped ${done.skipped}, failed 0`,
+        processed: done.added + done.changed + done.removed + done.skipped,
+        summary: { failed: [] },
+      });
     },
     start_collection_copy: (args) => {
       guardWritable(state, args.targetId);

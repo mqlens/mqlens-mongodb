@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { ObjectId, Int32, Double, Long, Decimal128, Timestamp, EJSON } from 'bson';
-import { bsonEqual, valueKind, diffDocuments } from '../docDiff';
+import { ObjectId, Int32, Double, Long, Decimal128, Timestamp, EJSON, BSONRegExp, MaxKey, MinKey } from 'bson';
+import { bsonEqual, valueKind, diffDocuments, sameBytes } from '../docDiff';
 
 describe('valueKind', () => {
   it('classifies containers vs scalars', () => {
@@ -181,5 +181,24 @@ describe('diffDocuments — BSON-typed values', () => {
     expect(d.left.find((l) => l.path === 'n')!.status).toBe('unchanged');
     expect(d.left.find((l) => l.path === 'at')!.status).toBe('changed');
     expect(d.changedCount).toBe(1);
+  });
+});
+
+describe('comparing stored bytes', () => {
+  const changed = (a: unknown, b: unknown, same?: typeof sameBytes) => diffDocuments({ v: a }, { v: b }, same).changedCount;
+
+  it('tells number types apart, which the plain comparison does not', () => {
+    expect(changed(new Int32(1), new Double(1))).toBe(0);
+    expect(changed(new Int32(1), new Double(1), sameBytes)).toBe(1);
+    expect(changed(new Int32(1), new Int32(1), sameBytes)).toBe(0);
+    expect(changed(new Double(NaN), new Double(NaN), sameBytes)).toBe(0);
+  });
+
+  it('sees that two values without fields of their own differ', () => {
+    for (const same of [undefined, sameBytes]) {
+      expect(changed(new MinKey(), new MaxKey(), same)).toBe(1);
+      expect(changed(new BSONRegExp('a'), new BSONRegExp('b'), same)).toBe(1);
+      expect(changed(new MinKey(), new MinKey(), same)).toBe(0);
+    }
   });
 });
