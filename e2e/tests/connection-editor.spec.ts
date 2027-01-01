@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures';
-import { callFrom } from '../helpers';
+import { callFrom, openFoldedTab } from '../helpers';
 import { SAMPLE_SERVER } from '../harness/seed';
 
 /** Quick Start → Connection Manager. */
@@ -22,6 +22,7 @@ test.describe('Connection editor', () => {
     await app.open({ dialog: { open: '/certs/staging-ca.pem' } });
     await openManager(page);
     await page.getByRole('button', { name: 'New...', exact: true }).click();
+    await page.getByTestId('enter-manually').click();
     await page.getByLabel('Display Name').fill('Staging (secured)');
     await page.getByTestId('host-list').fill('staging.example:27017');
 
@@ -31,14 +32,14 @@ test.describe('Connection editor', () => {
     await page.getByPlaceholder('admin').nth(1).fill('reports');
     await page.getByPlaceholder('••••••••').fill('hunter2');
 
-    await editorTab(page, 'TLS / SSL').click();
+    await openFoldedTab(page, 'TLS / SSL');
     await page.getByLabel('Use TLS/SSL to connect').check();
     await page.getByLabel('Use own CA file').check();
     await page.getByTestId('ca-file-browse').click();
     await expect(page.getByPlaceholder('/path/to/ca.pem')).toHaveValue('/certs/staging-ca.pem');
     await page.getByLabel('Allow invalid hostnames').check();
 
-    await editorTab(page, 'SSH Tunnel').click();
+    await openFoldedTab(page, 'SSH Tunnel');
     await page.getByLabel('Enable SSH Tunnel Proxy Gateway').check();
     await page.getByPlaceholder('ssh.server.com').fill('bastion.example');
     await page.getByPlaceholder('deploy').fill('deploy');
@@ -117,14 +118,48 @@ test.describe('Connection editor', () => {
     await expect(preview).toContainText('tunnel-pw');
   });
 
-  test('saves the write and transport options set on the Advanced tab', async ({ app, page }) => {
+  test('folds the tabs most connections never need, and shows what is set in them', async ({ app, page }) => {
+    await app.open({
+      profiles: [
+        {
+          id: 'tunneled',
+          name: 'Tunneled',
+          uri: 'mongodb://db.internal:27017/?tls=true&retryWrites=false',
+          ssh: { enabled: true, host: 'bastion.example', port: 22, user: 'ops', auth: { type: 'agent' } },
+        },
+      ],
+    });
+    await openManager(page);
+    await page.getByRole('button', { name: 'New...', exact: true }).click();
+    await page.getByTestId('enter-manually').click();
+    const advanced = editorTab(page, 'Advanced');
+    await expect(advanced).toHaveAttribute('aria-expanded', 'false');
+    await expect(editorTab(page, 'SSH Tunnel')).toHaveCount(0);
+    await expect(page.getByTestId('advanced-in-use')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    // A profile that uses them opens unfolded, with each one marked.
+    await page.getByRole('row').filter({ hasText: 'Tunneled' }).click();
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(editorTab(page, 'SSH Tunnel')).toHaveAttribute('title', 'In use');
+    await expect(editorTab(page, 'Proxy')).not.toHaveAttribute('title');
+    await editorTab(page, 'SSH Tunnel').click();
+    await expect(page.getByPlaceholder('ssh.server.com')).toHaveValue('bastion.example');
+
+    await advanced.click();
+    await expect(page.getByTestId('advanced-in-use')).toHaveText('TLS / SSL, SSH Tunnel, Driver Options');
+    await expect(page.getByTestId('host-list')).toHaveValue('db.internal:27017');
+  });
+
+  test('saves the write and transport options set under Driver Options', async ({ app, page }) => {
     await app.open();
     await openManager(page);
     await page.getByRole('button', { name: 'New...', exact: true }).click();
+    await page.getByTestId('enter-manually').click();
     await page.getByLabel('Display Name').fill('Tuned');
     await page.getByTestId('host-list').fill('tuned.example:27017');
 
-    await editorTab(page, 'Advanced').click();
+    await openFoldedTab(page, 'Driver Options');
     await page.getByRole('combobox', { name: 'BSON Compression' }).click();
     await page.getByRole('option', { name: 'Snappy', exact: true }).click();
     await page.getByLabel(/^Load balanced/).check();
@@ -160,6 +195,7 @@ test.describe('Replica set members', () => {
     await app.open({ servers: { 'mongodb://seed.example:27017': SAMPLE_SERVER }, monitoring: { replSet: REPLICA_SET } });
     await openManager(page);
     await page.getByRole('button', { name: 'New...', exact: true }).click();
+    await page.getByTestId('enter-manually').click();
     await page.getByLabel('Display Name').fill('Prod set');
     await chooseIn(page, 'Standalone / Direct', 'Replica Set');
     await page.getByTestId('member-host-0').fill('seed.example');
@@ -181,6 +217,7 @@ test.describe('Replica set members', () => {
     await app.open({ servers: { 'mongodb://seed.example:27017': SAMPLE_SERVER } });
     await openManager(page);
     await page.getByRole('button', { name: 'New...', exact: true }).click();
+    await page.getByTestId('enter-manually').click();
     await chooseIn(page, 'Standalone / Direct', 'Replica Set');
     await page.getByTestId('member-host-0').fill('seed.example');
     await page.getByTestId('discover-members-btn').click();

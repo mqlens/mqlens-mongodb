@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
 import { SAMPLE_SERVER, type ProfileSeed } from '../harness/seed';
-import { callFrom, STAGING_URI } from '../helpers';
+import { callFrom, STAGING_URI, openFoldedTab } from '../helpers';
 
 // The options a connection string carries (#396). The editor reads a saved URI
 // into its form and writes the form back out again, so every option has to
@@ -48,7 +48,7 @@ test.describe('A connection string round trip', () => {
     // compressor is the editor's to choose, and has to reach the string too.
     const rs = decodeURIComponent(
       await reSave(app, page, 'Replica set', async () => {
-        await button(page, 'Advanced').click();
+        await openFoldedTab(page, 'Driver Options');
         await page.getByRole('combobox').filter({ hasText: /None/i }).click();
         await page.getByRole('option', { name: /snappy/i }).click();
       }),

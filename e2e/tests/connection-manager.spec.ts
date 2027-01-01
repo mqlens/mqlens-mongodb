@@ -33,6 +33,7 @@ test.describe('Connection Manager', () => {
     await app.open({ dialog: { open: file }, files: { [file]: JSON.stringify(connections) } });
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
 
     await page.getByTestId('import-uri-btn').click();
     await page.getByTestId('import-from-file').click();
@@ -60,6 +61,7 @@ test.describe('Connection Manager', () => {
     await app.open({ dialog: { open: file }, files: { [file]: JSON.stringify(connections) } });
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
 
     await page.getByTestId('import-uri-btn').click();
     await page.getByTestId('import-from-file').click();
@@ -138,6 +140,7 @@ test.describe('Connection Manager', () => {
     await app.open({ servers: { [STAGING_URI]: SAMPLE_SERVER } });
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     await page.getByLabel('Display Name').fill('Staging');
     await page.getByTestId('host-list').fill('staging.example:27017');
 

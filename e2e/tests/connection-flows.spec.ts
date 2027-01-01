@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect, type App } from '../fixtures';
 import { SAMPLE_SERVER, type ProfileSeed, type Seed } from '../harness/seed';
-import { callFrom, STAGING_URI } from '../helpers';
+import { callFrom, STAGING_URI, openFoldedTab } from '../helpers';
 
 // The Connection Manager past its everyday flows (#396): connecting a saved
 // profile from its editor, imports in every format, saved auth settings read
@@ -84,6 +84,7 @@ test.describe('Connecting from the editor', () => {
     await app.open({ servers: { [STAGING_URI]: SAMPLE_SERVER } });
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     await page.getByLabel('Display Name').fill('Staging');
     await page.getByTestId('host-list').fill('staging.example:27017');
 
@@ -99,6 +100,7 @@ test.describe('Connecting from the editor', () => {
     await app.open({ servers: { 'mongodb://cluster0.ab12c.mongodb.net:27017': SAMPLE_SERVER } });
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     await page.getByTestId('host-list').fill('cluster0.ab12c.mongodb.net:27017');
 
     await page.getByTestId('editor-connect-btn').click();
@@ -110,6 +112,7 @@ test.describe('Connecting from the editor', () => {
     await app.open();
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     await page.getByTestId('host-list').fill('nowhere.example:27017');
 
     await button(page, 'Test Connection').click();
@@ -153,6 +156,7 @@ test.describe('Importing connections', () => {
     });
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     const importFile = async (path: string) => {
       await page.evaluate((file) => {
         window.__MQLENS_E2E__!.state.dialog.open = file;
@@ -178,6 +182,7 @@ test.describe('Importing connections', () => {
     await app.open();
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     const paste = async (text: string) => {
       await importMenu(page, 'import-paste-manually');
       await page.getByTestId('dialog-input').fill(text);
@@ -210,6 +215,7 @@ test.describe('Importing connections', () => {
     await app.open();
     await openManager(page);
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     const clip = (text: string) => page.evaluate((value) => navigator.clipboard.writeText(value), text);
 
     await clip('   ');
@@ -239,7 +245,7 @@ test.describe('Saved connection settings', () => {
     await editProfile(page, 'TLS');
     await editorTab(page, 'Authentication').click();
     await expect.poll(() => inputValues(page)).toContain('sales');
-    await editorTab(page, 'TLS / SSL').click();
+    await openFoldedTab(page, 'TLS / SSL');
     await expect(page.getByLabel('Use TLS/SSL to connect')).toBeChecked();
     await expect(page.getByLabel(/operating system/)).toBeChecked();
     expect(await save()).toContain('tls=true');
@@ -281,6 +287,7 @@ test.describe('Saved connection settings', () => {
     expect(await colorOf()).toBe('red');
 
     await button(page, 'New...').click();
+    await page.getByTestId('enter-manually').click();
     await page.getByLabel('Display Name').fill('Tagged');
     await page.getByTestId('host-list').fill('c.example:27017');
     await button(page, 'Color tag').click();
@@ -413,12 +420,12 @@ test.describe('Editor settings added for parity', () => {
     ]);
     await editProfile(page, 'Kerberos');
 
-    await editorTab(page, 'TLS / SSL').click();
+    await openFoldedTab(page, 'TLS / SSL');
     await page.getByLabel('Use TLS/SSL to connect').check();
     await page.getByLabel(/client certificate/i).fill('/certs/client.pem');
     await page.getByLabel(/key passphrase/i).fill("it's(secret)");
 
-    await editorTab(page, 'SSH Tunnel').click();
+    await openFoldedTab(page, 'SSH Tunnel');
     await page.getByLabel(/enable ssh tunnel/i).check();
     await page.getByTestId('ssh-reuse-select').click();
     await page.getByRole('option', { name: /Bastion/ }).click();
